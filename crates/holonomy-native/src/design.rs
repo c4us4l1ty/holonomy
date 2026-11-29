@@ -81,7 +81,6 @@ pub fn shadow(dark: bool, level: Elevation) -> Vec<gpui::BoxShadow> {
         offset: point(px(0.), px(y)),
         blur_radius: px(blur),
         spread_radius: px(spread),
-        inset: false,
     };
     let edge = make(if dark { 0xffffff24 } else { 0x00000014 }, 0., 0., 0.5);
     let drop = match (dark, level) {
