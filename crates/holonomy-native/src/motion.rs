@@ -28,7 +28,7 @@ impl RenderOnce for Switch {
             window.request_animation_frame();
             current
         } else {
-            if elapsed < 1. {
+            if elapsed < 1. && from != previous_target {
                 window.request_animation_frame();
             }
             current
