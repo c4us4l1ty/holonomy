@@ -259,7 +259,7 @@ pub fn render(
                 let action = id.to_string();
                 let capturing = owner.shortcut_capture.as_deref() == Some(*id);
                 let binding = owner.shortcuts.binding(id).replace("shift+", "Shift+");
-                row(label, "", div().id(("shortcut-action", *id)).child(button("shortcut-binding", if capturing { "Press shortcut…".to_string() } else { format!("{command}+{binding}") })
+                row(label, "", div().id(*id).child(button("shortcut-binding", if capturing { "Press shortcut…".to_string() } else { format!("{command}+{binding}") })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.shortcut_capture = Some(action.clone());
                         this.shortcut_notice = "Press Ctrl/Cmd with a letter (optional Shift). Escape cancels.".into();
