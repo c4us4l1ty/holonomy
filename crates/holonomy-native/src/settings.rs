@@ -683,24 +683,15 @@ pub fn render(
                 }),
         )
         .child(chrome::controls(palette.ink, window, cx));
-    let content = div()
+    let scroll = div()
+        .id("settings-scroll")
         .flex_1()
-        .min_w_0()
         .min_h_0()
-        .flex()
-        .flex_col()
-        .bg(rgb(palette.page))
-        .child(
-            div()
-                .id("settings-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px(px(32.))
-                .pb(px(64.))
-                .pt(px(24.))
-                .child(column),
-        );
+        .overflow_y_scroll()
+        .px(px(32.))
+        .pb(px(64.))
+        .pt(px(24.))
+        .child(column);
     let mut root = div()
         .size_full()
         .flex()
@@ -711,9 +702,29 @@ pub fn render(
         .on_key_down(cx.listener(NativeHome::key));
     if compact {
         // The rail is a strip here, so the window controls stay on the top edge.
-        root = root.flex_col().child(header_bar).child(rail).child(content);
+        root = root.flex_col().child(header_bar).child(rail).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .bg(rgb(palette.page))
+                .child(scroll),
+        );
     } else {
-        root = root.child(rail).child(content.child(header_bar));
+        root = root.child(rail).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(palette.page))
+                .child(header_bar)
+                .child(scroll),
+        );
     }
     root.into_any_element()
 }
