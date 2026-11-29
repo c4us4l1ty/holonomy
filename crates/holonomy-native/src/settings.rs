@@ -44,7 +44,14 @@ fn row(
         .justify_between()
         .gap(px(14.))
         .child(text)
-        .child(div().flex_shrink_0().flex().items_center().gap_2().child(control))
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(control),
+        )
 }
 
 fn group(title: &str, rows: Vec<gpui::Div>, palette: design::Palette) -> gpui::Div {
@@ -60,7 +67,13 @@ fn group(title: &str, rows: Vec<gpui::Div>, palette: design::Palette) -> gpui::D
         .flex_col();
     for (index, row) in rows.into_iter().enumerate() {
         if index > 0 {
-            card = card.child(div().h(px(1.)).w_full().flex_shrink_0().bg(rgb(palette.border)));
+            card = card.child(
+                div()
+                    .h(px(1.))
+                    .w_full()
+                    .flex_shrink_0()
+                    .bg(rgb(palette.border)),
+            );
         }
         card = card.child(row);
     }
@@ -72,7 +85,13 @@ fn group(title: &str, rows: Vec<gpui::Div>, palette: design::Palette) -> gpui::D
         .flex_col()
         .gap(px(10.))
         .mb(px(28.))
-        .child(div().px_1().text_size(px(13.)).line_height(px(18.)).child(title.to_string()))
+        .child(
+            div()
+                .px_1()
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .child(title.to_string()),
+        )
         .child(card)
 }
 
@@ -83,11 +102,24 @@ fn toggle(id: &'static str, on: bool, dark: bool) -> gpui::Stateful<gpui::Div> {
         .child(super::motion::Switch { id, on, dark })
 }
 
-fn segment(id: &'static str, label: &'static str, selected: bool, palette: design::Palette) -> gpui::Stateful<gpui::Div> {
+fn segment(
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    palette: design::Palette,
+) -> gpui::Stateful<gpui::Div> {
     button(id, label)
         .border_1()
-        .border_color(if selected { rgba((palette.border << 8) | 255) } else { rgba(0) })
-        .bg(rgb(if selected { palette.selected } else { palette.rail }))
+        .border_color(if selected {
+            rgba((palette.border << 8) | 255)
+        } else {
+            rgba(0)
+        })
+        .bg(rgb(if selected {
+            palette.selected
+        } else {
+            palette.rail
+        }))
         .text_color(rgb(if selected { palette.ink } else { palette.muted }))
 }
 
@@ -115,7 +147,14 @@ pub fn render(
                 .child(chrome::icon(13, palette.ink))
                 .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
         )
-        .child(div().h(px(30.)).px_1().flex().items_center().child("Settings"));
+        .child(
+            div()
+                .h(px(30.))
+                .px_1()
+                .flex()
+                .items_center()
+                .child("Settings"),
+        );
     for (index, label) in CATEGORIES.iter().enumerate() {
         rail = rail.child(
             div()
@@ -151,14 +190,22 @@ pub fn render(
         .mx_auto()
         .flex()
         .flex_col()
-        .child(div().px_1().text_size(px(22.)).line_height(px(28.)).mb(px(28.)).child(CATEGORIES[page]));
+        .child(
+            div()
+                .px_1()
+                .text_size(px(22.))
+                .line_height(px(28.))
+                .mb(px(28.))
+                .child(CATEGORIES[page]),
+        );
     if let Some(error) = &owner.save_failure {
         column = column.child(group(
             "Save failed — document retained",
             vec![row(
                 "Changes are not confirmed durable",
                 error,
-                button("settings-save-back", "Return to document").on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
+                button("settings-save-back", "Return to document")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
                 palette,
             )],
             palette,

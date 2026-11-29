@@ -40,13 +40,21 @@ impl RenderOnce for Switch {
             .rounded_full()
             .flex()
             .items_center()
-            .bg(rgb(if self.on { palette.primary } else { palette.border }))
+            .bg(rgb(if self.on {
+                palette.primary
+            } else {
+                palette.border
+            }))
             .child(
                 div()
                     .ml(px(1. + 14. * position))
                     .size(px(16.))
                     .rounded_full()
-                    .bg(rgb(if self.on { palette.on_primary } else { palette.ink })),
+                    .bg(rgb(if self.on {
+                        palette.on_primary
+                    } else {
+                        palette.ink
+                    })),
             )
     }
 }
