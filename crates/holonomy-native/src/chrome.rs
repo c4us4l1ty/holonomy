@@ -1,7 +1,7 @@
 //! Embedded Lucide SVGs (ISC): consistent curves, round caps and a 24-unit grid.
 //! No filesystem or network asset lookup. See LICENSES/lucide-ISC.txt.
 use super::{button, NativeHome};
-use gpui::{div, prelude::*, px, rgb, svg, AssetSource, Context, SharedString};
+use gpui::{div, prelude::*, px, rgb, svg, AssetSource, Context, SharedString, Window};
 use std::borrow::Cow;
 
 pub struct Icons;
@@ -66,6 +66,7 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/lock-keyhole.svg",
         include_bytes!("../assets/icons/lock-keyhole.svg"),
     ),
+    ("icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
 ];
 
 impl AssetSource for Icons {
@@ -93,14 +94,14 @@ pub fn icon(kind: u8, ink: u32) -> impl IntoElement {
         .text_color(rgb(ink))
 }
 
-pub fn controls(ink: u32, cx: &mut Context<NativeHome>) -> gpui::Div {
+pub fn controls(ink: u32, window: &Window, cx: &mut Context<NativeHome>) -> gpui::Div {
     let mut controls = div().flex().items_center().gap_1().flex_shrink_0();
     for (id, kind) in [
         ("window-minimize", 0),
         ("window-maximize", 1),
         ("window-close", 2),
     ] {
-        controls = controls.child(button(id, "").w(px(32.)).child(icon(kind, ink)).on_click(
+        controls = controls.child(button(id, "").w(px(32.)).child(icon(if kind == 1 && window.is_maximized() { 17 } else { kind }, ink)).on_click(
             cx.listener(move |owner, _, window, cx| {
                 match kind {
                     0 => window.minimize_window(),

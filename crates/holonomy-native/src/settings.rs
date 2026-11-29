@@ -371,7 +371,7 @@ pub fn render(
                             window.start_window_move()
                         }),
                 )
-                .child(chrome::controls(palette.ink, cx)),
+                .child(chrome::controls(palette.ink, window, cx)),
         )
         .child(
             div()

@@ -162,3 +162,21 @@ mod tests {
         }
     }
 }
+
+/// Keep a usable document pane, including an explicitly opened compact rail.
+pub fn clamp_sidebar_width(requested: f32, viewport: f32) -> f32 {
+    requested.clamp(160., (viewport - 320.).clamp(160., 400.))
+}
+
+#[cfg(test)]
+mod sidebar_resize_tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_resize_preserves_document_space() {
+        assert_eq!(clamp_sidebar_width(100., 1200.), 160.);
+        assert_eq!(clamp_sidebar_width(900., 1200.), 400.);
+        assert_eq!(clamp_sidebar_width(300., 600.), 280.);
+        assert_eq!(clamp_sidebar_width(300., 320.), 160.);
+    }
+}

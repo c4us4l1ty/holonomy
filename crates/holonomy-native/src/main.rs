@@ -70,6 +70,8 @@ struct NativeHome {
     show_history: bool,
     sidebar_hidden: bool,
     sidebar_forced: bool,
+    sidebar_custom_width: Option<f32>,
+    resizing_sidebar: bool,
     settings_page: Option<usize>,
     show_formatting: bool,
     show_typography: bool,
@@ -153,6 +155,8 @@ impl NativeHome {
             show_history: false,
             sidebar_hidden: false,
             sidebar_forced: false,
+            sidebar_custom_width: None,
+            resizing_sidebar: false,
             settings_page: None,
             show_formatting: false,
             show_typography: false,
@@ -1013,6 +1017,13 @@ impl Render for NativeHome {
             self.sidebar_hidden,
             self.sidebar_forced,
         );
+        let sidebar_width = if sidebar_width > 0. {
+            self.sidebar_custom_width
+                .map(|width| design::clamp_sidebar_width(width, f32::from(viewport.width)))
+                .unwrap_or(sidebar_width)
+        } else {
+            0.
+        };
         let toolbar = self.session.as_ref().map(Session::toolbar);
         let mut body = div()
             .id("workspace")
@@ -1641,6 +1652,20 @@ impl Render for NativeHome {
             .text_size(px(14.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
+                this.resizing_sidebar = false;
+            }))
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                if this.resizing_sidebar && event.dragging() {
+                    this.sidebar_custom_width = Some(design::clamp_sidebar_width(
+                        f32::from(event.position.x),
+                        f32::from(window.viewport_size().width),
+                    ));
+                    cx.notify();
+                } else if !event.dragging() {
+                    this.resizing_sidebar = false;
+                }
+            }))
             .child(input);
         let mut library_list = div()
             .id("library-list")
@@ -1652,7 +1677,7 @@ impl Render for NativeHome {
             .gap_1();
         for (index, entry) in self
             .library
-            .visible_entries("", self.hide_hidden, self.sort_descending)
+            .visible_documents("", self.hide_hidden, self.sort_descending)
             .iter()
             .enumerate()
         {
@@ -1703,14 +1728,18 @@ impl Render for NativeHome {
                     })),
             );
         }
-        if self.library.entries.is_empty() {
+        if self
+            .library
+            .visible_documents("", self.hide_hidden, self.sort_descending)
+            .is_empty()
+        {
             library_list = library_list.child(
                 div()
                     .px_3()
                     .py_2()
                     .text_size(px(12.))
                     .text_color(rgb(muted))
-                    .child("No folders or .wavefunction files here."),
+                    .child("No .wavefunction documents here."),
             );
         }
         if sidebar_width > 0. {
@@ -1816,6 +1845,21 @@ impl Render for NativeHome {
                                 cx.notify();
                             })),
                     ),
+            );
+        }
+        if sidebar_width > 0. {
+            shell = shell.child(
+                div()
+                    .id("sidebar-resize")
+                    .w(px(4.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .hover(|style| style.bg(gpui::rgba(0x88888830)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.resizing_sidebar = true;
+                        cx.stop_propagation();
+                    })),
             );
         }
         let workspace = shell.child(
@@ -1950,7 +1994,7 @@ impl Render for NativeHome {
                                         })),
                                 ),
                         )
-                        .child(chrome::controls(ink, cx)),
+                        .child(chrome::controls(ink, window, cx)),
                 )
                 .child(body)
                 .child(
