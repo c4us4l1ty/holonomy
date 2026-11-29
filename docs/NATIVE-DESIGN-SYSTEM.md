@@ -57,14 +57,22 @@ tokens, and document glyphs are still painted as vector outlines.
 
 ## App mark
 
+Two files, two jobs.
+
 `icon.svg` (520 × 520, squircle-clipped paper-collage Eye of Horus) is the
-product icon. It is compiled into the binary twice from one file: the repository
-root copy is the release/packaging asset, and `assets/icon.svg` is the embedded
-copy the UI paints. Because it is a full-colour SVG, it is drawn through the
-image pipeline (`chrome::mark`, `chrome::brand`) and never through the tinted
-`svg()` path used for Lucide glyphs, which would flatten the collage into a
-silhouette. It appears at 18 pt in the header and rail lockups, 44 pt on the
-unlock screen, 56 pt in the empty workspace and 72 pt on the About page.
+product icon: the repository-root copy is the release/packaging asset, and
+`assets/icon.svg` is embedded so window and bundle tooling can reach it. The
+chrome does **not** paint it. A tinted glyph cannot carry a collage, and an
+untinted image would be the only full-colour surface in an otherwise neutral
+shell — measured, `img()` on it produced no pixels in the running app.
+
+`mark.svg` (24 × 24, single-colour wedge-eye, `currentColor`) is therefore the
+chrome mark, drawn through the same tinted `svg()` path as the Lucide glyphs, so
+it follows `palette.ink` in both themes. `chrome::mark(size, ink)` draws it and
+`chrome::brand(size, dark)` locks it up with the wordmark. It appears at 18 pt in
+the header and rail lockups, 44 pt on the unlock screen, 56 pt in the empty
+workspace and 72 pt on the About page. Both files carry an embedded-asset test
+(`chrome::tests`) that asserts they are script- and reference-free.
 
 ## Deliberate boundaries
 

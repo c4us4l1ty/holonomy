@@ -1122,6 +1122,7 @@ impl Render for NativeHome {
                 };
                 body = body
                     .w_full()
+                    .min_w_0()
                     .max_w(px(design::FORM_WIDTH + 48.))
                     .mx_auto()
                     .justify_center()
@@ -1428,14 +1429,17 @@ impl Render for NativeHome {
                                     cx.notify();
                                 },
                             )))
-                            .child(ui::toolbar_rule(palette))
                             .child(
-                                ui::destructive("wipe", "Emergency wipe", palette)
-                                    .h(px(28.))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.wipe(cx);
-                                        cx.notify();
-                                    })),
+                                // A full-width slot keeps the destructive action on its own
+                                // line, right-aligned, when the tools already wrap.
+                                div().w_full().flex().justify_end().child(
+                                    ui::destructive("wipe", "Emergency wipe", palette)
+                                        .h(px(28.))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.wipe(cx);
+                                            cx.notify();
+                                        })),
+                                ),
                             ),
                     );
                 if self.show_typography {

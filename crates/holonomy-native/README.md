@@ -85,10 +85,11 @@ fields, toolbars, segmented controls, badges, blank states). Screens compose tho
 and never paint a colour or radius of their own; `docs/NATIVE-DESIGN-SYSTEM.md`
 tabulates the values and the deliberate boundaries.
 
-The app mark is `icon.svg` — the paper-collage Eye of Horus at `520 × 520`. It is
-compiled in from `assets/icon.svg` and drawn as a full-colour image (header and rail
-lockups, unlock screen, empty workspace, About), never through the tinted glyph path
-used for Lucide icons.
+The app icon is `icon.svg` — the paper-collage Eye of Horus at `520 × 520`, embedded
+for packaging. The chrome draws `assets/mark.svg` instead: the same eye reduced to a
+24 × 24 `currentColor` glyph, so it is tinted by the theme like every Lucide icon and
+appears in the header and rail lockups, the unlock screen, the empty workspace and
+About.
 
 The result is a recessed document rail, a 40 pt header, compact ghost tools with a
 lit-only-when-active toolbar, a bounded 820 pt writing measure on a shadowed sheet,
