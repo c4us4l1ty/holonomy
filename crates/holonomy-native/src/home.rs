@@ -204,7 +204,7 @@ pub fn overlay(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Option<AnyEl
         .absolute()
         .occlude()
         .top(px(48.))
-        .right(px(120.))
+        .right(px(if f32::from(owner.bounds.size.width) < 640. { 8. } else { 120. }))
         .w(px(240.))
         .p_2()
         .rounded_xl()

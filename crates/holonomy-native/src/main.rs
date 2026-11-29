@@ -1041,6 +1041,7 @@ impl Render for NativeHome {
         let palette = design::Palette::new(self.dark);
         let (bg, panel, ink, muted) = (palette.page, palette.page, palette.ink, palette.muted);
         let viewport = window.viewport_size();
+        let compact_header = f32::from(viewport.width) < 640.;
         let sidebar_width = design::visible_sidebar_width(
             f32::from(viewport.width),
             self.sidebar_hidden,
@@ -1842,10 +1843,11 @@ impl Render for NativeHome {
                     div()
                         .min_h(px(40.))
                         .py_1()
-                        .flex_wrap()
                         .gap_2()
+                        .when(compact_header, |header| header.gap_1())
                         .flex_shrink_0()
                         .px_4()
+                        .when(compact_header, |header| header.px_2())
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1868,7 +1870,7 @@ impl Render for NativeHome {
                                 })),
                         )
                         .child(
-                            button("workspace-home", "Holonomy  ›").on_click(cx.listener(
+                            button("workspace-home", "Holonomy  ›").when(compact_header, |button| button.hidden()).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     if this.session.is_some() {
                                         this.home();
@@ -1906,6 +1908,7 @@ impl Render for NativeHome {
                             div()
                                 .flex()
                                 .gap_2()
+                                .when(compact_header, |actions| actions.gap_1())
                                 .child(button("header-new", "+").on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.home_menu = if this.home_menu == Some(home::Menu::New)
