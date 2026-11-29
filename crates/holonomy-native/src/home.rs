@@ -101,12 +101,14 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
                             "Create a document with +, or use Open to choose a .wavefunction file.",
                         ),
                 )
-                .child(design::components::primary("empty-new", "New document", palette).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.begin_document(true);
-                        cx.notify();
-                    },
-                ))),
+                .child(
+                    design::components::primary("empty-new", "New document", palette).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.begin_document(true);
+                            cx.notify();
+                        }),
+                    ),
+                ),
         );
     }
     cards
