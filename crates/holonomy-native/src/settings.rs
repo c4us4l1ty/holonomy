@@ -1,7 +1,7 @@
 //! In-app settings page. Grouped row/card layout adapted from Quiet MD (MIT),
 //! 668f2011fa3d1d5626ed523bbcf68daae055a007; no storage/updater/network code copied.
 use super::{button, chrome, design, NativeHome};
-use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Window};
+use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, Window};
 
 const CATEGORIES: [&str; 6] = [
     "General",
@@ -18,51 +18,77 @@ fn row(
     control: impl IntoElement,
     palette: design::Palette,
 ) -> gpui::Div {
+    let mut text = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().line_height(px(18.)).child(title.to_string()));
+    if !description.is_empty() {
+        text = text.child(
+            div()
+                .text_size(px(13.))
+                .line_height(px(19.5))
+                .text_color(rgb(palette.muted))
+                .child(description.to_string()),
+        );
+    }
     div()
         .w_full()
+        .min_w_0()
+        .px_4()
+        .py(px(14.))
         .flex()
-        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap_3()
-        .p_4()
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(160.))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(title.to_string())
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(palette.muted))
-                        .child(description.to_string()),
-                ),
-        )
-        .child(control)
+        .gap(px(14.))
+        .child(text)
+        .child(div().flex_shrink_0().flex().items_center().gap_2().child(control))
 }
 
 fn group(title: &str, rows: Vec<gpui::Div>, palette: design::Palette) -> gpui::Div {
+    let mut card = div()
+        .w_full()
+        .min_w_0()
+        .rounded(px(13.))
+        .overflow_hidden()
+        .bg(rgb(palette.rail))
+        .border_1()
+        .border_color(rgb(palette.border))
+        .flex()
+        .flex_col();
+    for (index, row) in rows.into_iter().enumerate() {
+        if index > 0 {
+            card = card.child(div().h(px(1.)).w_full().flex_shrink_0().bg(rgb(palette.border)));
+        }
+        card = card.child(row);
+    }
     div()
         .w_full()
+        .min_w_0()
+        .flex_shrink_0()
         .flex()
         .flex_col()
-        .gap_2()
-        .mb_6()
-        .child(div().px_1().text_size(px(13.)).child(title.to_string()))
-        .child(
-            div()
-                .rounded_xl()
-                .overflow_hidden()
-                .bg(rgb(palette.rail))
-                .border_1()
-                .border_color(rgb(palette.border))
-                .children(rows),
-        )
+        .gap(px(10.))
+        .mb(px(28.))
+        .child(div().px_1().text_size(px(13.)).line_height(px(18.)).child(title.to_string()))
+        .child(card)
+}
+
+fn toggle(id: &'static str, on: bool, dark: bool) -> gpui::Stateful<gpui::Div> {
+    button(id, "")
+        .px_0()
+        .w(px(36.))
+        .child(super::motion::Switch { id, on, dark })
+}
+
+fn segment(id: &'static str, label: &'static str, selected: bool, palette: design::Palette) -> gpui::Stateful<gpui::Div> {
+    button(id, label)
+        .border_1()
+        .border_color(if selected { rgba((palette.border << 8) | 255) } else { rgba(0) })
+        .bg(rgb(if selected { palette.selected } else { palette.rail }))
+        .text_color(rgb(if selected { palette.ink } else { palette.muted }))
 }
 
 pub fn render(
@@ -76,31 +102,38 @@ pub fn render(
     let mut rail = div()
         .flex()
         .flex_col()
-        .gap_1()
-        .p_3()
-        .w(px(224.))
+        .gap(px(2.))
+        .px(px(12.))
+        .w(px(196.))
         .h_full()
         .flex_shrink_0()
         .bg(rgb(palette.rail))
         .child(
-            button("settings-back", "<  Back")
-                .justify_start()
+            button("settings-back", "")
+                .h(px(40.))
+                .justify_end()
+                .child(chrome::icon(13, palette.ink))
                 .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
         )
-        .child(div().px_2().py_3().child("Settings"));
+        .child(div().h(px(30.)).px_1().flex().items_center().child("Settings"));
     for (index, label) in CATEGORIES.iter().enumerate() {
         rail = rail.child(
             div()
                 .id(("settings-category", index))
                 .cursor_pointer()
-                .px_3()
-                .py_2()
-                .rounded_md()
+                .h(px(30.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .rounded(px(9.))
+                .hover(|style| style.bg(rgba(0x88888818)))
                 .bg(rgb(if page == index {
                     palette.selected
                 } else {
                     palette.rail
                 }))
+                .child(chrome::icon(7 + index as u8, palette.ink))
                 .child(*label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_page = Some(index);
@@ -113,18 +146,19 @@ pub fn render(
     }
     let mut column = div()
         .w_full()
-        .max_w(px(660.))
+        .min_w_0()
+        .max_w(px(if page == 2 { 760. } else { 640. }))
         .mx_auto()
         .flex()
         .flex_col()
-        .child(div().text_size(px(22.)).mb_6().child(CATEGORIES[page]));
+        .child(div().px_1().text_size(px(22.)).line_height(px(28.)).mb(px(28.)).child(CATEGORIES[page]));
     if let Some(error) = &owner.save_failure {
         column = column.child(group(
             "Save failed — document retained",
             vec![row(
                 "Changes are not confirmed durable",
                 error,
-                div().child("Return to document"),
+                button("settings-save-back", "Return to document").on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
                 palette,
             )],
             palette,
@@ -144,13 +178,13 @@ pub fn render(
         }
         1 => {
             column = column.child(group("Appearance", vec![
-                row("Appearance", "The editor and settings share the same palette.", div().flex().gap_2()
-                    .child(button("appearance-light", "Light").bg(rgb(if !owner.dark { palette.selected } else { palette.rail })).on_click(cx.listener(|this, _, _, cx| { this.dark = false; cx.notify(); })))
-                    .child(button("appearance-dark", "Dark").bg(rgb(if owner.dark { palette.selected } else { palette.rail })).on_click(cx.listener(|this, _, _, cx| { this.dark = true; cx.notify(); }))), palette),
+                row("Appearance", "", div().flex().gap_2()
+                    .child(segment("appearance-light", "Light", !owner.dark, palette).on_click(cx.listener(|this, _, _, cx| { this.dark = false; cx.notify(); })))
+                    .child(segment("appearance-dark", "Dark", owner.dark, palette).on_click(cx.listener(|this, _, _, cx| { this.dark = true; cx.notify(); }))), palette),
                 row("Window background", "Opaque surfaces keep the UI consistent across Linux compositors.", div().child("Opaque"), palette),
             ], palette)).child(group("Interface", vec![
-                row("Extended formatting", "Headings, lists, alignment, history, bookmarks and verification.", button("settings-toolbar", if owner.show_formatting { "On" } else { "Off" }).on_click(cx.listener(|this, _, _, cx| { this.show_formatting = !this.show_formatting; cx.notify(); })), palette),
-                row("Workspace sidebar", "Show the document browser beside the writing area.", button("settings-sidebar", if !owner.sidebar_hidden { "Shown" } else { "Hidden" }).on_click(cx.listener(|this, _, _, cx| { this.sidebar_hidden = !this.sidebar_hidden; cx.notify(); })), palette),
+                row("Extended formatting", "Headings, lists, alignment, history, bookmarks and verification.", toggle("settings-toolbar", owner.show_formatting, owner.dark).on_click(cx.listener(|this, _, _, cx| { this.show_formatting = !this.show_formatting; cx.notify(); })), palette),
+                row("Workspace sidebar", "Show the document browser beside the writing area.", toggle("settings-sidebar", !owner.sidebar_hidden, owner.dark).on_click(cx.listener(|this, _, _, cx| { this.sidebar_hidden = !this.sidebar_hidden; cx.notify(); })), palette),
             ], palette)).child(group("Document", vec![
                 row("Document font and text size", "Use the editor toolbar to change selected text; changes are undoable and saved encrypted.", div().child("Sans / Serif / Mono"), palette),
                 row("Display scale", "GPUI uses your desktop's device scale. Text-size controls are not native zoom.", div().child(format!("{:.2}×", window.scale_factor())), palette),
@@ -207,7 +241,7 @@ pub fn render(
         3 => {
             column = column.child(group("Folders", vec![
                 row("Workspace folder", &owner.library.folder.to_string_lossy(), button("settings-refresh", "Refresh").on_click(cx.listener(|this, _, _, cx| { this.library.refresh(); cx.notify(); })), palette),
-                row("Hidden folders", "Show or hide names beginning with a dot.", button("settings-hidden", if owner.hide_hidden { "Hidden" } else { "Shown" }).on_click(cx.listener(|this, _, _, cx| { this.hide_hidden = !this.hide_hidden; cx.notify(); })), palette),
+                row("Show hidden folders", "Names beginning with a dot.", toggle("settings-hidden", !owner.hide_hidden, owner.dark).on_click(cx.listener(|this, _, _, cx| { this.hide_hidden = !this.hide_hidden; cx.notify(); })), palette),
                 row("Document order", "Sort the metadata-only library by filename.", button("settings-order", if owner.sort_descending { "Title Z–A" } else { "Title A–Z" }).on_click(cx.listener(|this, _, _, cx| { this.sort_descending = !this.sort_descending; cx.notify(); })), palette),
             ], palette)).child(group("Encrypted storage", vec![
                 row("History", "Authenticated witnesses are retained by the encrypted engine. Settings does not prune or rewrite them.", div().child("Append-only"), palette),
@@ -291,8 +325,9 @@ pub fn render(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px_6()
-                .py_4()
+                .px(px(32.))
+                .pb(px(64.))
+                .pt(px(4.))
                 .child(column),
         );
     let mut root = div()
@@ -300,7 +335,7 @@ pub fn render(
         .flex()
         .bg(rgb(palette.page))
         .text_color(rgb(palette.ink))
-        .text_size(px(14.))
+        .text_size(px(13.))
         .track_focus(&owner.focus)
         .on_key_down(cx.listener(NativeHome::key));
     if compact {

@@ -17,3 +17,16 @@ Settings is an internal application page, NOT a second desktop window. The suppl
 - Preferences are session-only unless a separately audited metadata-only persistence design is implemented.
 - Existing security, failure, wipe and performance thresholds must not be relaxed to qualify the redesign.
 - Stay on the current Arena branch. Do not merge a partial redesign merely because behavioral tests are green.
+
+## Detail convergence pass
+Source re-cloned in full at `668f2011fa3d1d5626ed523bbcf68daae055a007`.
+Reference components: `src/settings.rs`, `src/design/card.rs`, `src/design/control.rs`,
+`src/sidebar.rs`. Match the 640pt column (760pt Shortcuts), 196pt rail, 30pt
+navigation rows, 13pt text, 14pt vertical row padding, 28pt section spacing,
+internal-only separators and icon-led navigation. Keep long descriptions inside
+the shared column rather than letting intrinsic text width expand individual cards.
+Switches use keyed 150ms ease-out thumb motion, rebased on reversal; no animation
+state contains document content. No idle timer or continuous repaint is introduced.
+Unsupported opacity/system-theme/agent/trash controls are not copied. Document
+font edits retain the existing encrypted, undoable editor path, not global plaintext
+preferences. Hardware visual approval remains separate from headless qualification.

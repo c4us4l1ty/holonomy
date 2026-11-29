@@ -4,6 +4,7 @@
 mod chrome;
 mod design;
 mod home;
+mod motion;
 mod library;
 mod settings;
 
