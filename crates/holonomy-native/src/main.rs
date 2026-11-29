@@ -1794,6 +1794,10 @@ impl Render for NativeHome {
                                 .into_owned(),
                         )
                         .justify_start()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
                         .h(px(30.))
                         .bg(rgb(palette.selected))
                         .on_click(cx.listener(|this, _, _, cx| {

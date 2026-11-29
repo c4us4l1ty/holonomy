@@ -167,6 +167,7 @@ kill -0 "$app_pid"
 import -window "$window" native-compact.png
 xdotool key ctrl+comma
 wait_title '^Holonomy Settings' 15
+sleep 0.3
 import -window "$window" native-settings-compact.png
 xdotool key Escape
 wait_title '^Holonomy Native$' 15
@@ -176,6 +177,7 @@ wait_title '^Holonomy Settings' 15
 # The original surface is still Settings, rather than a second desktop window.
 [[ "$(xdotool getwindowname "$window")" == Holonomy\ Settings* ]]
 [[ $(xdotool search --onlyvisible --name '^Holonomy' | wc -l) -eq 1 ]]
+sleep 0.3
 import -window "$window" native-settings.png
 # Exercise the icon-led Appearance navigation row with a real pointer click.
 home_click 85 120
