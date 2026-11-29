@@ -27,19 +27,15 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let mut card = div()
+        let mut card = design::components::card(palette)
             .id(("home-card", index))
             .cursor_pointer()
             .p_4()
-            .rounded_xl()
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.rail))
             .flex()
             .flex_col()
             .justify_between()
             .gap_4()
-            .hover(|style| style.border_color(rgb(palette.muted)).bg(rgba(0x88888818)))
+            .hover(|style| style.bg(rgb(palette.selected)))
             .child(
                 div()
                     .flex()
@@ -105,7 +101,7 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
                             "Create a document with +, or use Open to choose a .wavefunction file.",
                         ),
                 )
-                .child(button("empty-new", "New document").on_click(cx.listener(
+                .child(design::components::primary("empty-new", "New document", palette).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.begin_document(true);
                         cx.notify();
@@ -124,15 +120,10 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
         } else {
             "Search documents"
         };
-        let mut content = div()
+        let mut content = design::components::dialog(palette)
             .w_full()
             .max_w(px(560.))
             .max_h_full()
-            .rounded_xl()
-            .bg(rgb(palette.rail))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .shadow_lg()
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -227,7 +218,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                 .occlude()
                 .inset_0()
                 .p_6()
-                .bg(rgba(0x00000066))
+                .bg(rgba(0x0000001a))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -236,18 +227,12 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
         );
     }
     let menu = owner.home_menu?;
-    let mut panel = div()
+    let mut panel = design::components::popover(palette)
         .absolute()
-        .occlude()
         .top(px(48.))
         .right(px(if width < 640. { 8. } else { 120. }))
         .w(px(240.))
-        .p_2()
-        .rounded_xl()
-        .bg(rgb(palette.rail))
-        .border_1()
-        .border_color(rgb(palette.border))
-        .shadow_lg()
+        .p_1()
         .flex()
         .flex_col()
         .gap_1();
@@ -255,7 +240,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
         Menu::New => {
             panel = panel
                 .child(
-                    button("menu-new-document", "Document")
+                    design::components::menu_item("menu-new-document", "Document")
                         .justify_start()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.home_menu = None;
@@ -264,7 +249,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                         })),
                 )
                 .child(
-                    button("menu-new-folder", "Folder")
+                    design::components::menu_item("menu-new-folder", "Folder")
                         .justify_start()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.composition_ready() {
@@ -277,7 +262,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                         })),
                 )
                 .child(
-                    button("menu-open", "Open encrypted document...")
+                    design::components::menu_item("menu-open", "Open encrypted document...")
                         .justify_start()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.home_menu = None;
@@ -297,7 +282,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
             );
             for (id, label, grid) in [("menu-grid", "Grid", true), ("menu-list", "List", false)] {
                 panel = panel.child(
-                    button(id, label)
+                    design::components::menu_item(id, label)
                         .justify_start()
                         .bg(rgb(if owner.home_grid == grid {
                             palette.selected
@@ -321,7 +306,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                         .child("Sort by · Folders first"),
                 )
                 .child(
-                    button(
+                    design::components::menu_item(
                         "menu-sort",
                         if owner.sort_descending {
                             "Title Z–A"
@@ -340,7 +325,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
         Menu::More => {
             panel = panel
                 .child(
-                    button("menu-settings", "Settings")
+                    design::components::menu_item("menu-settings", "Settings")
                         .justify_start()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.home_menu = None;
@@ -349,7 +334,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                         })),
                 )
                 .child(
-                    button(
+                    design::components::menu_item(
                         "menu-theme",
                         if owner.dark {
                             "Light appearance"
@@ -366,7 +351,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                 );
             panel = panel
                 .child(
-                    button("menu-manage", "Manage workspace")
+                    design::components::menu_item("menu-manage", "Manage workspace")
                         .justify_start()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.home_menu = None;
@@ -378,7 +363,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                         })),
                 )
                 .child(
-                    button("menu-refresh", "Refresh folder")
+                    design::components::menu_item("menu-refresh", "Refresh folder")
                         .justify_start()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.library.refresh();

@@ -84,20 +84,7 @@ struct NativeHome {
 }
 
 fn button(id: &'static str, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .h(px(design::TOOL_HEIGHT))
-        .px_2()
-        .rounded_md()
-        .text_size(px(12.))
-        .whitespace_nowrap()
-        .hover(|style| style.bg(gpui::rgba(0x88888818)))
-        .child(label.into())
+    design::components::button(id, label)
 }
 
 fn field(
@@ -106,28 +93,7 @@ fn field(
     active: bool,
     palette: design::Palette,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .cursor_text()
-        .flex()
-        .items_center()
-        .w_full()
-        .min_w_0()
-        .h(px(design::CONTROL_HEIGHT + 8.))
-        .flex_shrink_0()
-        .px_3()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(if active {
-            palette.muted
-        } else {
-            palette.border
-        }))
-        .bg(rgb(palette.page))
-        .text_size(px(14.))
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .child(label)
+    design::components::field(id, label, active, palette)
 }
 
 impl NativeHome {
