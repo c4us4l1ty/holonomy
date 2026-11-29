@@ -217,7 +217,7 @@ pub fn render(
             column = column.child(group("Basics", vec![
                 row("Interface language", "English is currently supported.", div().child("English"), palette),
                 row("On launch", "Documents supplied on the command line always require unlock.", div().child("Home / locked document"), palette),
-                row("Quick new", "Create a new encrypted document with a passphrase.", div().child("Ctrl/Cmd+N"), palette),
+                row("Quick new", "Create a new encrypted document with a passphrase.", div().child(format!("{}+{}", if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" }, owner.shortcuts.binding("new").replace("shift+", "Shift+"))), palette),
             ], palette)).child(group("Workspace", vec![
                 row("Home layout", "Choose how encrypted document filenames are displayed.",
                     button("general-grid", if owner.home_grid { "Grid" } else { "List" }).on_click(cx.listener(|this, _, _, cx| { this.home_grid = !this.home_grid; cx.notify(); })), palette),
