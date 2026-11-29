@@ -30,3 +30,12 @@ state contains document content. No idle timer or continuous repaint is introduc
 Unsupported opacity/system-theme/agent/trash controls are not copied. Document
 font edits retain the existing encrypted, undoable editor path, not global plaintext
 preferences. Hardware visual approval remains separate from headless qualification.
+
+## Document-only Home and icon correction
+Home cards and metadata search list only non-directory `.wavefunction` entries;
+filesystem folders remain navigation targets in the rail, not document cards.
+Cards are compact, metadata-only surfaces, not blank decrypted-preview placeholders.
+All chrome/navigation icons use embedded, unmodified Lucide SVGs from upstream
+`44bfe3f3ba0ec3667e1d282aa639e9f1c9bfb975`, with ISC/Feather notices bundled.
+Quiet MD's Nucleo assets require separate commercial licensing and are not copied.
+Rust/UI's Dioxus components are visual references, not another renderer dependency.

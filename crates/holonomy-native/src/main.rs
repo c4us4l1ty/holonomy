@@ -84,20 +84,7 @@ struct NativeHome {
 }
 
 fn button(id: &'static str, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .h(px(design::TOOL_HEIGHT))
-        .px_2()
-        .rounded_md()
-        .text_size(px(12.))
-        .whitespace_nowrap()
-        .hover(|style| style.bg(gpui::rgba(0x88888818)))
-        .child(label.into())
+    design::components::button(id, label)
 }
 
 fn field(
@@ -106,28 +93,7 @@ fn field(
     active: bool,
     palette: design::Palette,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .cursor_text()
-        .flex()
-        .items_center()
-        .w_full()
-        .min_w_0()
-        .h(px(design::CONTROL_HEIGHT + 8.))
-        .flex_shrink_0()
-        .px_3()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(if active {
-            palette.muted
-        } else {
-            palette.border
-        }))
-        .bg(rgb(palette.page))
-        .text_size(px(14.))
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .child(label)
+    design::components::field(id, label, active, palette)
 }
 
 impl NativeHome {
@@ -643,7 +609,7 @@ impl NativeHome {
                             Err(error) => self.status = error.to_string(),
                         }
                     } else {
-                        let entries = self.library.visible_entries(
+                        let entries = self.library.visible_documents(
                             &self.library_filter,
                             self.hide_hidden,
                             self.sort_descending,
@@ -1904,6 +1870,7 @@ impl Render for NativeHome {
                         .child(
                             div()
                                 .flex_1()
+                                .when(compact_header, |title| title.opacity(0.))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.start_window_move()
                                 })
@@ -2151,40 +2118,42 @@ impl gpui::EntityInputHandler for NativeHome {
 }
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1100.), px(800.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| {
-                let entity = cx.new(NativeHome::new);
-                entity.read(cx).focus.focus(window);
-                let weak = entity.downgrade();
-                window.on_window_should_close(cx, move |_, cx| {
-                    weak.update(cx, |this, cx| {
-                        let saved = this.save();
-                        if saved {
-                            this.close_settings(cx);
-                        }
-                        cx.notify();
-                        saved
-                    })
-                    .unwrap_or(false)
-                });
-                entity
-            },
-        )
-        .expect("could not open the native frontend");
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
+    Application::new()
+        .with_assets(chrome::Icons)
+        .run(|cx: &mut App| {
+            let bounds = Bounds::centered(None, size(px(1100.), px(800.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let entity = cx.new(NativeHome::new);
+                    entity.read(cx).focus.focus(window);
+                    let weak = entity.downgrade();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        weak.update(cx, |this, cx| {
+                            let saved = this.save();
+                            if saved {
+                                this.close_settings(cx);
+                            }
+                            cx.notify();
+                            saved
+                        })
+                        .unwrap_or(false)
+                    });
+                    entity
+                },
+            )
+            .expect("could not open the native frontend");
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
 }
 
 // Refused transactions retain the input and form so the user can correct/retry.

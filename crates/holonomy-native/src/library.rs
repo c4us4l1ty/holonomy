@@ -62,6 +62,26 @@ impl Library {
         entries
     }
 
+    /// The home surface is a document collection, not a filesystem browser.
+    /// Keep folder navigation in the rail and never expose other file formats.
+    pub fn visible_documents(
+        &self,
+        filter: &str,
+        hide_hidden: bool,
+        descending: bool,
+    ) -> Vec<Entry> {
+        self.visible_entries(filter, hide_hidden, descending)
+            .into_iter()
+            .filter(|entry| {
+                !entry.directory
+                    && entry
+                        .path
+                        .extension()
+                        .is_some_and(|ext| ext == "wavefunction")
+            })
+            .collect()
+    }
+
     pub fn create_folder(&mut self, name: &str) -> std::io::Result<()> {
         if !valid_folder_name(name) {
             return Err(std::io::Error::new(
@@ -115,10 +135,20 @@ impl Library {
                 .cmp(&a.directory)
                 .then_with(|| a.path.cmp(&b.path))
         });
-        if self.entries.len() > MAX_VISIBLE {
-            self.entries.truncate(MAX_VISIBLE);
+        let before = self.entries.len();
+        let (mut folders, mut documents) = (0, 0);
+        self.entries.retain(|entry| {
+            let count = if entry.directory {
+                &mut folders
+            } else {
+                &mut documents
+            };
+            *count += 1;
+            *count <= MAX_VISIBLE
+        });
+        if self.entries.len() < before {
             self.notice =
-                "Showing the first 128 folders/documents. Use Open for other paths.".into();
+                "Showing up to 128 documents and 128 folders. Use Open for other paths.".into();
         }
     }
 }
@@ -141,6 +171,50 @@ pub fn input_path(path: &Path) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_documents_exclude_folders_and_other_formats() {
+        let library = Library {
+            folder: ".".into(),
+            notice: String::new(),
+            entries: vec![
+                Entry {
+                    path: "target".into(),
+                    directory: true,
+                },
+                Entry {
+                    path: "fake.wavefunction".into(),
+                    directory: true,
+                },
+                Entry {
+                    path: "README.md".into(),
+                    directory: false,
+                },
+                Entry {
+                    path: ".private.wavefunction".into(),
+                    directory: false,
+                },
+                Entry {
+                    path: "Beta.wavefunction".into(),
+                    directory: false,
+                },
+                Entry {
+                    path: "Alpha.wavefunction".into(),
+                    directory: false,
+                },
+            ],
+        };
+        let documents = library.visible_documents("", true, false);
+        assert_eq!(documents.len(), 2);
+        assert_eq!(documents[0].path, Path::new("Alpha.wavefunction"));
+        assert_eq!(library.visible_documents("", false, false).len(), 3);
+        assert_eq!(library.visible_documents("Beta", true, false).len(), 1);
+        assert!(library.visible_documents("target", false, false).is_empty());
+        assert_eq!(
+            library.visible_documents("", true, true)[0].path,
+            Path::new("Beta.wavefunction")
+        );
+    }
+
     #[test]
     fn folder_names_cannot_escape_or_overwrite_and_views_filter_metadata() {
         for name in ["", ".", "..", "../outside", "a/b", "a\\b", "a\nb"] {
@@ -214,8 +288,28 @@ mod tests {
             std::fs::write(root.join(format!("{n}.wavefunction")), b"").unwrap();
         }
         library.refresh();
-        assert_eq!(library.entries.len(), MAX_VISIBLE);
+        assert_eq!(
+            library.visible_documents("", false, false).len(),
+            MAX_VISIBLE
+        );
         assert!(!library.notice.is_empty());
+        // Build directories must not consume the document quota on Home.
+        for n in 0..140 {
+            std::fs::create_dir(root.join(format!("build-{n}"))).unwrap();
+        }
+        library.refresh();
+        assert_eq!(
+            library.visible_documents("", false, false).len(),
+            MAX_VISIBLE
+        );
+        assert_eq!(
+            library
+                .entries
+                .iter()
+                .filter(|entry| entry.directory)
+                .count(),
+            MAX_VISIBLE
+        );
         library.navigate(&root.join("folder"));
         assert!(library.entries.is_empty());
         library.navigate(&root.join("missing"));

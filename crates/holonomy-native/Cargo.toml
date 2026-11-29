@@ -12,9 +12,10 @@ workspace = true
 
 [features]
 default = []
-native-ui = ["dep:gpui"]
+native-ui = ["dep:gpui", "dep:anyhow"]
 
 [dependencies]
+anyhow = { version = "1", optional = true }
 holonomy-gui = { path = "../holonomy-gui" }
 holonomy-eye = { path = "../holonomy-eye" }
 holonomy-shell = { path = "../holonomy-shell" }

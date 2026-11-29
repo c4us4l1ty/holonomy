@@ -52,3 +52,11 @@ compile against modern libc on Linux. The patch is inactive in ordinary frontend
 builds (which do not enable GPUI), leaves existing core dependency versions intact,
 and must be removed once GPUI no longer needs it. This exception does not authorize
 other framework forks or change the core crates' dependency boundaries.
+
+### Embedded native UI icons
+
+The native frontend bundles a small subset of unmodified Lucide SVG icons from
+https://github.com/lucide-icons/lucide (ISC, with Feather-derived MIT portions).
+The complete upstream license is in `LICENSES/lucide-ISC.txt` and included in
+the downloadable desktop notices. SVGs are compiled into the application; no
+icons are downloaded at runtime. Quiet MD's commercial Nucleo assets are not used.

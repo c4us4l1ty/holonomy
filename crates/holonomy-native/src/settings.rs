@@ -55,14 +55,10 @@ fn row(
 }
 
 fn group(title: &str, rows: Vec<gpui::Div>, palette: design::Palette) -> gpui::Div {
-    let mut card = div()
+    let mut card = design::components::card(palette)
         .w_full()
         .min_w_0()
-        .rounded(px(13.))
         .overflow_hidden()
-        .bg(rgb(palette.rail))
-        .border_1()
-        .border_color(rgb(palette.border))
         .flex()
         .flex_col();
     for (index, row) in rows.into_iter().enumerate() {
@@ -118,7 +114,7 @@ fn segment(
         .bg(rgb(if selected {
             palette.selected
         } else {
-            palette.rail
+            palette.card
         }))
         .text_color(rgb(if selected { palette.ink } else { palette.muted }))
 }

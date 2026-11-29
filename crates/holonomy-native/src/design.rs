@@ -2,6 +2,12 @@
 //! a4b89029c29d5e0d4aaba660ee7930b9d0c4942f (MIT, copyright 2026 s1dashu).
 //! No storage/network code is imported. See LICENSES/quiet-md-MIT.txt and THIRD_PARTY.md.
 
+pub mod components;
+
+pub const R_CONTROL: f32 = 10.;
+pub const R_ITEM: f32 = 8.;
+pub const R_CARD: f32 = 16.;
+pub const MENU_ROW_HEIGHT: f32 = 32.;
 pub const CONTROL_HEIGHT: f32 = 36.;
 pub const TOOL_HEIGHT: f32 = 28.;
 pub const FORM_WIDTH: f32 = 440.;
@@ -9,6 +15,10 @@ pub const DOCUMENT_WIDTH: f32 = 860.;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
+    pub dark: bool,
+    pub card: u32,
+    pub input: u32,
+    pub ring: u32,
     pub page: u32,
     pub rail: u32,
     pub ink: u32,
@@ -23,10 +33,14 @@ impl Palette {
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
-                page: 0x1e1e1e,
+                dark,
+                card: 0x262626,
+                input: 0x474747,
+                ring: 0x737373,
+                page: 0x1c1c1c,
                 rail: 0x252827,
                 ink: 0xfafafa,
-                muted: 0xa3a3a3,
+                muted: 0xa1a1a1,
                 border: 0x333333,
                 selected: 0x343735,
                 primary: 0xe5e5e5,
@@ -34,9 +48,13 @@ impl Palette {
             }
         } else {
             Self {
+                dark,
+                card: 0xffffff,
+                input: 0xe5e5e5,
+                ring: 0xa1a1a1,
                 page: 0xffffff,
                 rail: 0xf5f5f5,
-                ink: 0x171717,
+                ink: 0x0a0a0a,
                 muted: 0x737373,
                 border: 0xe5e5e5,
                 selected: 0xebebeb,
@@ -45,6 +63,35 @@ impl Palette {
             }
         }
     }
+}
+
+/// Crisp shadow-drawn edge, not a border stacked over another edge.
+/// Values adapted from Quiet MD's documented affectUI-style elevation recipes (MIT).
+#[derive(Clone, Copy)]
+pub enum Elevation {
+    Frame,
+    Popover,
+    Dialog,
+}
+
+pub fn shadow(dark: bool, level: Elevation) -> Vec<gpui::BoxShadow> {
+    use gpui::{point, px, rgba, BoxShadow};
+    let make = |color, y, blur, spread| BoxShadow {
+        color: rgba(color).into(),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+    };
+    let edge = make(if dark { 0xffffff24 } else { 0x00000014 }, 0., 0., 0.5);
+    let drop = match (dark, level) {
+        (true, Elevation::Frame) => make(0x00000066, 1., 2., 0.),
+        (false, Elevation::Frame) => make(0x0000000d, 1., 2., 0.),
+        (true, Elevation::Popover) => make(0x00000099, 12., 32., -8.),
+        (false, Elevation::Popover) => make(0x00000024, 8., 24., -6.),
+        (true, Elevation::Dialog) => make(0x00000099, 24., 48., -12.),
+        (false, Elevation::Dialog) => make(0x0000002e, 24., 48., -12.),
+    };
+    vec![edge, drop]
 }
 
 /// Narrow windows keep the document usable instead of shrinking it behind a fixed rail.
@@ -72,6 +119,26 @@ pub fn visible_sidebar_width(width: f32, hidden: bool, forced: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semantic_surfaces_and_elevation_have_consistent_roles() {
+        assert_eq!(R_CARD, 16.);
+        assert!(R_ITEM < R_CONTROL && R_CONTROL < R_CARD);
+        assert!(TOOL_HEIGHT < MENU_ROW_HEIGHT && MENU_ROW_HEIGHT < CONTROL_HEIGHT);
+        for dark in [false, true] {
+            let palette = Palette::new(dark);
+            assert_ne!(palette.page, palette.ink);
+            assert_ne!(palette.card, palette.ink);
+            assert_ne!(palette.primary, palette.on_primary);
+            for level in [Elevation::Frame, Elevation::Popover, Elevation::Dialog] {
+                let shadows = shadow(dark, level);
+                assert_eq!(shadows.len(), 2);
+                assert_eq!(shadows[0].blur_radius, gpui::px(0.));
+                assert_eq!(shadows[0].spread_radius, gpui::px(0.5));
+                assert!(shadows[1].blur_radius > shadows[0].blur_radius);
+            }
+        }
+    }
 
     #[test]
     fn compact_sidebar_can_be_explicitly_opened_and_closed() {
