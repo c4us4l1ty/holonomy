@@ -130,6 +130,7 @@ pub fn render(
         .bg(rgb(palette.rail))
         .child(
             div()
+                .when(compact, |bar| bar.w_full())
                 .h(px(32.))
                 .flex()
                 .items_center()

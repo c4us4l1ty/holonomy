@@ -244,7 +244,11 @@ done
 xdotool key Down
 sleep 0.3
 shot native-settings-documents.png
-xdotool key Down Down
+xdotool key Down
+sleep 0.3
+# Privacy carries the destructive wipe control; capture it before About.
+shot native-settings-privacy.png
+xdotool key Down
 sleep 0.3
 shot native-settings-about.png
 xdotool key Escape
