@@ -140,9 +140,10 @@ jobs:
             native-failure.png
             native-refused-save.png
             native-busy.png
-            native-home.png
+            native-home*.png
             native-compact.png
-            native-settings.png
+            native-settings*.png
+            native-search.png
             native-library.png
             native-unlock.png
             crates/holonomy-native/src/lib.rs
@@ -181,9 +182,10 @@ jobs:
             native-failure.png
             native-refused-save.png
             native-busy.png
-            native-home.png
+            native-home*.png
             native-compact.png
-            native-settings.png
+            native-settings*.png
+            native-search.png
             native-library.png
   publish-desktop:
     name: Publish source-matched experimental desktop
@@ -266,5 +268,18 @@ jobs:
           base64 -w0 native-results.tgz | split -b 50000 -d - chunk-
           for chunk in chunk-*; do
             { echo "Native UI results $GITHUB_SHA ${chunk}"; cat "$chunk"; echo; } > body.txt
-            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/${CI_DIAG_ISSUE}/comments" -F body=@body.txt --silent
+            # Screenshots can exceed GitHub's secondary content-creation rate limit.
+            # Pace uploads and retry transient failures without hiding exhausted retries.
+            uploaded=false
+            for delay in 2 10 30 60 120; do
+              sleep "$delay"
+              if gh api -X POST "repos/$GITHUB_REPOSITORY/issues/${CI_DIAG_ISSUE}/comments" -F body=@body.txt --silent; then
+                uploaded=true
+                break
+              fi
+            done
+            if [[ "$uploaded" != true ]]; then
+              echo "Failed to publish diagnostic $chunk" >&2
+              exit 1
+            fi
           done

@@ -22,7 +22,7 @@ cleanup() {
   if [[ -n "$app_pid" ]]; then kill "$app_pid" 2>/dev/null || true; fi
   rm -f "$HOLONOMY_NATIVE_SMOKE_PATH" "$HOLONOMY_NATIVE_CREATE_PATH"
   if $held; then rm -f "$held_path"; fi
-  rmdir "$library_root/Folder" "$library_root" 2>/dev/null || true
+  rmdir "$library_root/Folder" "$library_root/Created from UI" "$library_root" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'xwininfo -root -tree || true; import -window root native-failure.png || true' ERR
@@ -32,6 +32,21 @@ export GPUI_X11_SCALE_FACTOR="${GPUI_X11_SCALE_FACTOR:-1}"
 target/debug/holonomy-gui "$HOLONOMY_NATIVE_SMOKE_PATH" &
 app_pid=$!
 window=$(timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native$' | head -1)
+# Query the known application window rather than walking the X11 tree. Clipboard
+# helper windows can disappear during X_QueryTree and make xdotool search fail
+# with BadWindow even when Holonomy is healthy. Keep a bounded, liveness-checked wait.
+wait_title() {
+  local pattern="$1" seconds="${2:-45}" title
+  local deadline=$((SECONDS + seconds))
+  while (( SECONDS < deadline )); do
+    kill -0 "$app_pid"
+    title=$(xdotool getwindowname "$window")
+    if [[ "$title" =~ $pattern ]]; then return 0; fi
+    sleep 0.1
+  done
+  echo "Timed out waiting for title $pattern; last title: $title" >&2
+  return 1
+}
 xdotool windowfocus --sync "$window"
 xdotool key Tab
 before=$(sha256sum "$HOLONOMY_NATIVE_SMOKE_PATH")
@@ -46,7 +61,7 @@ sleep 1
 import -window "$window" native-unlock.png
 xdotool key Return
 # The title changes only after the real encrypted session has opened.
-timeout 45 xdotool search --sync --onlyvisible --name 'native-smoke.wavefunction' >/dev/null
+wait_title 'native-smoke.wavefunction' 45
 xdotool key ctrl+a
 xdotool type --clearmodifiers --delay 35 'Saved by native UI smoke test'
 xdotool key ctrl+z
@@ -68,13 +83,13 @@ library_click() {
   xdotool mousemove --window "$window" "$x" "$y" click 1
   sleep 0.4
 }
-library_click 70 300
-library_click 28 232
-library_click 90 342
-timeout 10 xdotool search --sync --onlyvisible --name '^Holonomy Native$' >/dev/null
+library_click 70 126
+library_click 28 90
+library_click 90 168
+wait_title '^Holonomy Native$' 10
 printf %s 'native smoke passphrase' | xclip -selection clipboard
 xdotool key ctrl+v Return
-timeout 45 xdotool search --sync --onlyvisible --name 'native-smoke.wavefunction' >/dev/null
+wait_title 'native-smoke.wavefunction' 45
 import -window "$window" native-library.png
 # Removing the pathname makes the next append fail before any bytes can be written. Closing must
 # leave the process/window and pending text alive. A failed append poisons the handle by design:
@@ -84,61 +99,100 @@ xdotool type --clearmodifiers --delay 35 ' pending'
 [[ ! -e "$held_path" ]]
 mv "$HOLONOMY_NATIVE_SMOKE_PATH" "$held_path"
 held=true
-xdotool key ctrl+q
+# Exercise the actual top-right close control; it must use the same save fence as Ctrl+Q.
+window_width=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^WIDTH=//p')
+close_x=$(awk "BEGIN {printf \"%.0f\", $window_width - 32 * $GPUI_X11_SCALE_FACTOR}")
+close_y=$(awk "BEGIN {printf \"%.0f\", 20 * $GPUI_X11_SCALE_FACTOR}")
+xdotool mousemove --window "$window" "$close_x" "$close_y" click 1
 sleep 1
 kill -0 "$app_pid"
 xdotool getwindowname "$window" | grep -F 'SAVE FAILED'
 mv "$held_path" "$HOLONOMY_NATIVE_SMOKE_PATH"
 held=false
-# A refused editor close must leave the auxiliary window alive too.
+# Settings is an in-app page: same X11 surface, guarded close and focused wipe.
 xdotool key ctrl+comma
-settings_window=$(timeout 15 xdotool search --sync --onlyvisible --name '^Holonomy Settings$' | head -1)
-xdotool windowfocus --sync "$window"
+wait_title '^Holonomy Settings' 15
+# The original surface is still Settings, rather than a second desktop window.
+[[ "$(xdotool getwindowname "$window")" == Holonomy\ Settings* ]]
 xdotool key ctrl+q
 sleep 1
 kill -0 "$app_pid"
 xdotool getwindowname "$window" | grep -F 'SAVE FAILED'
-xdotool search --onlyvisible --name '^Holonomy Settings$' >/dev/null
 import -window "$window" native-refused-save.png
-# Only an explicit emergency wipe discards the pending text. Reopen below must still see the
-# previous committed version, never a partial or silently advanced save.
-xdotool windowfocus --sync "$settings_window"
 xdotool key ctrl+shift+Escape
-timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native$' >/dev/null
-xdotool key Escape
-sleep 0.5
-xdotool windowfocus --sync "$window"
+wait_title '^Holonomy Native$' 45
 import -window "$window" native-home.png
+# Qualify actual header menus and safe folder creation in the isolated workspace.
+home_click() {
+  local x y
+  x=$(awk "BEGIN {printf \"%.0f\", $1 * $GPUI_X11_SCALE_FACTOR}")
+  y=$(awk "BEGIN {printf \"%.0f\", $2 * $GPUI_X11_SCALE_FACTOR}")
+  xdotool mousemove --window "$window" "$x" "$y" click 1
+  sleep 0.3
+}
+home_click 886 20
+import -window "$window" native-home-view-menu.png
+home_click 860 130
+import -window "$window" native-home-list.png
+home_click 886 20
+home_click 860 98
+# Outside dismissal and search must not activate the Folder card underneath.
+# The subsequent root-folder assertion catches accidental navigation, not just crashes.
+home_click 886 20
+home_click 310 95
+xdotool key ctrl+j
+home_click 310 95
+xdotool key Escape
+home_click 852 20
+import -window "$window" native-home-new-menu.png
+home_click 860 102
+xdotool type --clearmodifiers --delay 35 'Created from UI'
+xdotool key Return
+sleep 0.5
+[[ -d "$library_root/Created from UI" ]]
+home_click 958 20
+import -window "$window" native-home-more-menu.png
+xdotool key Escape
+# Metadata search uses the existing native surface and routes selection back to unlock.
+xdotool key ctrl+j
+xdotool type --clearmodifiers --delay 20 'native-smoke'
+import -window "$window" native-search.png
+xdotool key Return
+xdotool key Escape
+# Return Home after cancelling the unlock form.
 xdotool windowsize --sync "$window" 640 560
 xdotool key ctrl+shift+t
 sleep 1
 kill -0 "$app_pid"
 import -window "$window" native-compact.png
-# Settings is a separate native window, not a panel inside the document surface.
+xdotool windowsize --sync "$window" "$(awk "BEGIN {printf \"%.0f\", 1100 * $GPUI_X11_SCALE_FACTOR}")" "$(awk "BEGIN {printf \"%.0f\", 800 * $GPUI_X11_SCALE_FACTOR}")"
 xdotool key ctrl+comma
-settings_window=$(timeout 15 xdotool search --sync --onlyvisible --name '^Holonomy Settings$' | head -1)
-[[ "$settings_window" != "$window" ]]
-xdotool windowfocus --sync "$window"
-xdotool key ctrl+comma
-sleep 0.5
-[[ $(xdotool search --onlyvisible --name '^Holonomy Settings$' | wc -l) -eq 1 ]]
-xdotool windowfocus --sync "$settings_window"
-import -window "$settings_window" native-settings.png
+wait_title '^Holonomy Settings' 15
+# The original surface is still Settings, rather than a second desktop window.
+[[ "$(xdotool getwindowname "$window")" == Holonomy\ Settings* ]]
+[[ $(xdotool search --onlyvisible --name '^Holonomy' | wc -l) -eq 1 ]]
+import -window "$window" native-settings.png
+xdotool key Down
+sleep 0.3
+import -window "$window" native-settings-appearance.png
+xdotool key Down
+sleep 0.3
+import -window "$window" native-settings-shortcuts.png
+xdotool key Down
+sleep 0.3
+import -window "$window" native-settings-documents.png
+xdotool key Down Down
+sleep 0.3
+import -window "$window" native-settings-about.png
 xdotool key Escape
-sleep 0.5
-if xdotool search --onlyvisible --name '^Holonomy Settings$'; then exit 1; fi
+wait_title '^Holonomy Native$' 15
 kill -0 "$app_pid"
-xdotool windowfocus --sync "$window"
-# Reopen and leave Settings alive: editor close must close its auxiliary window too.
 xdotool key ctrl+comma
-settings_window=$(timeout 15 xdotool search --sync --onlyvisible --name '^Holonomy Settings$' | head -1)
-xdotool windowfocus --sync "$window"
+wait_title '^Holonomy Settings' 15
 xdotool key ctrl+q
-# Bounded wait without relying on an indefinite shell wait if shutdown breaks.
 timeout 20 tail --pid="$app_pid" -f /dev/null
 wait "$app_pid"
 app_pid=''
-if xdotool search --onlyvisible --name '^Holonomy Settings$'; then exit 1; fi
 fixture verify
 
 # Reopen the actual GPUI binary, add an unsaved suffix and kill the process abruptly.
@@ -151,11 +205,11 @@ xdotool windowfocus --sync "$window"
 xdotool key Tab
 xdotool type --clearmodifiers --delay 35 'native smoke passphrase'
 xdotool key Return
-timeout 45 xdotool search --sync --onlyvisible --name 'native-smoke.wavefunction' >/dev/null
+wait_title 'native-smoke.wavefunction' 45
 xdotool key ctrl+End
 xdotool type --clearmodifiers --delay 35 ' unsaved after reopen'
 # Require the editor to report pending edits before killing it; no save or close is requested.
-timeout 45 xdotool search --sync --onlyvisible --name 'native-smoke.wavefunction.*unsaved' >/dev/null
+wait_title 'native-smoke.wavefunction.*unsaved' 45
 kill -KILL "$app_pid"
 # wait must observe SIGKILL, not an earlier exit or a clean shutdown.
 set +e
@@ -180,11 +234,11 @@ if [[ "$GPUI_X11_SCALE_FACTOR" == 2 ]]; then
   xdotool key Tab
   xdotool type --clearmodifiers --delay 5 'native responsive create passphrase'
   xdotool key Return
-  timeout 20 xdotool search --sync --onlyvisible --name 'Working - Light$' >/dev/null
+  wait_title 'Working - Light$' 20
   xdotool key ctrl+shift+t
-  timeout 20 xdotool search --sync --onlyvisible --name 'Working - Dark$' >/dev/null
+  wait_title 'Working - Dark$' 20
   import -window "$window" native-busy.png
-  timeout 60 xdotool search --sync --onlyvisible --name 'native-smoke.wavefunction.created.wavefunction' >/dev/null
+  wait_title 'native-smoke.wavefunction.created.wavefunction' 60
   xdotool type --clearmodifiers --delay 20 'Created without blocking the window'
   xdotool key ctrl+s
   xdotool key ctrl+q
