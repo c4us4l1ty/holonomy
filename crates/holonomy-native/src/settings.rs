@@ -220,7 +220,7 @@ pub fn render(
             ], palette)).child(group("Workspace", vec![
                 row("Home layout", "Choose how encrypted document filenames are displayed.",
                     button("general-grid", if owner.home_grid { "Grid" } else { "List" }).on_click(cx.listener(|this, _, _, cx| { this.home_grid = !this.home_grid; cx.notify(); })), palette),
-                row("Preferences", "Appearance and view choices last for this session. No document content is written to settings.", div().child("Session only"), palette),
+                row("Preferences", "Theme and sidebar width are saved when Settings closes or resizing ends. Other view choices remain session-only. No document content is stored.", div().child("Local preferences"), palette),
             ], palette));
         }
         1 => {
@@ -232,6 +232,7 @@ pub fn render(
             ], palette)).child(group("Interface", vec![
                 row("Extended formatting", "Headings, lists, alignment, history, bookmarks and verification.", toggle("settings-toolbar", owner.show_formatting, owner.dark).on_click(cx.listener(|this, _, _, cx| { this.show_formatting = !this.show_formatting; cx.notify(); })), palette),
                 row("Workspace sidebar", "Show the document browser beside the writing area.", toggle("settings-sidebar", !owner.sidebar_hidden, owner.dark).on_click(cx.listener(|this, _, _, cx| { this.sidebar_hidden = !this.sidebar_hidden; cx.notify(); })), palette),
+                row("Sidebar width", "Drag the sidebar edge to resize, or restore the responsive default.", button("settings-reset-sidebar", "Reset width").on_click(cx.listener(|this, _, _, cx| { this.sidebar_custom_width = None; this.save_preferences(); cx.notify(); })), palette),
             ], palette)).child(group("Document", vec![
                 row("Document font and text size", "Use the editor toolbar to change selected text; changes are undoable and saved encrypted.", div().child("Sans / Serif / Mono"), palette),
                 row("Display scale", "GPUI uses your desktop's device scale. Text-size controls are not native zoom.", div().child(format!("{:.2}×", window.scale_factor())), palette),
@@ -288,7 +289,7 @@ pub fn render(
         3 => {
             column = column.child(group("Folders", vec![
                 row("Workspace folder", &owner.library.folder.to_string_lossy(), button("settings-refresh", "Refresh").on_click(cx.listener(|this, _, _, cx| { this.library.refresh(); cx.notify(); })), palette),
-                row("Show hidden folders", "Names beginning with a dot.", toggle("settings-hidden", !owner.hide_hidden, owner.dark).on_click(cx.listener(|this, _, _, cx| { this.hide_hidden = !this.hide_hidden; cx.notify(); })), palette),
+                row("Show hidden documents", "Names beginning with a dot.", toggle("settings-hidden", !owner.hide_hidden, owner.dark).on_click(cx.listener(|this, _, _, cx| { this.hide_hidden = !this.hide_hidden; cx.notify(); })), palette),
                 row("Document order", "Sort the metadata-only library by filename.", button("settings-order", if owner.sort_descending { "Title Z–A" } else { "Title A–Z" }).on_click(cx.listener(|this, _, _, cx| { this.sort_descending = !this.sort_descending; cx.notify(); })), palette),
             ], palette)).child(group("Encrypted storage", vec![
                 row("History", "Authenticated witnesses are retained by the encrypted engine. Settings does not prune or rewrite them.", div().child("Append-only"), palette),
@@ -371,7 +372,7 @@ pub fn render(
                             window.start_window_move()
                         }),
                 )
-                .child(chrome::controls(palette.ink, cx)),
+                .child(chrome::controls(palette.ink, window, cx)),
         )
         .child(
             div()

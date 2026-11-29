@@ -33,9 +33,20 @@ preferences. Hardware visual approval remains separate from headless qualificati
 
 ## Document-only Home and icon correction
 Home cards and metadata search list only non-directory `.wavefunction` entries;
-filesystem folders remain navigation targets in the rail, not document cards.
+the sidebar uses the same document-only filter. Folder navigation remains available
+through explicit Open/path navigation, not a dump of repository directories.
 Cards are compact, metadata-only surfaces, not blank decrypted-preview placeholders.
 All chrome/navigation icons use embedded, unmodified Lucide SVGs from upstream
 `44bfe3f3ba0ec3667e1d282aa639e9f1c9bfb975`, with ISC/Feather notices bundled.
 Quiet MD's Nucleo assets require separate commercial licensing and are not copied.
 Rust/UI's Dioxus components are visual references, not another renderer dependency.
+
+## Remaining convenience convergence
+The sidebar now supports bounded drag resizing (160–400pt with document-space
+reservation), and window chrome reads actual maximize state for restore glyphs.
+Theme and preferred rail width now use a versioned, bounded shell-only local
+settings file, with replacement/restart tests. Files contain no document paths,
+text, search queries or keys. Other view choices remain session-local.
+Customizable shortcuts still require collision validation, reserved security
+chords, capture UI and editor-routing tests. Do not present the
+current fixed shortcut list as editable or claim full Quiet MD feature parity.
