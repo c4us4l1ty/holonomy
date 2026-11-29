@@ -318,7 +318,7 @@ pub fn render(
                         .items_center()
                         .gap_3()
                         .py_6()
-                        .child(div().text_size(px(32.)).child("Holonomy"))
+                        .child(div().text_size(px(20.)).line_height(px(26.)).child("Holonomy"))
                         .child(format!(
                             "Version {} · Experimental",
                             env!("CARGO_PKG_VERSION")
@@ -335,7 +335,9 @@ pub fn render(
                         row(
                             "Project page",
                             "github.com/c4us4l1ty/holonomy",
-                            div().child("Holonomy"),
+                            button("about-project", "Open").on_click(|_, _, cx| {
+                                cx.open_url("https://github.com/c4us4l1ty/holonomy");
+                            }),
                             palette,
                         ),
                         row(
