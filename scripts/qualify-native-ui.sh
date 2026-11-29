@@ -74,7 +74,8 @@ xdotool key ctrl+b
 xdotool key ctrl+s
 sleep 1
 import -window "$window" native-smoke.png
-# Real library clicks: enter Folder, go Up, choose the saved encrypted document, unlock.
+# The sidebar is document-only even with an unrelated Folder in the fixture.
+# Its first row must open the saved encrypted document, not navigate into Folder.
 # Coordinates are logical GPUI units scaled to the actual X11 surface.
 library_click() {
   local x y
@@ -83,9 +84,7 @@ library_click() {
   xdotool mousemove --window "$window" "$x" "$y" click 1
   sleep 0.4
 }
-library_click 70 126
-library_click 28 90
-library_click 90 168
+library_click 90 126
 wait_title '^Holonomy Native$' 10
 printf %s 'native smoke passphrase' | xclip -selection clipboard
 xdotool key ctrl+v Return
@@ -136,7 +135,7 @@ home_click 860 130
 import -window "$window" native-home-list.png
 home_click 886 20
 home_click 860 98
-# Outside dismissal and search must not activate the Folder card underneath.
+# Outside dismissal and search must not activate the document card underneath.
 # The subsequent root-folder assertion catches accidental navigation, not just crashes.
 home_click 886 20
 home_click 310 95
