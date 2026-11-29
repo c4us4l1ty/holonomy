@@ -104,7 +104,7 @@ fn layout_segments(
     track
 }
 
-pub fn page(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Div {
+pub fn page(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> Div {
     let palette = design::Palette::new(owner.dark);
     let entries = owner
         .library
@@ -117,86 +117,98 @@ pub fn page(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Div {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let meta = format!(
-        "{folder} · {} · metadata only",
-        if count == 1 {
-            "1 document".to_string()
-        } else {
-            format!("{count} documents")
-        }
-    );
-    let mut hero = div()
+    // The rail already names the folder, so a compact page spends its width on the
+    // count instead of a name that has nowhere to go.
+    let narrow = width < 720.;
+    let count_label = if count == 1 {
+        "1 document".to_string()
+    } else {
+        format!("{count} documents")
+    };
+    let meta = if narrow || folder.is_empty() {
+        format!("{count_label} · metadata only")
+    } else {
+        format!("{folder} · {count_label} · metadata only")
+    };
+    let meta_row = div()
         .w_full()
+        .min_w_0()
         .flex()
-        .items_end()
-        .justify_between()
-        .flex_wrap()
-        .gap_3()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .text_color(rgb(palette.muted))
+        .child(chrome::icon(chrome::icons::FOLDER, palette.muted))
         .child(
             div()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_size(px(22.))
-                        .line_height(px(28.))
-                        .child("Documents"),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(13.))
-                        .line_height(px(18.))
-                        .text_color(rgb(palette.muted))
-                        .child(chrome::icon(chrome::icons::FOLDER, palette.muted))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(meta),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(search_trigger(owner, palette, cx))
-                .child(
-                    ui::primary_sm("home-new", "New document", palette).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.begin_document(true);
-                            cx.notify();
-                        },
-                    )),
-                ),
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(meta),
         );
-    hero = hero.child(
+    let title = div()
+        .text_size(px(22.))
+        .line_height(px(28.))
+        .child("Documents");
+    let actions = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(search_trigger(owner, palette, cx))
+        .child(
+            ui::primary_sm("home-new", "New document", palette).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.begin_document(true);
+                    cx.notify();
+                },
+            )),
+        );
+    // A wrapped outer row misplaces its later lines in this GPUI build, so the page
+    // header chooses one arrangement instead of relying on wrapping.
+    let header = if narrow {
         div()
             .w_full()
             .flex()
-            .items_center()
-            .justify_end()
+            .flex_col()
             .gap_2()
-            .pt(px(4.))
-            .child(layout_segments(owner, palette, cx)),
-    );
+            .child(title)
+            .child(meta_row)
+            .child(actions)
+    } else {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().child(title))
+                    .child(div().flex_shrink_0().child(actions)),
+            )
+            .child(meta_row)
+    };
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap_5()
-        .child(hero)
+        .child(header)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(layout_segments(owner, palette, cx)),
+        )
         .child(cards(owner, cx))
 }
 

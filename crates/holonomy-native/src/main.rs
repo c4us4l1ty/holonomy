@@ -1109,7 +1109,7 @@ impl Render for NativeHome {
             .py(px(20.));
         match self.screen {
             Screen::Home => {
-                body = body.child(home::page(self, cx));
+                body = body.child(home::page(self, f32::from(viewport.width), cx));
             }
             Screen::Unlock => {
                 let busy = self.pending_unlock.is_some();

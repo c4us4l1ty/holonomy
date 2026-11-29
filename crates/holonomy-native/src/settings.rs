@@ -216,7 +216,7 @@ pub fn render(
                             1 => "Theme, density and the writing surface.",
                             2 => "Every action can be rebound; conflicts are refused.",
                             3 => "Where documents live and how they are ordered.",
-                            4 => "What this editor never sends anywhere.",
+                            4 => "What leaves this machine, and the one action that erases it.",
                             _ => "Version, licence and design provenance.",
                         }),
                 ),

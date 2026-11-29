@@ -95,6 +95,16 @@ plaintext previews, translucent-window patches or updates. The existing input
 routing and IME/save/wipe guards are retained. No framework fork, JavaScript
 runtime or second GUI toolkit is introduced.
 
+## Layout constraints
+
+Two behaviours of this GPUI build shape the screens. A truncated, nowrap label
+measures as its ellipsis glyph, so a collapsed tile title is not a text bug: the
+tile's text column is derived from `CARD_WIDTH`/`CARD_PAD` instead of a percentage.
+A `flex_wrap` row also misplaces its later lines, so the Home header picks a narrow
+or wide arrangement from the viewport width rather than wrapping inside one row.
+That is why `home::page` takes the window width and why the hero is not a wrap
+container.
+
 ## Destructive actions
 
 `Emergency wipe` is never a resting toolbar control: the editor toolbar carries only
