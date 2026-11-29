@@ -5,6 +5,7 @@ mod chrome;
 mod design;
 mod home;
 mod library;
+mod motion;
 mod settings;
 
 use gpui::{
@@ -1040,6 +1041,7 @@ impl Render for NativeHome {
         let palette = design::Palette::new(self.dark);
         let (bg, panel, ink, muted) = (palette.page, palette.page, palette.ink, palette.muted);
         let viewport = window.viewport_size();
+        let compact_header = f32::from(viewport.width) < 640.;
         let sidebar_width = design::visible_sidebar_width(
             f32::from(viewport.width),
             self.sidebar_hidden,
@@ -1693,19 +1695,24 @@ impl Render for NativeHome {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.path() == entry.path);
-            let label = format!(
-                "{} {}",
-                if entry.directory { "+" } else { "·" },
-                entry.path.file_name().unwrap_or_default().to_string_lossy()
-            );
+            let label = entry
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             library_list = library_list.child(
                 div()
                     .id(("library-entry", index))
                     .cursor_pointer()
                     .flex_shrink_0()
                     .px_3()
-                    .py_2()
-                    .rounded_md()
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .text_size(px(13.))
+                    .rounded(px(9.))
                     .bg(rgb(if selected {
                         palette.selected
                     } else {
@@ -1714,7 +1721,15 @@ impl Render for NativeHome {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(label)
+                    .child(chrome::icon(if entry.directory { 10 } else { 14 }, muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(label),
+                    )
                     .hover(|style| style.bg(gpui::rgba(0x88888818)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_library_entry(&entry);
@@ -1779,6 +1794,10 @@ impl Render for NativeHome {
                                 .into_owned(),
                         )
                         .justify_start()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
                         .h(px(30.))
                         .bg(rgb(palette.selected))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1821,8 +1840,11 @@ impl Render for NativeHome {
                             .child(self.library.notice.clone()),
                     )
                     .child(
-                        button("rail-settings", "Settings")
+                        button("rail-settings", "")
                             .justify_start()
+                            .gap(px(9.))
+                            .child(chrome::icon(7, muted))
+                            .child("Settings")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_settings(cx);
                                 cx.notify();
@@ -1841,10 +1863,11 @@ impl Render for NativeHome {
                     div()
                         .min_h(px(40.))
                         .py_1()
-                        .flex_wrap()
                         .gap_2()
+                        .when(compact_header, |header| header.gap_1())
                         .flex_shrink_0()
                         .px_4()
+                        .when(compact_header, |header| header.px_2())
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1867,16 +1890,16 @@ impl Render for NativeHome {
                                 })),
                         )
                         .child(
-                            button("workspace-home", "Holonomy  ›").on_click(cx.listener(
-                                |this, _, _, cx| {
+                            button("workspace-home", "Holonomy  ›")
+                                .when(compact_header, |button| button.hidden())
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     if this.session.is_some() {
                                         this.home();
                                     } else {
                                         this.cancel_unlock();
                                     }
                                     cx.notify();
-                                },
-                            )),
+                                })),
                         )
                         .child(
                             div()
@@ -1905,6 +1928,7 @@ impl Render for NativeHome {
                             div()
                                 .flex()
                                 .gap_2()
+                                .when(compact_header, |actions| actions.gap_1())
                                 .child(button("header-new", "+").on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.home_menu = if this.home_menu == Some(home::Menu::New)
@@ -2000,7 +2024,7 @@ impl Render for NativeHome {
             .text_color(rgb(ink))
             .text_size(px(14.))
             .child(workspace)
-            .children(home::overlay(self, cx))
+            .children(home::overlay(self, f32::from(viewport.width), cx))
             .into_any_element()
     }
 }

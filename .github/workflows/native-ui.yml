@@ -13,6 +13,7 @@ on:
       - "crates/holonomy-seal/**"
       - "vendor/xattr/**"
       - "scripts/qualify-native-ui.sh"
+      - "scripts/test-settings-layout.py"
       - "scripts/run-desktop.sh"
       - "holonomy"
       - "scripts/desktop-launch.py"
@@ -25,7 +26,7 @@ on:
   pull_request:
   workflow_dispatch:
 env:
-  CI_DIAG_ISSUE: "128"
+  CI_DIAG_ISSUE: "142"
 permissions:
   contents: read
 jobs:

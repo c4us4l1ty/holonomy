@@ -80,7 +80,7 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
     cards
 }
 
-pub fn overlay(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Option<AnyElement> {
+pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> Option<AnyElement> {
     let palette = design::Palette::new(owner.dark);
     if owner.search_open || owner.folder_create {
         let title = if owner.folder_create {
@@ -204,7 +204,7 @@ pub fn overlay(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Option<AnyEl
         .absolute()
         .occlude()
         .top(px(48.))
-        .right(px(120.))
+        .right(px(if width < 640. { 8. } else { 120. }))
         .w(px(240.))
         .p_2()
         .rounded_xl()
