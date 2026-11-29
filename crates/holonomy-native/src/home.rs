@@ -246,9 +246,8 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
                 )
                 .child(
                     div()
-                        .w_full()
                         .min_w_0()
-                        .flex_grow()
+                        .flex_1()
                         .flex()
                         .flex_col()
                         .gap(px(4.))
