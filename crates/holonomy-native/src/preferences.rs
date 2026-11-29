@@ -89,7 +89,7 @@ impl Preferences {
             )?;
             file.sync_all()?;
             drop(file);
-            std::fs::rename(&temporary, &path)
+            std::fs::rename(&temporary, path)
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(temporary);
