@@ -1870,16 +1870,16 @@ impl Render for NativeHome {
                                 })),
                         )
                         .child(
-                            button("workspace-home", "Holonomy  ›").when(compact_header, |button| button.hidden()).on_click(cx.listener(
-                                |this, _, _, cx| {
+                            button("workspace-home", "Holonomy  ›")
+                                .when(compact_header, |button| button.hidden())
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     if this.session.is_some() {
                                         this.home();
                                     } else {
                                         this.cancel_unlock();
                                     }
                                     cx.notify();
-                                },
-                            )),
+                                })),
                         )
                         .child(
                             div()
