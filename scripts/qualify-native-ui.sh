@@ -120,6 +120,13 @@ home_click 860 130
 import -window "$window" native-home-list.png
 home_click 886 20
 home_click 860 98
+# Outside dismissal and search must not activate the Folder card underneath.
+# The subsequent root-folder assertion catches accidental navigation, not just crashes.
+home_click 886 20
+home_click 310 95
+xdotool key ctrl+j
+home_click 310 95
+xdotool key Escape
 home_click 852 20
 import -window "$window" native-home-new-menu.png
 home_click 860 102
