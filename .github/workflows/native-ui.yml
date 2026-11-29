@@ -26,7 +26,7 @@ on:
   pull_request:
   workflow_dispatch:
 env:
-  CI_DIAG_ISSUE: "142"
+  CI_DIAG_ISSUE: "147"
 permissions:
   contents: read
 jobs:

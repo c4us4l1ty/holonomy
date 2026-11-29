@@ -1,7 +1,14 @@
-//! Small, paint-only control motion. Inspired by Quiet MD's MIT Switch implementation.
-//! State contains only a boolean and animation timing, never document data.
+//! Small, paint-only control motion, adapted from Quiet MD's MIT Switch.
+//! State holds only a boolean and animation timing, never document data.
 use gpui::{div, prelude::*, px, rgb, App, ElementId, IntoElement, RenderOnce, Window};
 use std::time::Instant;
+
+/// Track 32×18.4 with a 16pt thumb and a 150ms ease-out slide (Quiet.md).
+const TRACK_W: f32 = 32.;
+const TRACK_H: f32 = 18.4;
+const THUMB: f32 = 16.;
+const INSET: f32 = (TRACK_H - THUMB) / 2.;
+const TRAVEL: f32 = TRACK_W - THUMB - INSET * 2.;
 
 #[derive(IntoElement)]
 pub struct Switch {
@@ -33,27 +40,30 @@ impl RenderOnce for Switch {
             current
         };
         let palette = super::design::Palette::new(self.dark);
+        let track: gpui::Hsla = if self.on {
+            rgb(palette.primary).into()
+        } else {
+            palette.input_border()
+        };
         div()
-            .w(px(32.))
-            .h(px(18.))
+            .w(px(TRACK_W))
+            .h(px(TRACK_H))
+            .flex_shrink_0()
             .rounded_full()
             .flex()
             .items_center()
-            .bg(rgb(if self.on {
-                palette.primary
-            } else {
-                palette.border
-            }))
+            .bg(track)
             .child(
                 div()
-                    .ml(px(1. + 14. * position))
-                    .size(px(16.))
+                    .ml(px(INSET + TRAVEL * position))
+                    .size(px(THUMB))
                     .rounded_full()
                     .bg(rgb(if self.on {
                         palette.on_primary
                     } else {
-                        palette.ink
-                    })),
+                        palette.page
+                    }))
+                    .shadow(super::design::shadow::sm(self.dark)),
             )
     }
 }

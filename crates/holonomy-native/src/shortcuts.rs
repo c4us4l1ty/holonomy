@@ -16,10 +16,38 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("theme", "Toggle dark mode", "shift+t"),
 ];
 
+/// Platform-correct label for a chord, e.g. `Ctrl+Shift+Z` or `⌘+Shift+Z`.
+///
+/// Every surface that advertises a shortcut goes through this, so a rebinding
+/// changes the menu row, the search trigger and the Settings list together.
+pub fn hint(chord: &str) -> String {
+    let command = if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl"
+    };
+    let (shift, key) = match chord.strip_prefix("shift+") {
+        Some(key) => ("Shift+", key),
+        None => ("", chord),
+    };
+    let key = match key {
+        "escape" => "Esc".to_string(),
+        "enter" => "Enter".to_string(),
+        "tab" => "Tab".to_string(),
+        other => other.to_uppercase(),
+    };
+    format!("{command}+{shift}{key}")
+}
+
 #[derive(Clone, Default)]
 pub struct Shortcuts(pub Vec<(String, String)>);
 
 impl Shortcuts {
+    /// `hint` for the chord currently bound to `id`.
+    pub fn hint(&self, id: &str) -> String {
+        hint(self.binding(id))
+    }
+
     pub fn binding(&self, id: &str) -> &str {
         self.0
             .iter()
@@ -48,7 +76,7 @@ impl Shortcuts {
             .iter()
             .any(|(action, _, _)| *action != id && self.binding(action) == chord)
         {
-            return Err("That shortcut is already assigned. Change the other action first.");
+            return Err("That shortcut is already assigned. Move that action to a free key first, then reassign this one.");
         }
         self.0.retain(|(action, _)| action != id);
         self.0.push((id.into(), chord.into()));
@@ -85,5 +113,16 @@ mod tests {
         for chord in ["v", "shift+c", "escape", "shift+escape", "control+s", "NaN"] {
             assert!(shortcuts.assign("save", chord).is_err());
         }
+    }
+
+    #[test]
+    fn hints_follow_the_current_binding_and_the_platform() {
+        let mut shortcuts = Shortcuts::default();
+        assert!(hint("j").ends_with("+J"));
+        assert!(hint("shift+z").ends_with("Shift+Z"));
+        assert_eq!(shortcuts.hint("search"), hint("j"));
+        shortcuts.assign("search", "k").unwrap();
+        assert_eq!(shortcuts.hint("search"), hint("k"));
+        assert!(shortcuts.hint("search").ends_with("+K"));
     }
 }

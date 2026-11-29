@@ -156,8 +156,7 @@ impl Library {
 pub fn valid_folder_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 255
-        && name != "."
-        && name != ".."
+        && !name.starts_with('.')
         && !name
             .chars()
             .any(|c| c == '/' || c == '\\' || c.is_control())
@@ -217,7 +216,16 @@ mod tests {
 
     #[test]
     fn folder_names_cannot_escape_or_overwrite_and_views_filter_metadata() {
-        for name in ["", ".", "..", "../outside", "a/b", "a\\b", "a\nb"] {
+        for name in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "../outside",
+            "a/b",
+            "a\\b",
+            "a\nb",
+        ] {
             assert!(!valid_folder_name(name));
         }
         assert!(!valid_folder_name(&"x".repeat(256)));

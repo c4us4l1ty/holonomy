@@ -10,6 +10,7 @@ mod preferences;
 mod settings;
 mod shortcuts;
 
+use design::components as ui;
 use gpui::{
     canvas, div, fill, point, prelude::*, px, rgb, size, App, Application, Bounds, Context,
     FocusHandle, KeyDownEvent, MouseButton, PathBuilder, Pixels, Window, WindowBounds,
@@ -97,10 +98,13 @@ fn button(id: &'static str, label: impl Into<gpui::SharedString>) -> gpui::State
 fn field(
     id: &'static str,
     label: String,
+    empty: bool,
     active: bool,
     palette: design::Palette,
 ) -> gpui::Stateful<gpui::Div> {
-    design::components::field(id, label, active, palette)
+    let field = design::components::field(id, label, active, palette);
+    // A placeholder must not read as typed text.
+    field.text_color(rgb(if empty { palette.muted } else { palette.ink }))
 }
 
 impl NativeHome {
@@ -1100,12 +1104,12 @@ impl Render for NativeHome {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap_4()
-            .px_6()
-            .py_4();
+            .gap_3()
+            .px(px(if compact_header { 16. } else { 32. }))
+            .py(px(20.));
         match self.screen {
             Screen::Home => {
-                body = body.child(home::cards(self, cx));
+                body = body.child(home::page(self, f32::from(viewport.width), cx));
             }
             Screen::Unlock => {
                 let busy = self.pending_unlock.is_some();
@@ -1116,110 +1120,135 @@ impl Render for NativeHome {
                 } else {
                     self.status.clone()
                 };
-                body =
-                    body.w_full()
-                        .max_w(px(design::FORM_WIDTH + 48.))
-                        .mx_auto()
-                        .justify_center()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(muted))
-                                .child("ENCRYPTED DOCUMENT"),
-                        )
-                        .child(div().text_size(px(28.)).child(if self.create {
-                            "Make space for a new idea."
-                        } else {
-                            "Welcome back."
-                        }))
-                        .child(div().text_size(px(13.)).text_color(rgb(muted)).child(
-                            if self.create {
-                                "Choose a location and a strong passphrase."
-                            } else {
-                                "Your document stays private. Unlock it to begin."
-                            },
-                        ))
-                        .child(div().mt_4().text_size(px(12.)).child("Document location"))
-                        .child(
-                            field(
-                                "path",
-                                if self.path.is_empty() {
-                                    "/home/you/Documents/notes.wavefunction".into()
-                                } else {
-                                    self.path.clone()
-                                },
-                                self.editing_path && !busy,
-                                palette,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.composition_ready() {
-                                    this.editing_path = true;
-                                }
-                                cx.notify();
-                            })),
-                        )
-                        .child(div().text_size(px(12.)).child("Passphrase"))
-                        .child(
-                            field(
-                                "passphrase",
-                                if self.passphrase.is_empty() {
-                                    "Enter your passphrase".into()
-                                } else {
-                                    "•".repeat(self.passphrase.chars().count().min(64))
-                                },
-                                !self.editing_path && !busy,
-                                palette,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.composition_ready() {
-                                    this.editing_path = false;
-                                }
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .justify_between()
-                                .items_center()
-                                .mt_2()
-                                .child(
-                                    button("cancel", "Cancel")
-                                        .h(px(design::CONTROL_HEIGHT))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_unlock();
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    button(
-                                        "unlock",
-                                        if busy {
-                                            "Working securely…"
-                                        } else if self.create {
-                                            "Create document"
+                body = body
+                    .w_full()
+                    .min_w_0()
+                    .max_w(px(design::FORM_WIDTH + 48.))
+                    .mx_auto()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(chrome::mark(44., ink))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .max_w(px(360.))
+                                    .text_center()
+                                    .gap(px(4.))
+                                    .child(div().text_size(px(20.)).line_height(px(26.)).child(
+                                        if self.create {
+                                            "Make space for a new idea."
                                         } else {
-                                            "Unlock document"
+                                            "Welcome back."
                                         },
-                                    )
-                                    .h(px(design::CONTROL_HEIGHT))
-                                    .px_4()
-                                    .bg(rgb(palette.primary))
-                                    .text_color(rgb(palette.on_primary))
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.unlock();
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .line_height(px(19.))
+                                            .text_color(rgb(muted))
+                                            .child(if self.create {
+                                                "Choose a location and a strong passphrase."
+                                            } else {
+                                                "Your document stays private. Unlock it to begin."
+                                            }),
+                                    ),
+                            )
+                            .child(ui::badge("Encrypted · Local only", palette)),
+                    )
+                    .child(
+                        div()
+                            .mt(px(8.))
+                            .child(ui::label("Document location", palette)),
+                    )
+                    .child(
+                        field(
+                            "path",
+                            if self.path.is_empty() {
+                                "/home/you/Documents/notes.wavefunction".into()
+                            } else {
+                                self.path.clone()
+                            },
+                            self.path.is_empty(),
+                            self.editing_path && !busy,
+                            palette,
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(muted))
-                                .child(form_hint),
-                        );
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.composition_ready() {
+                                this.editing_path = true;
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(div().mt(px(8.)).child(ui::label(
+                        "Passphrase  ·  never leaves this device",
+                        palette,
+                    )))
+                    .child(
+                        field(
+                            "passphrase",
+                            if self.passphrase.is_empty() {
+                                "Enter your passphrase".into()
+                            } else {
+                                "•".repeat(self.passphrase.chars().count().min(64))
+                            },
+                            self.passphrase.is_empty(),
+                            !self.editing_path && !busy,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.composition_ready() {
+                                this.editing_path = false;
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .mt_2()
+                            .child(ui::ghost("cancel", "Cancel", ui::Size::Default).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.cancel_unlock();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                ui::primary(
+                                    "unlock",
+                                    if busy {
+                                        "Working securely…"
+                                    } else if self.create {
+                                        "Create document"
+                                    } else {
+                                        "Unlock document"
+                                    },
+                                    palette,
+                                )
+                                .px(px(14.))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.unlock();
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(rgb(muted))
+                            .child(form_hint),
+                    );
             }
             Screen::Editor | Screen::Find | Screen::Bookmark | Screen::Link => {
                 let title = self
@@ -1248,42 +1277,33 @@ impl Render for NativeHome {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(28.))
+                                    .text_size(px(16.))
+                                    .line_height(px(24.))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .child(title),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(muted))
-                                    .child("Encrypted · Local only"),
-                            ),
+                            .child(ui::badge("Encrypted · Local only", palette)),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(rgb(palette.border))
-                            .rounded_xl()
-                            .bg(rgb(palette.rail))
-                            .px_2()
+                        ui::toolbar(palette)
+                            .w_full()
+                            .gap(px(2.))
                             .child(button("home", "Home").on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.home();
                                     cx.notify();
                                 },
                             )))
-                            .child(button("save", "Save").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.save();
-                                    cx.notify();
-                                },
-                            )))
+                            .child(
+                                ui::primary_sm("save", "Save", palette).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.save();
+                                        cx.notify();
+                                    },
+                                )),
+                            )
                             .child(button("undo", "↶ Undo").on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.apply(Intent::Undo);
@@ -1296,6 +1316,7 @@ impl Render for NativeHome {
                                     cx.notify();
                                 },
                             )))
+                            .child(ui::toolbar_rule(palette))
                             .child(
                                 button("typography-menu", typography_label(toolbar.as_ref()))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1321,36 +1342,32 @@ impl Render for NativeHome {
                                     cx.notify();
                                 },
                             )))
+                            .child(ui::toolbar_rule(palette))
                             .child(
-                                button("bold", style_label("B", toolbar.as_ref().map(|t| &t.bold)))
-                                    .bg(rgb(
-                                        if toolbar.as_ref().is_some_and(|t| {
-                                            matches!(t.bold, TriState::Uniform(true))
-                                        }) {
-                                            palette.selected
-                                        } else {
-                                            palette.page
-                                        },
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                ui::toggle_chip(
+                                    "bold",
+                                    style_label("B", toolbar.as_ref().map(|t| &t.bold)),
+                                    toolbar
+                                        .as_ref()
+                                        .is_some_and(|t| matches!(t.bold, TriState::Uniform(true))),
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.format(0);
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
-                                button(
+                                ui::toggle_chip(
                                     "italic",
                                     style_label("I", toolbar.as_ref().map(|t| &t.italic)),
-                                )
-                                .bg(rgb(
-                                    if toolbar.as_ref().is_some_and(|t| {
+                                    toolbar.as_ref().is_some_and(|t| {
                                         matches!(t.italic, TriState::Uniform(true))
-                                    }) {
-                                        palette.selected
-                                    } else {
-                                        palette.page
-                                    },
-                                ))
+                                    }),
+                                    palette,
+                                )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.format(1);
@@ -1359,19 +1376,14 @@ impl Render for NativeHome {
                                 )),
                             )
                             .child(
-                                button(
+                                ui::toggle_chip(
                                     "underline",
                                     style_label("U", toolbar.as_ref().map(|t| &t.underline)),
-                                )
-                                .bg(rgb(
-                                    if toolbar.as_ref().is_some_and(|t| {
+                                    toolbar.as_ref().is_some_and(|t| {
                                         matches!(t.underline, TriState::Uniform(true))
-                                    }) {
-                                        palette.selected
-                                    } else {
-                                        palette.page
-                                    },
-                                ))
+                                    }),
+                                    palette,
+                                )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.format(2);
@@ -1391,10 +1403,12 @@ impl Render for NativeHome {
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.show_formatting = !this.show_formatting;
+                                        this.save_preferences();
                                         cx.notify();
                                     },
                                 )),
                             )
+                            .child(ui::toolbar_rule(palette))
                             .child(button("link", "Link").on_click(cx.listener(
                                 |this, _, _, cx| {
                                     if this.composition_ready() {
@@ -1415,22 +1429,10 @@ impl Render for NativeHome {
                                     this.search_index = 0;
                                     cx.notify();
                                 },
-                            )))
-                            .child(button("wipe", "Emergency wipe").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.wipe(cx);
-                                    cx.notify();
-                                },
                             ))),
                     );
                 if self.show_typography {
-                    let mut chooser = div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .p_3()
-                        .rounded_lg()
-                        .bg(rgb(palette.rail));
+                    let mut chooser = ui::popover(palette).flex().flex_wrap().gap_2().p(px(12.));
                     for (id, label, family) in [
                         ("font-sans", "Sans serif", FontFamily::Sans),
                         ("font-serif", "Serif", FontFamily::Serif),
@@ -1460,14 +1462,7 @@ impl Render for NativeHome {
                     }
                     body = body.child(chooser);
                 }
-                let mut formatting = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(palette.border));
+                let mut formatting = ui::toolbar(palette).w_full();
                 for (id, label, kind) in [("strike", "Strike", 3), ("code-span", "Code", 4)] {
                     formatting = formatting.child(button(id, label).on_click(cx.listener(
                         move |this, _, _, cx| {
@@ -1618,6 +1613,8 @@ impl Render for NativeHome {
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()
+                        .rounded(px(design::R_CARD))
+                        .shadow(design::shadow::frame(palette.dark))
                         .bg(rgb(panel))
                         .w_full()
                         .max_w(px(design::DOCUMENT_WIDTH))
@@ -1770,39 +1767,24 @@ impl Render for NativeHome {
                 .to_string_lossy()
                 .into_owned();
             library_list = library_list.child(
-                div()
-                    .id(("library-entry", index))
-                    .cursor_pointer()
-                    .flex_shrink_0()
-                    .px_3()
-                    .h(px(30.))
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .text_size(px(13.))
-                    .rounded(px(9.))
-                    .bg(rgb(if selected {
-                        palette.selected
-                    } else {
-                        palette.rail
-                    }))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(chrome::icon(if entry.directory { 10 } else { 14 }, muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(label),
-                    )
-                    .hover(|style| style.bg(gpui::rgba(0x88888818)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_library_entry(&entry);
-                        cx.notify();
-                    })),
+                ui::nav_row(
+                    ("library-entry", index),
+                    chrome::icon(
+                        if entry.directory {
+                            chrome::icons::FOLDER
+                        } else {
+                            chrome::icons::FILE_TEXT
+                        },
+                        if selected { palette.ink } else { muted },
+                    ),
+                    label,
+                    selected,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_library_entry(&entry);
+                    cx.notify();
+                })),
             );
         }
         if self
@@ -1812,9 +1794,10 @@ impl Render for NativeHome {
         {
             library_list = library_list.child(
                 div()
-                    .px_3()
-                    .py_2()
+                    .px(px(8.))
+                    .py(px(10.))
                     .text_size(px(12.))
+                    .line_height(px(17.))
                     .text_color(rgb(muted))
                     .child("No .wavefunction documents here."),
             );
@@ -1828,50 +1811,59 @@ impl Render for NativeHome {
                     .flex()
                     .flex_col()
                     .bg(rgb(palette.rail))
-                    .px_3()
-                    .py_2()
-                    .gap_1()
+                    .px(px(10.))
+                    .py(px(10.))
+                    .gap(px(2.))
                     .child(
                         div()
                             .h(px(32.))
+                            .mb(px(8.))
                             .flex()
                             .items_center()
-                            .justify_end()
+                            .justify_between()
                             .gap_2()
-                            .child(button("rail-new", "+").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.home_menu = Some(home::Menu::New);
-                                    cx.notify();
-                                },
-                            )))
+                            .child(chrome::brand(18., self.dark))
                             .child(
-                                button("rail-collapse", "")
-                                    .w(px(28.))
-                                    .child(chrome::icon(5, ink))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sidebar_hidden = true;
-                                        this.sidebar_forced = false;
-                                        cx.notify();
-                                    })),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        ui::icon_button("rail-new", 28.)
+                                            .child(chrome::icon(chrome::icons::PLUS, palette.ink))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.home_menu = Some(home::Menu::New);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        ui::icon_button("rail-collapse", 28.)
+                                            .child(chrome::icon(
+                                                chrome::icons::PANEL_LEFT,
+                                                palette.muted,
+                                            ))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.sidebar_hidden = true;
+                                                this.sidebar_forced = false;
+                                                this.save_preferences();
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     )
                     .child(
-                        button(
+                        ui::nav_row(
                             "rail-home",
+                            chrome::icon(chrome::icons::FOLDER, palette.ink),
                             self.library
                                 .folder
                                 .file_name()
                                 .unwrap_or_default()
                                 .to_string_lossy()
                                 .into_owned(),
+                            true,
+                            palette,
                         )
-                        .justify_start()
-                        .w_full()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .h(px(30.))
-                        .bg(rgb(palette.selected))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.session.is_some() {
                                 this.home();
@@ -1884,43 +1876,58 @@ impl Render for NativeHome {
                     .child(
                         div()
                             .h(px(24.))
+                            .mt(px(8.))
+                            .px(px(4.))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(button("library-up", "Up").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if let Some(parent) =
-                                        this.library.folder.parent().map(Path::to_path_buf)
-                                    {
-                                        this.library.navigate(&parent);
-                                    }
-                                    cx.notify();
-                                },
-                            )))
-                            .child(button("library-refresh", "Refresh").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.library.refresh();
-                                    cx.notify();
-                                },
-                            ))),
+                            .child(ui::section_label("Documents", palette))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .child(ui::ghost("library-up", "Up", ui::Size::Xs).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            if let Some(parent) =
+                                                this.library.folder.parent().map(Path::to_path_buf)
+                                            {
+                                                this.library.navigate(&parent);
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(
+                                        ui::ghost("library-refresh", "Refresh", ui::Size::Xs)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.library.refresh();
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
                     )
                     .child(library_list)
                     .child(
                         div()
+                            .px(px(4.))
+                            .py(px(4.))
                             .text_size(px(11.))
+                            .line_height(px(15.))
                             .text_color(rgb(muted))
                             .child(self.library.notice.clone()),
                     )
                     .child(
-                        button("rail-settings", "")
-                            .justify_start()
-                            .gap(px(9.))
-                            .child(chrome::icon(7, muted))
-                            .child("Settings")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_settings(cx);
-                                cx.notify();
-                            })),
+                        ui::nav_row(
+                            "rail-settings",
+                            chrome::icon(chrome::icons::SLIDERS, muted),
+                            "Settings",
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_settings(cx);
+                            cx.notify();
+                        })),
                     ),
             );
         }
@@ -1949,22 +1956,21 @@ impl Render for NativeHome {
                 .h_full()
                 .flex()
                 .flex_col()
+                .bg(rgb(palette.page))
+                .shadow(design::shadow::plane(palette.dark))
                 .child(
                     div()
-                        .min_h(px(40.))
-                        .py_1()
+                        .h(px(design::shell::HEADER_H))
                         .gap_2()
                         .when(compact_header, |header| header.gap_1())
                         .flex_shrink_0()
-                        .px_4()
-                        .when(compact_header, |header| header.px_2())
+                        .px(px(if compact_header { 8. } else { 12. }))
                         .flex()
                         .items_center()
                         .justify_between()
                         .child(
-                            button("toggle-sidebar", "")
-                                .w(px(28.))
-                                .child(chrome::icon(5, ink))
+                            ui::icon_button("toggle-sidebar", 28.)
+                                .child(chrome::icon(chrome::icons::PANEL_LEFT, ink))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if design::sidebar_width(f32::from(
                                         window.viewport_size().width,
@@ -1975,6 +1981,19 @@ impl Render for NativeHome {
                                     } else {
                                         this.sidebar_hidden = !this.sidebar_hidden;
                                         this.sidebar_forced = false;
+                                    }
+                                    this.save_preferences();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            ui::icon_button("header-brand", 28.)
+                                .child(chrome::mark(18., ink))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.session.is_some() {
+                                        this.home();
+                                    } else {
+                                        this.cancel_unlock();
                                     }
                                     cx.notify();
                                 })),
@@ -2020,21 +2039,22 @@ impl Render for NativeHome {
                                 .flex()
                                 .gap_2()
                                 .when(compact_header, |actions| actions.gap_1())
-                                .child(button("header-new", "+").on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.home_menu = if this.home_menu == Some(home::Menu::New)
-                                        {
-                                            None
-                                        } else {
-                                            Some(home::Menu::New)
-                                        };
-                                        cx.notify();
-                                    },
-                                )))
                                 .child(
-                                    button("header-view", "")
-                                        .w(px(28.))
-                                        .child(chrome::icon(4, ink))
+                                    ui::icon_button("header-new", 28.)
+                                        .child(chrome::icon(chrome::icons::PLUS, ink))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.home_menu =
+                                                if this.home_menu == Some(home::Menu::New) {
+                                                    None
+                                                } else {
+                                                    Some(home::Menu::New)
+                                                };
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    ui::icon_button("header-view", 28.)
+                                        .child(chrome::icon(chrome::icons::GRID, ink))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.home_menu =
                                                 if this.home_menu == Some(home::Menu::View) {
@@ -2046,9 +2066,8 @@ impl Render for NativeHome {
                                         })),
                                 )
                                 .child(
-                                    button("header-search", "")
-                                        .w(px(28.))
-                                        .child(chrome::icon(3, ink))
+                                    ui::icon_button("header-search", 28.)
+                                        .child(chrome::icon(chrome::icons::SEARCH, ink))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if this.composition_ready() {
                                                 this.search_open = true;
@@ -2060,9 +2079,8 @@ impl Render for NativeHome {
                                         })),
                                 )
                                 .child(
-                                    button("header-more", "")
-                                        .w(px(28.))
-                                        .child(chrome::icon(6, ink))
+                                    ui::icon_button("header-more", 28.)
+                                        .child(chrome::icon(chrome::icons::ELLIPSIS, ink))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.home_menu =
                                                 if this.home_menu == Some(home::Menu::More) {
@@ -2079,14 +2097,17 @@ impl Render for NativeHome {
                 .child(body)
                 .child(
                     div()
-                        .h(px(30.))
+                        .h(px(design::shell::STATUS_H))
                         .flex_shrink_0()
-                        .px_6()
+                        .px(px(if compact_header { 12. } else { 16. }))
                         .flex()
                         .items_center()
                         .justify_between()
                         .gap_3()
+                        .border_t_1()
+                        .border_color(palette.hairline())
                         .text_size(px(11.))
+                        .line_height(px(15.))
                         .text_color(rgb(muted))
                         .child(
                             div()
