@@ -190,18 +190,18 @@ python3 scripts/test-settings-layout.py native-settings-appearance.png "$GPUI_X1
 # Flip the actual formatting switch, wait beyond its 150ms ease and verify its
 # track changed. Restore it so later keyboard/category checks retain their state.
 switch_x=$(awk "BEGIN {printf \"%.0f\", 934 * $GPUI_X11_SCALE_FACTOR}")
-switch_y=$(awk "BEGIN {printf \"%.0f\", 349 * $GPUI_X11_SCALE_FACTOR}")
-home_click 934 349
+switch_y=$(awk "BEGIN {printf \"%.0f\", 371 * $GPUI_X11_SCALE_FACTOR}")
+home_click 934 371
 import -window "$window" native-settings-switch.png
 before_switch=$(convert native-settings-appearance.png -format "%[pixel:p{$switch_x,$switch_y}]" info:)
 after_switch=$(convert native-settings-switch.png -format "%[pixel:p{$switch_x,$switch_y}]" info:)
 [[ "$before_switch" != "$after_switch" ]]
-home_click 934 349
+home_click 934 371
 xdotool key Down
 sleep 0.3
 import -window "$window" native-settings-shortcuts.png
 # Capture the third binding (Settings). Reject an occupied chord, then remap it.
-home_click 980 286
+home_click 980 317
 xdotool key ctrl+n
 sleep 0.3
 ! grep -q '^shortcut.settings=' "$XDG_CONFIG_HOME/holonomy/native-preferences-v1"
@@ -217,7 +217,7 @@ xdotool key ctrl+k
 wait_title '^Holonomy Settings' 15
 # The settings page reopens on General. Navigate back and restore its binding.
 home_click 85 152
-home_click 980 286
+home_click 980 317
 xdotool key ctrl+comma
 sleep 0.3
 grep -qx 'shortcut.settings=,' "$XDG_CONFIG_HOME/holonomy/native-preferences-v1"
