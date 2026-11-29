@@ -218,9 +218,22 @@ wait_title '^Holonomy Settings' 15
 # The settings page reopens on General. Navigate back and restore its binding.
 home_click 85 152
 home_click 980 317
-xdotool key ctrl+comma
-sleep 0.3
-grep -qx 'shortcut.settings=,' "$XDG_CONFIG_HOME/holonomy/native-preferences-v1"
+# Capture is a real key-press race against a freshly focused window: retry the
+# chord while waiting for the preference file, and re-arm capture if it was lost.
+restored=false
+for _attempt in 1 2 3; do
+  xdotool key ctrl+comma
+  for _wait in 1 2 3 4 5 6 7 8 9 10; do
+    if grep -qx 'shortcut.settings=,' "$XDG_CONFIG_HOME/holonomy/native-preferences-v1"; then
+      restored=true
+      break 2
+    fi
+    sleep 0.2
+  done
+  home_click 980 317
+  sleep 0.2
+done
+[[ "$restored" == true ]]
 xdotool key Down
 sleep 0.3
 import -window "$window" native-settings-documents.png
