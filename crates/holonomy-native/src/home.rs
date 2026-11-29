@@ -152,20 +152,20 @@ pub fn page(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> Div
         .text_size(px(22.))
         .line_height(px(28.))
         .child("Documents");
-    let actions = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(search_trigger(owner, palette, cx))
-        .child(
-            ui::primary_sm("home-new", "New document", palette).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.begin_document(true);
-                    cx.notify();
-                },
-            )),
-        );
+    // A wrapping row measures as its first child, so it is only used where the
+    // width is definite; beside the title the pair stays on one line.
+    let mut actions = div().flex().items_center().gap_2();
+    if narrow {
+        actions = actions.w_full().flex_wrap();
+    }
+    let actions = actions.child(search_trigger(owner, palette, cx)).child(
+        ui::primary_sm("home-new", "New document", palette).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.begin_document(true);
+                cx.notify();
+            },
+        )),
+    );
     // A wrapped outer row misplaces its later lines in this GPUI build, so the page
     // header chooses one arrangement instead of relying on wrapping.
     let header = if narrow {
