@@ -1,7 +1,8 @@
-//! Metadata-only workspace cards and menus, visually informed by Quiet MD (MIT),
-//! 668f2011fa3d1d5626ed523bbcf68daae055a007. No decrypted previews or disk index.
-use super::{button, chrome, design, NativeHome};
-use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context};
+//! Metadata-only workspace page and menus, built on Quiet MD's components (MIT).
+//! No decrypted previews, no disk index: only filenames, folders and counts.
+use super::{chrome, design, NativeHome};
+use design::components as ui;
+use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, Stateful};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Menu {
@@ -10,15 +11,184 @@ pub enum Menu {
     More,
 }
 
+/// Trailing-shortcut menu row: label takes the free space, the hint sits at the end.
+fn menu_row(
+    id: &'static str,
+    label: &'static str,
+    shortcut: Option<&'static str>,
+    palette: design::Palette,
+) -> Stateful<Div> {
+    let mut row = ui::menu_item(id, "", palette).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(label),
+    );
+    if let Some(shortcut) = shortcut {
+        row = row.child(ui::kbd(shortcut, palette));
+    }
+    row
+}
+
+fn search_trigger(palette: design::Palette, cx: &mut Context<NativeHome>) -> Stateful<Div> {
+    let command = if cfg!(target_os = "macos") {
+        "⌘K"
+    } else {
+        "Ctrl K"
+    };
+    div()
+        .id("home-search-trigger")
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(32.))
+        .w(px(220.))
+        .max_w_full()
+        .px(px(10.))
+        .rounded(px(design::R_CONTROL))
+        .border_1()
+        .border_color(palette.input_border())
+        .bg(palette.field_ground())
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .text_color(rgb(palette.muted))
+        .hover(move |style| style.border_color(rgb(palette.ring)))
+        .child(chrome::icon(chrome::icons::SEARCH, palette.muted))
+        .child(div().flex_1().min_w_0().child("Search documents"))
+        .child(ui::kbd(command, palette))
+        .on_click(cx.listener(|this, _, _, cx| {
+            if this.composition_ready() {
+                this.search_open = true;
+                this.folder_create = false;
+                this.library_filter.clear();
+                this.library_selection = 0;
+            }
+            cx.notify();
+        }))
+}
+
+fn layout_segments(
+    owner: &NativeHome,
+    palette: design::Palette,
+    cx: &mut Context<NativeHome>,
+) -> Div {
+    let mut track = ui::segmented(palette).h(px(32.)).p(px(2.));
+    for (id, label, grid) in [
+        ("home-view-grid", "Grid", true),
+        ("home-view-list", "List", false),
+    ] {
+        track = track.child(
+            ui::segment(id, label, owner.home_grid == grid, palette)
+                .h(px(28.))
+                .px(px(10.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.home_grid = grid;
+                    this.save_preferences();
+                    cx.notify();
+                })),
+        );
+    }
+    track
+}
+
+pub fn page(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Div {
+    let palette = design::Palette::new(owner.dark);
+    let entries = owner
+        .library
+        .visible_documents("", owner.hide_hidden, owner.sort_descending);
+    let count = entries.len();
+    let folder = owner
+        .library
+        .folder
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let mut hero = div()
+        .w_full()
+        .flex()
+        .items_end()
+        .justify_between()
+        .flex_wrap()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(22.))
+                        .line_height(px(28.))
+                        .child("Documents"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .text_color(rgb(palette.muted))
+                        .child(chrome::icon(chrome::icons::FOLDER, palette.muted))
+                        .child(folder)
+                        .child("·")
+                        .child(if count == 1 {
+                            "1 document".to_string()
+                        } else {
+                            format!("{count} documents")
+                        })
+                        .child("·")
+                        .child("metadata only"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(search_trigger(palette, cx))
+                .child(
+                    ui::primary_sm("home-new", "New document", palette).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.begin_document(true);
+                            cx.notify();
+                        },
+                    )),
+                ),
+        );
+    hero = hero.child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .pt(px(4.))
+            .child(layout_segments(owner, palette, cx)),
+    );
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_5()
+        .child(hero)
+        .child(cards(owner, cx))
+}
+
 pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
     let palette = design::Palette::new(owner.dark);
     let entries = owner
         .library
         .visible_documents("", owner.hide_hidden, owner.sort_descending);
     let empty = entries.is_empty();
-    let mut cards = div().w_full().flex().flex_wrap().gap_4();
+    let mut cards = div().w_full().flex().flex_wrap().gap_3();
     if !owner.home_grid {
-        cards = cards.flex_col();
+        cards = cards.flex_col().gap_1();
     }
     for (index, entry) in entries.into_iter().enumerate() {
         let name = entry
@@ -27,89 +197,128 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let mut card = design::components::card(palette)
-            .id(("home-card", index))
-            .cursor_pointer()
-            .p_4()
-            .flex()
-            .flex_col()
-            .justify_between()
-            .gap_4()
-            .hover(|style| style.bg(rgb(palette.selected)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .size(px(32.))
-                            .flex_shrink_0()
-                            .rounded_lg()
-                            .bg(rgb(palette.selected))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(chrome::icon(14, palette.ink)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(name),
-                    ),
-            )
-            .child(
+        let selected = owner
+            .session
+            .as_ref()
+            .is_some_and(|session| session.path() == entry.path);
+        if owner.home_grid {
+            let base = ui::sheet(palette)
+                .id(("home-card", index))
+                .cursor_pointer()
+                .w(px(252.))
+                .max_w_full()
+                .h(px(148.))
+                .p(px(16.))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .gap(px(12.))
+                .when(selected, |card| card.bg(rgb(palette.selected)))
+                .hover(move |style| style.shadow(design::shadow::toast(palette.dark)))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(32.))
+                                .flex_shrink_0()
+                                .rounded(px(design::R_ITEM))
+                                .bg(rgb(palette.muted_surface))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(chrome::icon(chrome::icons::FILE_TEXT, palette.ink)),
+                        )
+                        .child(chrome::icon(chrome::icons::LOCK, palette.muted)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(14.))
+                                .line_height(px(20.))
+                                .child(name),
+                        )
+                        .child(ui::metadata(&["Encrypted", "Wavefunction"], palette)),
+                );
+            cards = cards.child(base.on_click(cx.listener(move |this, _, _, cx| {
+                this.open_library_entry(&entry);
+                cx.notify();
+            })));
+        } else {
+            let row = ui::item(("home-row", index), palette)
+                .cursor_pointer()
+                .w_full()
+                .gap_3()
+                .child(
+                    div()
+                        .size(px(28.))
+                        .flex_shrink_0()
+                        .rounded(px(design::R_ITEM))
+                        .bg(rgb(palette.muted_surface))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(chrome::icon(chrome::icons::FILE_TEXT, palette.muted)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(name),
+                )
+                .child(ui::metadata(&["Encrypted", "Local"], palette))
+                .child(chrome::icon(chrome::icons::ARROW_LEFT, palette.muted))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_library_entry(&entry);
+                    cx.notify();
+                }));
+            cards = cards.child(row);
+        }
+    }
+    if empty {
+        cards = cards.child(ui::empty_state(
+            chrome::mark(56.),
+            "No documents yet",
+            "Encrypted .wavefunction documents live here. Create one, or open an existing file — nothing is decrypted until you unlock it.",
+            Some(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(px(11.))
-                    .text_color(rgb(palette.muted))
-                    .child(chrome::icon(16, palette.muted))
-                    .child("Encrypted document"),
-            );
-        if owner.home_grid {
-            card = card.w(px(260.)).max_w_full().h(px(144.));
-        } else {
-            card = card.w_full().flex_row().items_center().justify_between();
-        }
-        cards = cards.child(card.on_click(cx.listener(move |this, _, _, cx| {
-            this.open_library_entry(&entry);
-            cx.notify();
-        })));
-    }
-    if empty {
-        cards = cards.child(
-            div()
-                .w_full()
-                .py_6()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_3()
-                .child(chrome::icon(14, palette.muted))
-                .child("Your encrypted documents belong here")
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(rgb(palette.muted))
-                        .child(
-                            "Create a document with +, or use Open to choose a .wavefunction file.",
-                        ),
-                )
-                .child(
-                    design::components::primary("empty-new", "New document", palette).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.begin_document(true);
-                            cx.notify();
-                        }),
+                    .child(
+                        ui::primary("empty-new", "New document", palette).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.begin_document(true);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        ui::outline("empty-open", "Open file", palette).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.begin_document(false);
+                                cx.notify();
+                            },
+                        )),
                     ),
-                ),
-        );
+            ),
+            palette,
+        ));
     }
     cards
 }
@@ -122,43 +331,85 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
         } else {
             "Search documents"
         };
-        let mut content = design::components::dialog(palette)
+        let query = if owner.library_filter.is_empty() {
+            if owner.folder_create {
+                "Folder name".to_string()
+            } else {
+                "Search by filename".to_string()
+            }
+        } else {
+            owner.library_filter.clone()
+        };
+        let mut content = ui::dialog(palette)
             .w_full()
-            .max_w(px(560.))
+            .max_w(px(design::DIALOG_WIDTH_ALERT))
             .max_h_full()
             .overflow_hidden()
             .flex()
             .flex_col()
             .child(
                 div()
-                    .p_4()
+                    .px(px(20.))
+                    .pt(px(16.))
+                    .pb(px(8.))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(title)
-                    .child(button("close-palette", "Esc").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if this.composition_ready() {
+                    .gap_2()
+                    .child(div().text_size(px(15.)).line_height(px(22.)).child(title))
+                    .child(
+                        ui::kbd("Esc", palette)
+                            .id("close-palette")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.search_open = false;
                                 this.folder_create = false;
                                 this.library_filter.clear();
-                            }
-                            cx.notify();
-                        },
-                    ))),
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
                 div()
-                    .px_4()
-                    .py_3()
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(rgb(palette.border))
-                    .child(if owner.library_filter.is_empty() {
-                        "Type to search / enter a folder name".to_string()
-                    } else {
-                        owner.library_filter.clone()
-                    }),
+                    .id("palette-field")
+                    .cursor_text()
+                    .mx(px(20.))
+                    .mb(px(12.))
+                    .h(px(design::CONTROL_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .rounded(px(design::R_CONTROL))
+                    .border_1()
+                    .border_color(rgb(palette.ring))
+                    .bg(palette.field_ground())
+                    .text_size(px(14.))
+                    .child(chrome::icon(
+                        if owner.folder_create {
+                            chrome::icons::FOLDER
+                        } else {
+                            chrome::icons::SEARCH
+                        },
+                        palette.muted,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(rgb(if owner.library_filter.is_empty() {
+                                palette.muted
+                            } else {
+                                palette.ink
+                            }))
+                            .child(query),
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.stop_propagation();
+                    })),
             );
         if !owner.folder_create {
             let entries = owner.library.visible_documents(
@@ -172,8 +423,23 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
             let mut results = div()
                 .id("search-results")
                 .min_h_0()
-                .max_h(px(420.))
-                .overflow_y_scroll();
+                .max_h(px(380.))
+                .px(px(8.))
+                .pb(px(8.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(2.));
+            if entries.is_empty() {
+                results = results.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(16.))
+                        .text_size(px(13.))
+                        .text_color(rgb(palette.muted))
+                        .child("No documents match. Try a shorter filename fragment."),
+                );
+            }
             for (index, entry) in entries.into_iter().take(20).enumerate() {
                 let label = entry
                     .path
@@ -181,20 +447,37 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
+                let active = index == selected;
                 results = results.child(
                     div()
                         .id(("search-result", index))
                         .cursor_pointer()
-                        .p_3()
-                        .mx_2()
-                        .my_1()
-                        .rounded_md()
-                        .bg(rgb(if index == selected {
-                            palette.selected
-                        } else {
-                            palette.rail
-                        }))
-                        .child(label)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(design::MENU_ROW_HEIGHT))
+                        .px(px(8.))
+                        .rounded(px(design::R_ITEM))
+                        .text_size(px(14.))
+                        .when(active, |row| row.bg(rgb(palette.selected)))
+                        .hover(move |style| style.bg(palette.subtle_hover()))
+                        .child(chrome::icon(
+                            if entry.directory {
+                                chrome::icons::FOLDER
+                            } else {
+                                chrome::icons::FILE_TEXT
+                            },
+                            palette.muted,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(label),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.composition_ready() {
                                 this.search_open = false;
@@ -209,51 +492,58 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
         }
         content = content.child(
             div()
-                .p_3()
-                .text_size(px(11.))
+                .px(px(20.))
+                .py(px(12.))
+                .border_t_1()
+                .border_color(palette.hairline())
+                .text_size(px(12.))
+                .line_height(px(16.))
                 .text_color(rgb(palette.muted))
-                .child("Up / Down to select · Enter confirms · Escape cancels"),
+                .child("↑ ↓ to select · Enter confirms · Esc cancels"),
         );
         return Some(
             div()
                 .absolute()
-                .occlude()
                 .inset_0()
                 .p_6()
-                .bg(rgba(0x0000001a))
                 .flex()
                 .items_center()
                 .justify_center()
+                .child(ui::scrim(palette).on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.search_open = false;
+                        this.folder_create = false;
+                        this.library_filter.clear();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ))
                 .child(content)
                 .into_any_element(),
         );
     }
     let menu = owner.home_menu?;
-    let mut panel = design::components::popover(palette)
+    let mut panel = ui::menu_panel(palette, design::MENU_WIDTH_MD)
         .absolute()
-        .top(px(48.))
-        .right(px(if width < 640. { 8. } else { 120. }))
-        .w(px(240.))
-        .p_1()
-        .flex()
-        .flex_col()
-        .gap_1();
+        .top(px(44.))
+        .right(px(if width < 640. { 8. } else { 116. }));
     match menu {
         Menu::New => {
             panel = panel
+                .child(ui::menu_label("Create", palette))
                 .child(
-                    design::components::menu_item("menu-new-document", "Document")
-                        .justify_start()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    menu_row("menu-new-document", "New document", Some("⌘N"), palette).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.home_menu = None;
                             this.begin_document(true);
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 )
                 .child(
-                    design::components::menu_item("menu-new-folder", "Folder")
-                        .justify_start()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    menu_row("menu-new-folder", "New folder", None, palette).on_click(cx.listener(
+                        |this, _, _, cx| {
                             if this.composition_ready() {
                                 this.home_menu = None;
                                 this.folder_create = true;
@@ -261,62 +551,60 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                                 this.library_filter.clear();
                             }
                             cx.notify();
-                        })),
+                        },
+                    )),
                 )
+                .child(ui::menu_separator(palette))
                 .child(
-                    design::components::menu_item("menu-open", "Open encrypted document...")
-                        .justify_start()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.home_menu = None;
-                            this.begin_document(false);
-                            cx.notify();
-                        })),
+                    ui::menu_item_description(
+                        "menu-open",
+                        "Open encrypted document",
+                        "Choose an existing .wavefunction file",
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.home_menu = None;
+                        this.begin_document(false);
+                        cx.notify();
+                    })),
                 );
         }
         Menu::View => {
-            panel = panel.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_size(px(11.))
-                    .text_color(rgb(palette.muted))
-                    .child("View"),
-            );
-            for (id, label, grid) in [("menu-grid", "Grid", true), ("menu-list", "List", false)] {
-                panel = panel.child(
-                    design::components::menu_item(id, label)
-                        .justify_start()
-                        .bg(rgb(if owner.home_grid == grid {
-                            palette.selected
-                        } else {
-                            palette.rail
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.home_grid = grid;
+            panel = panel
+                .child(ui::menu_label("Layout", palette))
+                .child(
+                    menu_row("menu-grid", "Grid", None, palette)
+                        .when(owner.home_grid, |row| row.bg(rgb(palette.selected)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.home_grid = true;
                             this.home_menu = None;
+                            this.save_preferences();
                             cx.notify();
                         })),
-                );
-            }
-            panel = panel
-                .child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_size(px(11.))
-                        .text_color(rgb(palette.muted))
-                        .child("Sort by title"),
                 )
                 .child(
-                    design::components::menu_item(
+                    menu_row("menu-list", "List", None, palette)
+                        .when(!owner.home_grid, |row| row.bg(rgb(palette.selected)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.home_grid = false;
+                            this.home_menu = None;
+                            this.save_preferences();
+                            cx.notify();
+                        })),
+                )
+                .child(ui::menu_separator(palette))
+                .child(ui::menu_label("Sort by title", palette))
+                .child(
+                    menu_row(
                         "menu-sort",
                         if owner.sort_descending {
                             "Title Z–A"
                         } else {
                             "Title A–Z"
                         },
+                        None,
+                        palette,
                     )
-                    .justify_start()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sort_descending = !this.sort_descending;
                         this.home_menu = None;
@@ -326,52 +614,54 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
         }
         Menu::More => {
             panel = panel
+                .child(ui::menu_label("Workspace", palette))
                 .child(
-                    design::components::menu_item("menu-settings", "Settings")
-                        .justify_start()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    menu_row("menu-settings", "Settings…", Some("⌘,"), palette).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.home_menu = None;
                             this.open_settings(cx);
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 )
                 .child(
-                    design::components::menu_item(
+                    menu_row(
                         "menu-theme",
                         if owner.dark {
                             "Light appearance"
                         } else {
                             "Dark appearance"
                         },
+                        None,
+                        palette,
                     )
-                    .justify_start()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dark = !this.dark;
                         this.home_menu = None;
                         cx.notify();
                     })),
-                );
-            panel = panel
+                )
+                .child(ui::menu_separator(palette))
                 .child(
-                    design::components::menu_item("menu-manage", "Manage workspace")
-                        .justify_start()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    menu_row("menu-manage", "Manage workspace", None, palette).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.home_menu = None;
                             this.open_settings(cx);
                             if this.settings_page.is_some() {
                                 this.settings_page = Some(3);
                             }
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 )
                 .child(
-                    design::components::menu_item("menu-refresh", "Refresh folder")
-                        .justify_start()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    menu_row("menu-refresh", "Refresh folder", None, palette).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.library.refresh();
                             this.home_menu = None;
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 );
         }
     }

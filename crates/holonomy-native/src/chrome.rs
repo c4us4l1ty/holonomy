@@ -1,8 +1,39 @@
-//! Embedded Lucide SVGs (ISC): consistent curves, round caps and a 24-unit grid.
-//! No filesystem or network asset lookup. See LICENSES/lucide-ISC.txt.
-use super::{button, NativeHome};
-use gpui::{div, prelude::*, px, rgb, svg, AssetSource, Context, SharedString, Window};
+//! Embedded interface icons (Lucide, ISC) and the Holonomy app mark.
+//! Everything is compiled in: no filesystem or network asset lookup.
+//! See LICENSES/lucide-ISC.txt and THIRD_PARTY.md.
+use super::{design, NativeHome};
+use gpui::{div, img, prelude::*, px, rgb, svg, AssetSource, Context, SharedString, Window};
 use std::borrow::Cow;
+
+/// The Holonomy app mark (`icon.svg`, 520×520 paper-collage Eye of Horus).
+/// It is a full-colour SVG, so it is drawn through the image pipeline; the
+/// Lucide glyphs below are single-colour and are tinted through `svg()`.
+pub const APP_ICON: &str = "icon.svg";
+
+/// Named Lucide kinds. The order must stay in sync with `ICONS`.
+#[allow(dead_code)] // the embedded set is a catalogue; screens use a subset
+pub mod icons {
+    pub const MINUS: u8 = 0;
+    pub const SQUARE: u8 = 1;
+    pub const X: u8 = 2;
+    pub const SEARCH: u8 = 3;
+    pub const GRID: u8 = 4;
+    pub const PANEL_LEFT: u8 = 5;
+    pub const ELLIPSIS: u8 = 6;
+    pub const SLIDERS: u8 = 7;
+    pub const PALETTE: u8 = 8;
+    pub const KEYBOARD: u8 = 9;
+    pub const FOLDER: u8 = 10;
+    pub const SHIELD: u8 = 11;
+    pub const INFO: u8 = 12;
+    pub const ARROW_LEFT: u8 = 13;
+    pub const FILE_TEXT: u8 = 14;
+    pub const PLUS: u8 = 15;
+    pub const LOCK: u8 = 16;
+    pub const COPY: u8 = 17;
+    pub const RESTORE: u8 = 18;
+    pub const COUNT: u8 = 19;
+}
 
 pub struct Icons;
 
@@ -67,10 +98,18 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/lock-keyhole.svg"),
     ),
     ("icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
+    // Window gesture used by the maximize control while the window is zoomed.
+    (
+        "icons/restore.svg",
+        include_bytes!("../assets/icons/restore.svg"),
+    ),
 ];
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path == APP_ICON {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/icon.svg"))));
+        }
         Ok(ICONS
             .iter()
             .find(|(name, _)| *name == path)
@@ -78,35 +117,62 @@ impl AssetSource for Icons {
     }
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
-        Ok(ICONS
+        let mut names: Vec<SharedString> = ICONS
             .iter()
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
-            .collect())
+            .collect();
+        if APP_ICON.starts_with(path) {
+            names.push(SharedString::from(APP_ICON));
+        }
+        Ok(names)
     }
 }
 
+/// Tinted single-colour interface glyph (18pt grid; window controls use 16pt).
 pub fn icon(kind: u8, ink: u32) -> impl IntoElement {
     svg()
         .path(ICONS.get(usize::from(kind)).unwrap_or(&ICONS[6]).0)
-        .size(px(if kind <= 2 { 16. } else { 18. }))
+        .size(px(if kind <= icons::X { 16. } else { 18. }))
         .flex_shrink_0()
         .text_color(rgb(ink))
+}
+
+/// Full-colour Holonomy app mark. `size` is the drawn square in points.
+pub fn mark(size: f32) -> impl IntoElement {
+    img(APP_ICON).size(px(size)).flex_shrink_0()
+}
+
+/// Brand lockup: app mark plus wordmark, used at the top of the rail and on Home.
+pub fn brand(size: f32, dark: bool) -> impl IntoElement {
+    let palette = design::Palette::new(dark);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(mark(size))
+        .child(
+            div()
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .text_color(rgb(palette.ink))
+                .child("Holonomy"),
+        )
 }
 
 pub fn controls(ink: u32, window: &Window, cx: &mut Context<NativeHome>) -> gpui::Div {
     let mut controls = div().flex().items_center().gap_1().flex_shrink_0();
     for (id, kind) in [
-        ("window-minimize", 0),
-        ("window-maximize", 1),
-        ("window-close", 2),
+        ("window-minimize", icons::MINUS),
+        ("window-maximize", icons::SQUARE),
+        ("window-close", icons::X),
     ] {
         controls = controls.child(
-            button(id, "")
+            super::button(id, "")
                 .w(px(32.))
                 .child(icon(
-                    if kind == 1 && window.is_maximized() {
-                        17
+                    if kind == icons::SQUARE && window.is_maximized() {
+                        icons::RESTORE
                     } else {
                         kind
                     },
@@ -114,8 +180,8 @@ pub fn controls(ink: u32, window: &Window, cx: &mut Context<NativeHome>) -> gpui
                 ))
                 .on_click(cx.listener(move |owner, _, window, cx| {
                     match kind {
-                        0 => window.minimize_window(),
-                        1 => window.zoom_window(),
+                        icons::MINUS => window.minimize_window(),
+                        icons::SQUARE => window.zoom_window(),
                         _ => {
                             if owner.save() {
                                 window.remove_window();
@@ -145,5 +211,26 @@ mod tests {
             assert!(Icons.load(name).unwrap().is_some());
         }
         assert!(Icons.load("/etc/passwd").unwrap().is_none());
+        assert!(Icons.load("icon.png").unwrap().is_none());
+    }
+
+    #[test]
+    fn named_icon_kinds_stay_in_sync_with_the_table() {
+        assert_eq!(usize::from(icons::COUNT), ICONS.len());
+        assert_eq!(icons::RESTORE, icons::COUNT - 1);
+    }
+
+    #[test]
+    fn app_mark_is_embedded_and_script_free() {
+        let bytes = Icons.load(APP_ICON).unwrap().unwrap();
+        let source = std::str::from_utf8(&bytes).unwrap();
+        assert!(source.contains("viewBox=\"0 0 520 520\""));
+        assert!(source.contains("<title>Holonomy</title>"));
+        assert!(!source.contains("<script") && !source.contains("href="));
+        assert!(Icons
+            .list("icon")
+            .unwrap()
+            .iter()
+            .any(|name| name.as_ref() == "icon.svg"));
     }
 }

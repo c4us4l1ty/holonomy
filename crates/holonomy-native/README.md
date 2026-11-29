@@ -75,10 +75,25 @@ and temporary compatibility patch. Linux build dependencies are listed in
 
 ## Workspace design and responsiveness
 
-The shell adapts Quiet MD's neutral palette and Vega geometry (MIT attribution in
-`THIRD_PARTY.md`): a recessed library rail, compact ghost tools, bounded full-bleed
-writing measure and centered unlock form. Narrow windows hide the rail and wrap tools;
-short Home/unlock screens use a separate scroll viewport rather than shrinking text.
+The shell adopts Quiet MD's design system (MIT attribution in `THIRD_PARTY.md`):
+shadcn's Neutral palette, Vega's geometry and affectUI's shadow-drawn surface edge.
+`src/design.rs` owns the tokens — one base radius `R = 12` with derived `sm/md/xl`
+steps, the five-level elevation ladder (`plane`, `frame`, `toast`, `popover`,
+`dialog`), control heights (36/32/28), and the neutral window ground behind the
+rail. `src/design/components.rs` owns the builders (buttons, menu rows, cards,
+fields, toolbars, segmented controls, badges, blank states). Screens compose those
+and never paint a colour or radius of their own; `docs/NATIVE-DESIGN-SYSTEM.md`
+tabulates the values and the deliberate boundaries.
+
+The app mark is `icon.svg` — the paper-collage Eye of Horus at `520 × 520`. It is
+compiled in from `assets/icon.svg` and drawn as a full-colour image (header and rail
+lockups, unlock screen, empty workspace, About), never through the tinted glyph path
+used for Lucide icons.
+
+The result is a recessed document rail, a 40 pt header, compact ghost tools with a
+lit-only-when-active toolbar, a bounded 820 pt writing measure on a shadowed sheet,
+and a centered unlock form. Narrow windows hide the rail and wrap tools; short
+Home/unlock screens use a separate scroll viewport rather than shrinking text.
 
 Calibration and memory-hard passphrase derivation now run on a single background worker.
 The UI stays interactive, displays progress, and supports Cancel/Escape. Cancellation
@@ -109,9 +124,11 @@ wipe remain in the compact bar. Uniform active inline styles are highlighted; mi
 have a dot. Formatting uses engine transactions and remains undoable.
 
 The header toggles the sidebar, including in compact windows. **Settings** (Ctrl/Cmd+,)
-controls light/dark appearance and extra-format visibility for this session; Escape closes it.
-No persistent preference file or plaintext content cache is created. The opaque neutral rail
-intentionally replaces the reference app's platform-specific translucent background.
+controls light/dark appearance and extra-format visibility; Escape closes it. Shell
+preferences (theme, layout, sidebar width, hidden-file filter and shortcuts) are stored in
+the versioned `native-preferences-v1` file — never paths, passphrases, queries or document
+text, and no plaintext content cache. The opaque neutral rail intentionally replaces the
+reference app's platform-specific translucent background.
 
 Settings is a dedicated **page inside the existing app window**, with General, Appearance,
 Shortcuts, Documents, Privacy and About categories. Back/Escape restores the document or
@@ -123,7 +140,8 @@ Home shows actual metadata-only document/folder cards, with Grid/List and title 
 View; + offers encrypted Document, Folder and Open. Ctrl/Cmd+J opens a bounded filename
 search palette (Up/Down, Enter, Escape, paste supported). Folders are created only from a
 validated single-component name and never overwrite existing entries. Hidden names are
-filtered by default and can be enabled in Documents settings. Preferences are session-only.
+filtered by default and can be enabled in Documents settings. Preferences persist in the
+versioned shell-only file described above.
 The caption controls minimize, maximize/restore, and save-guarded close. The design does
 not expose database/board/import/agent/trash functionality unsupported by this engine.
 
