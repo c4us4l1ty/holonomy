@@ -181,6 +181,7 @@ import -window "$window" native-settings.png
 home_click 85 120
 sleep 0.3
 import -window "$window" native-settings-appearance.png
+python3 scripts/test-settings-layout.py native-settings-appearance.png "$GPUI_X11_SCALE_FACTOR"
 xdotool key Down
 sleep 0.3
 import -window "$window" native-settings-shortcuts.png
