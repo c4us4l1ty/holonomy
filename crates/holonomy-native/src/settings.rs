@@ -658,7 +658,7 @@ pub fn render(
                         ),
                         row(
                             "Interface icons",
-                            "Lucide · ISC. App mark: Holonomy icon.svg.",
+                            "Lucide · ISC. The Holonomy eye mark is original artwork.",
                             ui::badge("Bundled", palette),
                             palette,
                         ),

@@ -47,6 +47,7 @@ fn search_trigger(palette: design::Palette, cx: &mut Context<NativeHome>) -> Sta
         .gap(px(8.))
         .h(px(32.))
         .w(px(240.))
+        .min_w_0()
         .max_w_full()
         .px(px(10.))
         .rounded(px(design::R_CONTROL))
@@ -157,6 +158,7 @@ pub fn page(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Div {
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .child(search_trigger(palette, cx))
@@ -246,6 +248,7 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
                     div()
                         .w_full()
                         .min_w_0()
+                        .flex_grow()
                         .flex()
                         .flex_col()
                         .gap(px(4.))
