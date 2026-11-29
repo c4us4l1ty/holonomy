@@ -1695,19 +1695,19 @@ impl Render for NativeHome {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.path() == entry.path);
-            let label = format!(
-                "{} {}",
-                if entry.directory { "+" } else { "·" },
-                entry.path.file_name().unwrap_or_default().to_string_lossy()
-            );
+            let label = entry.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             library_list = library_list.child(
                 div()
                     .id(("library-entry", index))
                     .cursor_pointer()
                     .flex_shrink_0()
                     .px_3()
-                    .py_2()
-                    .rounded_md()
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .text_size(px(13.))
+                    .rounded(px(9.))
                     .bg(rgb(if selected {
                         palette.selected
                     } else {
@@ -1716,7 +1716,8 @@ impl Render for NativeHome {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(label)
+                    .child(chrome::icon(if entry.directory { 10 } else { 14 }, muted))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(label))
                     .hover(|style| style.bg(gpui::rgba(0x88888818)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_library_entry(&entry);
@@ -1823,8 +1824,11 @@ impl Render for NativeHome {
                             .child(self.library.notice.clone()),
                     )
                     .child(
-                        button("rail-settings", "Settings")
+                        button("rail-settings", "")
                             .justify_start()
+                            .gap(px(9.))
+                            .child(chrome::icon(7, muted))
+                            .child("Settings")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_settings(cx);
                                 cx.notify();

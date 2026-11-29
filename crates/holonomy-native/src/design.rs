@@ -50,7 +50,7 @@ impl Palette {
 /// Narrow windows keep the document usable instead of shrinking it behind a fixed rail.
 pub fn sidebar_width(width: f32) -> f32 {
     if width >= 1000. {
-        256.
+        196.
     } else if width >= 760. {
         184.
     } else {
@@ -78,14 +78,14 @@ mod tests {
         assert_eq!(visible_sidebar_width(480., false, false), 0.);
         assert_eq!(visible_sidebar_width(480., false, true), 192.);
         assert_eq!(visible_sidebar_width(1200., true, true), 0.);
-        assert_eq!(visible_sidebar_width(1200., false, false), 256.);
+        assert_eq!(visible_sidebar_width(1200., false, false), 196.);
     }
 
     #[test]
     fn narrow_layout_prioritizes_the_writing_surface() {
         assert_eq!(sidebar_width(480.), 0.);
         assert_eq!(sidebar_width(800.), 184.);
-        assert_eq!(sidebar_width(1200.), 256.);
+        assert_eq!(sidebar_width(1200.), 196.);
         assert!(CONTROL_HEIGHT > TOOL_HEIGHT);
         assert!(FORM_WIDTH < DOCUMENT_WIDTH);
         for dark in [false, true] {
