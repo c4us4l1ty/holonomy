@@ -1652,20 +1652,25 @@ impl Render for NativeHome {
             .text_size(px(14.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
-                this.resizing_sidebar = false;
-            }))
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                if this.resizing_sidebar && event.dragging() {
-                    this.sidebar_custom_width = Some(design::clamp_sidebar_width(
-                        f32::from(event.position.x),
-                        f32::from(window.viewport_size().width),
-                    ));
-                    cx.notify();
-                } else if !event.dragging() {
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
                     this.resizing_sidebar = false;
-                }
-            }))
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                    if this.resizing_sidebar && event.dragging() {
+                        this.sidebar_custom_width = Some(design::clamp_sidebar_width(
+                            f32::from(event.position.x),
+                            f32::from(window.viewport_size().width),
+                        ));
+                        cx.notify();
+                    } else if !event.dragging() {
+                        this.resizing_sidebar = false;
+                    }
+                }),
+            )
             .child(input);
         let mut library_list = div()
             .id("library-list")
@@ -1856,10 +1861,13 @@ impl Render for NativeHome {
                     .flex_shrink_0()
                     .cursor(gpui::CursorStyle::ResizeLeftRight)
                     .hover(|style| style.bg(gpui::rgba(0x88888830)))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                        this.resizing_sidebar = true;
-                        cx.stop_propagation();
-                    })),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.resizing_sidebar = true;
+                            cx.stop_propagation();
+                        }),
+                    ),
             );
         }
         let workspace = shell.child(

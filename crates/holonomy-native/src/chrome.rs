@@ -101,21 +101,31 @@ pub fn controls(ink: u32, window: &Window, cx: &mut Context<NativeHome>) -> gpui
         ("window-maximize", 1),
         ("window-close", 2),
     ] {
-        controls = controls.child(button(id, "").w(px(32.)).child(icon(if kind == 1 && window.is_maximized() { 17 } else { kind }, ink)).on_click(
-            cx.listener(move |owner, _, window, cx| {
-                match kind {
-                    0 => window.minimize_window(),
-                    1 => window.zoom_window(),
-                    _ => {
-                        if owner.save() {
-                            window.remove_window();
+        controls = controls.child(
+            button(id, "")
+                .w(px(32.))
+                .child(icon(
+                    if kind == 1 && window.is_maximized() {
+                        17
+                    } else {
+                        kind
+                    },
+                    ink,
+                ))
+                .on_click(cx.listener(move |owner, _, window, cx| {
+                    match kind {
+                        0 => window.minimize_window(),
+                        1 => window.zoom_window(),
+                        _ => {
+                            if owner.save() {
+                                window.remove_window();
+                            }
                         }
                     }
-                }
-                cx.stop_propagation();
-                cx.notify();
-            }),
-        ));
+                    cx.stop_propagation();
+                    cx.notify();
+                })),
+        );
     }
     controls
 }
