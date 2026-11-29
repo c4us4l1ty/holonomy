@@ -15,7 +15,7 @@ pub enum Menu {
 fn menu_row(
     id: &'static str,
     label: &'static str,
-    shortcut: Option<&'static str>,
+    shortcut: Option<String>,
     palette: design::Palette,
 ) -> Stateful<Div> {
     let mut row = ui::menu_item(id, "", palette).child(
@@ -33,12 +33,12 @@ fn menu_row(
     row
 }
 
-fn search_trigger(palette: design::Palette, cx: &mut Context<NativeHome>) -> Stateful<Div> {
-    let command = if cfg!(target_os = "macos") {
-        "⌘K"
-    } else {
-        "Ctrl K"
-    };
+fn search_trigger(
+    owner: &NativeHome,
+    palette: design::Palette,
+    cx: &mut Context<NativeHome>,
+) -> Stateful<Div> {
+    let command = owner.shortcuts.hint("search");
     div()
         .id("home-search-trigger")
         .cursor_pointer()
@@ -161,7 +161,7 @@ pub fn page(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Div {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(search_trigger(palette, cx))
+                .child(search_trigger(owner, palette, cx))
                 .child(
                     ui::primary_sm("home-new", "New document", palette).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -294,7 +294,6 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
                         .child(name),
                 )
                 .child(ui::metadata(&["Encrypted", "Local"], palette))
-                .child(chrome::icon(chrome::icons::ARROW_LEFT, palette.muted))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_library_entry(&entry);
                     cx.notify();
@@ -545,13 +544,17 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
             panel = panel
                 .child(ui::menu_label("Create", palette))
                 .child(
-                    menu_row("menu-new-document", "New document", Some("⌘N"), palette).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.home_menu = None;
-                            this.begin_document(true);
-                            cx.notify();
-                        }),
-                    ),
+                    menu_row(
+                        "menu-new-document",
+                        "New document",
+                        Some(owner.shortcuts.hint("new")),
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.home_menu = None;
+                        this.begin_document(true);
+                        cx.notify();
+                    })),
                 )
                 .child(
                     menu_row("menu-new-folder", "New folder", None, palette).on_click(cx.listener(
@@ -620,6 +623,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sort_descending = !this.sort_descending;
                         this.home_menu = None;
+                        this.save_preferences();
                         cx.notify();
                     })),
                 );
@@ -628,13 +632,17 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
             panel = panel
                 .child(ui::menu_label("Workspace", palette))
                 .child(
-                    menu_row("menu-settings", "Settings…", Some("⌘,"), palette).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.home_menu = None;
-                            this.open_settings(cx);
-                            cx.notify();
-                        }),
-                    ),
+                    menu_row(
+                        "menu-settings",
+                        "Settings",
+                        Some(owner.shortcuts.hint("settings")),
+                        palette,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.home_menu = None;
+                        this.open_settings(cx);
+                        cx.notify();
+                    })),
                 )
                 .child(
                     menu_row(
@@ -650,6 +658,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dark = !this.dark;
                         this.home_menu = None;
+                        this.save_preferences();
                         cx.notify();
                     })),
                 )

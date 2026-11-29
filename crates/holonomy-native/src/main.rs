@@ -1403,6 +1403,7 @@ impl Render for NativeHome {
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.show_formatting = !this.show_formatting;
+                                        this.save_preferences();
                                         cx.notify();
                                     },
                                 )),
@@ -1856,6 +1857,7 @@ impl Render for NativeHome {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.sidebar_hidden = true;
                                                 this.sidebar_forced = false;
+                                                this.save_preferences();
                                                 cx.notify();
                                             })),
                                     ),
@@ -1992,6 +1994,7 @@ impl Render for NativeHome {
                                         this.sidebar_hidden = !this.sidebar_hidden;
                                         this.sidebar_forced = false;
                                     }
+                                    this.save_preferences();
                                     cx.notify();
                                 })),
                         )

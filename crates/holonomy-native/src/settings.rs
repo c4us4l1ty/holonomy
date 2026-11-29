@@ -255,14 +255,7 @@ pub fn render(
                         row(
                             "Quick new",
                             "Create a new encrypted document with a passphrase.",
-                            ui::kbd(
-                                format!(
-                                    "{}+{}",
-                                    if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" },
-                                    owner.shortcuts.binding("new").replace("shift+", "Shift+")
-                                ),
-                                palette,
-                            ),
+                            ui::kbd(owner.shortcuts.hint("new"), palette),
                             palette,
                         ),
                     ],
@@ -428,11 +421,6 @@ pub fn render(
                 ));
         }
         2 => {
-            let command = if cfg!(target_os = "macos") {
-                "⌘"
-            } else {
-                "Ctrl"
-            };
             column = column.child(
                 div()
                     .mb(px(16.))
@@ -453,7 +441,7 @@ pub fn render(
                 .map(|(id, label, _)| {
                     let action = id.to_string();
                     let capturing = owner.shortcut_capture.as_deref() == Some(*id);
-                    let binding = owner.shortcuts.binding(id).replace("shift+", "Shift+");
+                    let binding = owner.shortcuts.hint(id);
                     row(
                         label,
                         "",
@@ -462,7 +450,7 @@ pub fn render(
                                 if capturing {
                                     "Press shortcut…".to_string()
                                 } else {
-                                    format!("{command}+{binding}")
+                                    binding
                                 },
                                 palette,
                             )
