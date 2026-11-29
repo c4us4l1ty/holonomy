@@ -182,6 +182,16 @@ home_click 85 120
 sleep 0.3
 import -window "$window" native-settings-appearance.png
 python3 scripts/test-settings-layout.py native-settings-appearance.png "$GPUI_X11_SCALE_FACTOR"
+# Flip the actual formatting switch, wait beyond its 150ms ease and verify its
+# track changed. Restore it so later keyboard/category checks retain their state.
+switch_x=$(awk "BEGIN {printf \"%.0f\", 934 * $GPUI_X11_SCALE_FACTOR}")
+switch_y=$(awk "BEGIN {printf \"%.0f\", 349 * $GPUI_X11_SCALE_FACTOR}")
+home_click 934 349
+import -window "$window" native-settings-switch.png
+before_switch=$(convert native-settings-appearance.png -format "%[pixel:p{$switch_x,$switch_y}]" info:)
+after_switch=$(convert native-settings-switch.png -format "%[pixel:p{$switch_x,$switch_y}]" info:)
+[[ "$before_switch" != "$after_switch" ]]
+home_click 934 349
 xdotool key Down
 sleep 0.3
 import -window "$window" native-settings-shortcuts.png

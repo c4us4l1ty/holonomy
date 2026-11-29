@@ -21,7 +21,7 @@ def check(path, scale):
     # Text and rounded corners cannot qualify; use both palettes for standalone use.
     rules = []
     for color in (b'\x33\x33\x33', b'\xe5\xe5\xe5'):
-        pattern = re.compile(b'(?:' + re.escape(color) + b'){' + str(int(column * 0.8)).encode() + b',}')
+        pattern = re.compile(b'(?:' + re.escape(color) + b'){' + str(int(column - 4)).encode() + b',}')
         for y in range(int(80 * scale), height):
             row = pixels[y * width * 3:(y + 1) * width * 3]
             for match in pattern.finditer(row):
