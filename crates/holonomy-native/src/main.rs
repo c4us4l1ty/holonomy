@@ -2004,7 +2004,7 @@ impl Render for NativeHome {
             .text_color(rgb(ink))
             .text_size(px(14.))
             .child(workspace)
-            .children(home::overlay(self, cx))
+            .children(home::overlay(self, f32::from(viewport.width), cx))
             .into_any_element()
     }
 }
