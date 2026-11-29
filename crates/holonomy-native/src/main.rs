@@ -643,7 +643,7 @@ impl NativeHome {
                             Err(error) => self.status = error.to_string(),
                         }
                     } else {
-                        let entries = self.library.visible_entries(
+                        let entries = self.library.visible_documents(
                             &self.library_filter,
                             self.hide_hidden,
                             self.sort_descending,
@@ -2151,7 +2151,7 @@ impl gpui::EntityInputHandler for NativeHome {
 }
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
+    Application::new().with_assets(chrome::Icons).run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1100.), px(800.)), cx);
         cx.open_window(
             WindowOptions {

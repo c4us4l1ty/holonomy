@@ -62,6 +62,15 @@ impl Library {
         entries
     }
 
+    /// The home surface is a document collection, not a filesystem browser.
+    /// Keep folder navigation in the rail and never expose other file formats.
+    pub fn visible_documents(&self, filter: &str, hide_hidden: bool, descending: bool) -> Vec<Entry> {
+        self.visible_entries(filter, hide_hidden, descending)
+            .into_iter()
+            .filter(|entry| !entry.directory && entry.path.extension().is_some_and(|ext| ext == "wavefunction"))
+            .collect()
+    }
+
     pub fn create_folder(&mut self, name: &str) -> std::io::Result<()> {
         if !valid_folder_name(name) {
             return Err(std::io::Error::new(
@@ -141,6 +150,29 @@ pub fn input_path(path: &Path) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_documents_exclude_folders_and_other_formats() {
+        let library = Library {
+            folder: ".".into(),
+            notice: String::new(),
+            entries: vec![
+                Entry { path: "target".into(), directory: true },
+                Entry { path: "fake.wavefunction".into(), directory: true },
+                Entry { path: "README.md".into(), directory: false },
+                Entry { path: ".private.wavefunction".into(), directory: false },
+                Entry { path: "Beta.wavefunction".into(), directory: false },
+                Entry { path: "Alpha.wavefunction".into(), directory: false },
+            ],
+        };
+        let documents = library.visible_documents("", true, false);
+        assert_eq!(documents.len(), 2);
+        assert_eq!(documents[0].path, Path::new("Alpha.wavefunction"));
+        assert_eq!(library.visible_documents("", false, false).len(), 3);
+        assert_eq!(library.visible_documents("Beta", true, false).len(), 1);
+        assert!(library.visible_documents("target", false, false).is_empty());
+        assert_eq!(library.visible_documents("", true, true)[0].path, Path::new("Beta.wavefunction"));
+    }
+
     #[test]
     fn folder_names_cannot_escape_or_overwrite_and_views_filter_metadata() {
         for name in ["", ".", "..", "../outside", "a/b", "a\\b", "a\nb"] {

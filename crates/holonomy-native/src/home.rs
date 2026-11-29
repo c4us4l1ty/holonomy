@@ -1,6 +1,6 @@
 //! Metadata-only workspace cards and menus, visually informed by Quiet MD (MIT),
 //! 668f2011fa3d1d5626ed523bbcf68daae055a007. No decrypted previews or disk index.
-use super::{button, design, NativeHome};
+use super::{button, chrome, design, NativeHome};
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -14,20 +14,14 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
     let palette = design::Palette::new(owner.dark);
     let entries = owner
         .library
-        .visible_entries("", owner.hide_hidden, owner.sort_descending);
+        .visible_documents("", owner.hide_hidden, owner.sort_descending);
+    let empty = entries.is_empty();
     let mut cards = div().w_full().flex().flex_wrap().gap_4();
     if !owner.home_grid {
         cards = cards.flex_col();
     }
     for (index, entry) in entries.into_iter().enumerate() {
-        let name = if entry.directory {
-            entry.path.file_name()
-        } else {
-            entry.path.file_stem()
-        }
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
+        let name = entry.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let mut card = div()
             .id(("home-card", index))
             .cursor_pointer()
@@ -35,32 +29,24 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
             .rounded_xl()
             .border_1()
             .border_color(rgb(palette.border))
+            .bg(rgb(palette.rail))
             .flex()
             .flex_col()
-            .gap_3()
-            .hover(|style| style.bg(rgba(0x88888810)))
+            .justify_between()
+            .gap_4()
+            .hover(|style| style.border_color(rgb(palette.muted)).bg(rgba(0x88888818)))
             .child(
-                div()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(name),
+                div().flex().items_center().gap_3()
+                    .child(div().size(px(32.)).flex_shrink_0().rounded_lg().bg(rgb(palette.selected)).flex().items_center().justify_center().child(chrome::icon(14, palette.ink)))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name)),
             )
             .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(palette.muted))
-                    .child(if entry.directory {
-                        "Folder"
-                    } else {
-                        "Encrypted document · Locked"
-                    }),
+                div().flex().items_center().gap_2().text_size(px(11.)).text_color(rgb(palette.muted))
+                    .child(chrome::icon(16, palette.muted))
+                    .child("Encrypted document"),
             );
         if owner.home_grid {
-            card = card
-                .w(px(280.))
-                .max_w_full()
-                .h(px(if entry.directory { 92. } else { 320. }));
+            card = card.w(px(260.)).max_w_full().h(px(144.));
         } else {
             card = card.w_full().flex_row().items_center().justify_between();
         }
@@ -69,13 +55,14 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
             cx.notify();
         })));
     }
-    if owner
-        .library
-        .visible_entries("", owner.hide_hidden, owner.sort_descending)
-        .is_empty()
-    {
-        cards = cards.child(div().p_4().text_size(px(13.)).text_color(rgb(palette.muted))
-            .child("No encrypted documents in this folder. Use + to create one, or Open to choose a path."));
+    if empty {
+        cards = cards.child(
+            div().w_full().py_6().flex().flex_col().items_center().gap_3()
+                .child(chrome::icon(14, palette.muted))
+                .child("Your encrypted documents belong here")
+                .child(div().text_size(px(13.)).text_color(rgb(palette.muted)).child("Create a document with +, or use Open to choose a .wavefunction file."))
+                .child(button("empty-new", "New document").on_click(cx.listener(|this, _, _, cx| { this.begin_document(true); cx.notify(); }))),
+        );
     }
     cards
 }
@@ -132,7 +119,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                     }),
             );
         if !owner.folder_create {
-            let entries = owner.library.visible_entries(
+            let entries = owner.library.visible_documents(
                 &owner.library_filter,
                 owner.hide_hidden,
                 owner.sort_descending,
