@@ -31,7 +31,7 @@ fn row(
                 .text_size(px(13.))
                 .line_height(px(19.5))
                 .text_color(rgb(palette.muted))
-                .child(description.to_string()),
+                .child(gpui::StyledText::new(description.to_string())),
         );
     }
     div()
@@ -183,10 +183,16 @@ pub fn render(
     if compact {
         rail = rail.w_full().h_auto().flex_row().flex_wrap();
     }
+    // Definite width is important: auto margins plus percentage descendants can
+    // otherwise resolve against intrinsic text widths instead of the page column.
+    let available = f32::from(window.viewport_size().width)
+        - if compact { 0. } else { 196. }
+        - 64.;
+    let column_width = available.max(0.).min(if page == 2 { 760. } else { 640. });
     let mut column = div()
-        .w_full()
+        .w(px(column_width))
         .min_w_0()
-        .max_w(px(if page == 2 { 760. } else { 640. }))
+        .flex_shrink_0()
         .mx_auto()
         .flex()
         .flex_col()
