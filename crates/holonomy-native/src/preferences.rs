@@ -46,8 +46,12 @@ impl Preferences {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        use std::io::Write;
         let Some(path) = Self::path() else { return Err(std::io::Error::other("No configuration directory")) };
+        self.save_to(&path)
+    }
+
+    fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write;
         std::fs::create_dir_all(path.parent().unwrap())?;
         // Exclusive temporary file: never follow an existing file or symlink.
         let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -75,6 +79,20 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restart_roundtrip_and_replacement() {
+        let directory = std::env::temp_dir().join(format!("holonomy-shell-prefs-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("preferences");
+        for dark in [false, true] {
+            Preferences { dark, sidebar_width: Some(256.) }.save_to(&path).unwrap();
+            let loaded = Preferences::parse(&std::fs::read_to_string(&path).unwrap());
+            assert_eq!(loaded.dark, dark);
+            assert_eq!(loaded.sidebar_width, Some(256.));
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn preferences_are_bounded_and_versioned() {
         assert!(Preferences::parse("version=1\ndark=true\nsidebar_width=250\n").dark);

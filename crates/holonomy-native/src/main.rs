@@ -1669,6 +1669,9 @@ impl Render for NativeHome {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| {
+                    if this.resizing_sidebar {
+                        this.save_preferences();
+                    }
                     this.resizing_sidebar = false;
                 }),
             )
@@ -1680,7 +1683,8 @@ impl Render for NativeHome {
                             f32::from(window.viewport_size().width),
                         ));
                         cx.notify();
-                    } else if !event.dragging() {
+                    } else if !event.dragging() && this.resizing_sidebar {
+                        this.save_preferences();
                         this.resizing_sidebar = false;
                     }
                 }),
