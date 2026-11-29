@@ -21,7 +21,17 @@ pub struct Shortcuts(pub Vec<(String, String)>);
 
 impl Shortcuts {
     pub fn binding(&self, id: &str) -> &str {
-        self.0.iter().find(|(action, _)| action == id).map(|(_, chord)| chord.as_str()).unwrap_or_else(|| ACTIONS.iter().find(|(action, _, _)| *action == id).map(|(_, _, chord)| *chord).unwrap_or(""))
+        self.0
+            .iter()
+            .find(|(action, _)| action == id)
+            .map(|(_, chord)| chord.as_str())
+            .unwrap_or_else(|| {
+                ACTIONS
+                    .iter()
+                    .find(|(action, _, _)| *action == id)
+                    .map(|(_, _, chord)| *chord)
+                    .unwrap_or("")
+            })
     }
 
     pub fn assign(&mut self, id: &str, chord: &str) -> Result<(), &'static str> {
@@ -29,10 +39,15 @@ impl Shortcuts {
         if !ACTIONS.iter().any(|(action, _, _)| *action == id) {
             return Err("Unknown action.");
         }
-        if !(key.len() == 1 && (key.as_bytes()[0].is_ascii_lowercase() || key == ",")) || ["a", "c", "x", "v", "w", "y"].contains(&key) {
+        if !(key.len() == 1 && (key.as_bytes()[0].is_ascii_lowercase() || key == ","))
+            || ["a", "c", "x", "v", "w", "y"].contains(&key)
+        {
             return Err("Use Ctrl/Cmd with a letter or comma. Clipboard, selection, close-window, redo alias and emergency wipe are reserved.");
         }
-        if ACTIONS.iter().any(|(action, _, _)| *action != id && self.binding(action) == chord) {
+        if ACTIONS
+            .iter()
+            .any(|(action, _, _)| *action != id && self.binding(action) == chord)
+        {
             return Err("That shortcut is already assigned. Change the other action first.");
         }
         self.0.retain(|(action, _)| action != id);
@@ -41,10 +56,14 @@ impl Shortcuts {
     }
 
     pub fn translate(&self, chord: &str) -> String {
-        if let Some((_, _, canonical)) = ACTIONS.iter().find(|(id, _, _)| self.binding(id) == chord) {
+        if let Some((_, _, canonical)) = ACTIONS.iter().find(|(id, _, _)| self.binding(id) == chord)
+        {
             return (*canonical).into();
         }
-        if ACTIONS.iter().any(|(_, _, canonical)| canonical.strip_prefix("shift+").unwrap_or(canonical) == chord.strip_prefix("shift+").unwrap_or(chord)) {
+        if ACTIONS.iter().any(|(_, _, canonical)| {
+            canonical.strip_prefix("shift+").unwrap_or(canonical)
+                == chord.strip_prefix("shift+").unwrap_or(chord)
+        }) {
             return "unassigned".into();
         }
         chord.into()

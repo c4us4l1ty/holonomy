@@ -15,7 +15,16 @@ pub struct Preferences {
 
 impl Default for Preferences {
     fn default() -> Self {
-        Self { dark: false, sidebar_width: None, shortcuts: Default::default(), sidebar_hidden: false, show_formatting: false, home_grid: true, sort_descending: false, hide_hidden: true }
+        Self {
+            dark: false,
+            sidebar_width: None,
+            shortcuts: Default::default(),
+            sidebar_hidden: false,
+            show_formatting: false,
+            home_grid: true,
+            sort_descending: false,
+            hide_hidden: true,
+        }
     }
 }
 
@@ -179,6 +188,8 @@ mod tests {
             );
         }
         assert!(!Preferences::parse("version=2\ndark=true\n").dark);
-        assert!(Preferences::parse(&"x".repeat(8193)).sidebar_width.is_none());
+        assert!(Preferences::parse(&"x".repeat(8193))
+            .sidebar_width
+            .is_none());
     }
 }
