@@ -232,6 +232,7 @@ pub fn render(
             ], palette)).child(group("Interface", vec![
                 row("Extended formatting", "Headings, lists, alignment, history, bookmarks and verification.", toggle("settings-toolbar", owner.show_formatting, owner.dark).on_click(cx.listener(|this, _, _, cx| { this.show_formatting = !this.show_formatting; cx.notify(); })), palette),
                 row("Workspace sidebar", "Show the document browser beside the writing area.", toggle("settings-sidebar", !owner.sidebar_hidden, owner.dark).on_click(cx.listener(|this, _, _, cx| { this.sidebar_hidden = !this.sidebar_hidden; cx.notify(); })), palette),
+                row("Sidebar width", "Drag the sidebar edge to resize, or restore the responsive default.", button("settings-reset-sidebar", "Reset width").on_click(cx.listener(|this, _, _, cx| { this.sidebar_custom_width = None; this.save_preferences(); cx.notify(); })), palette),
             ], palette)).child(group("Document", vec![
                 row("Document font and text size", "Use the editor toolbar to change selected text; changes are undoable and saved encrypted.", div().child("Sans / Serif / Mono"), palette),
                 row("Display scale", "GPUI uses your desktop's device scale. Text-size controls are not native zoom.", div().child(format!("{:.2}×", window.scale_factor())), palette),

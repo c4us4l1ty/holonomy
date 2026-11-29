@@ -44,7 +44,9 @@ Rust/UI's Dioxus components are visual references, not another renderer dependen
 ## Remaining convenience convergence
 The sidebar now supports bounded drag resizing (160–400pt with document-space
 reservation), and window chrome reads actual maximize state for restore glyphs.
-Width is session-local, not yet persisted. Customizable shortcuts and durable
-shell preferences still require a versioned settings store, collision validation,
-reserved security chords, reset controls, and restart tests. Do not present the
+Theme and preferred rail width now use a versioned, bounded shell-only local
+settings file, with replacement/restart tests. Files contain no document paths,
+text, search queries or keys. Other view choices remain session-local.
+Customizable shortcuts still require collision validation, reserved security
+chords, capture UI and editor-routing tests. Do not present the
 current fixed shortcut list as editable or claim full Quiet MD feature parity.
