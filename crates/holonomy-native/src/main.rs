@@ -6,6 +6,7 @@ mod design;
 mod home;
 mod library;
 mod motion;
+mod preferences;
 mod settings;
 
 use gpui::{
@@ -100,6 +101,7 @@ fn field(
 
 impl NativeHome {
     fn new(cx: &mut Context<Self>) -> Self {
+        let preferences = preferences::Preferences::load();
         let path = std::env::args().nth(1).unwrap_or_default();
         let library_folder = if path.is_empty() {
             std::env::current_dir().unwrap_or_else(|_| ".".into())
@@ -135,7 +137,7 @@ impl NativeHome {
         Self {
             focus: cx.focus_handle(),
             fonts: holonomy_eye::FontSet::embedded(17).expect("embedded fonts"),
-            dark: false,
+            dark: preferences.dark,
             screen,
             create: false,
             path,
@@ -155,7 +157,7 @@ impl NativeHome {
             show_history: false,
             sidebar_hidden: false,
             sidebar_forced: false,
-            sidebar_custom_width: None,
+            sidebar_custom_width: preferences.sidebar_width,
             resizing_sidebar: false,
             settings_page: None,
             show_formatting: false,
@@ -183,6 +185,7 @@ impl NativeHome {
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.save_preferences();
         self.settings_page = None;
         cx.notify();
     }
@@ -265,6 +268,16 @@ impl NativeHome {
         } else {
             self.status = "No document is open.".into();
             false
+        }
+    }
+
+    fn save_preferences(&mut self) {
+        let preferences = preferences::Preferences {
+            dark: self.dark,
+            sidebar_width: self.sidebar_custom_width,
+        };
+        if let Err(error) = preferences.save() {
+            self.status = format!("Could not save interface preferences: {error}");
         }
     }
 
@@ -543,6 +556,7 @@ impl NativeHome {
         }
         if command && mods.shift && key == "t" {
             self.dark = !self.dark;
+            self.save_preferences();
             cx.stop_propagation();
             cx.notify();
             return;
