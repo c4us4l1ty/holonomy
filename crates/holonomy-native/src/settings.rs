@@ -141,13 +141,15 @@ pub fn render(
                         .child(chrome::icon(chrome::icons::ARROW_LEFT, palette.ink))
                         .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx))),
                 ),
-        )
-        .child(
+        );
+    if !compact {
+        rail = rail.child(
             div()
                 .pt(px(14.))
                 .pb(px(4.))
                 .child(ui::section_label("Settings", palette)),
         );
+    }
     for (index, (label, icon)) in CATEGORIES.iter().enumerate() {
         rail = rail.child(
             ui::nav_row(
@@ -171,17 +173,18 @@ pub fn render(
             })),
         );
     }
-    rail = rail.child(div().flex_1()).child(
-        div()
-            .px(px(8.))
-            .py(px(6.))
-            .text_size(px(11.))
-            .line_height(px(15.))
-            .text_color(rgb(palette.muted))
-            .child(format!("Holonomy {}", env!("CARGO_PKG_VERSION"))),
-    );
     if compact {
         rail = rail.w_full().h_auto().flex_row().flex_wrap();
+    } else {
+        rail = rail.child(div().flex_1()).child(
+            div()
+                .px(px(8.))
+                .py(px(6.))
+                .text_size(px(11.))
+                .line_height(px(15.))
+                .text_color(rgb(palette.muted))
+                .child(format!("Holonomy {}", env!("CARGO_PKG_VERSION"))),
+        );
     }
     // Definite width matters: auto margins plus percentage descendants otherwise
     // resolve against intrinsic text widths instead of the page column.
@@ -663,33 +666,30 @@ pub fn render(
                 ));
         }
     }
+    let header_bar = div()
+        .h(px(design::shell::HEADER_H))
+        .flex_shrink_0()
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .border_b_1()
+        .border_color(palette.hairline())
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.start_window_move()
+                }),
+        )
+        .child(chrome::controls(palette.ink, window, cx));
     let content = div()
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .h_full()
         .flex()
         .flex_col()
         .bg(rgb(palette.page))
-        .child(
-            div()
-                .h(px(design::shell::HEADER_H))
-                .flex_shrink_0()
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(palette.hairline())
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                            window.start_window_move()
-                        }),
-                )
-                .child(chrome::controls(palette.ink, window, cx)),
-        )
         .child(
             div()
                 .id("settings-scroll")
@@ -710,7 +710,10 @@ pub fn render(
         .track_focus(&owner.focus)
         .on_key_down(cx.listener(NativeHome::key));
     if compact {
-        root = root.flex_col();
+        // The rail is a strip here, so the window controls stay on the top edge.
+        root = root.flex_col().child(header_bar).child(rail).child(content);
+    } else {
+        root = root.child(rail).child(content.child(header_bar));
     }
-    root.child(rail).child(content).into_any_element()
+    root.into_any_element()
 }
