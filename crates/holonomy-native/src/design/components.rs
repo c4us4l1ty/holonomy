@@ -96,7 +96,8 @@ pub fn button(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div>
         .hover(|style| style.bg(rgba(0x88888820)))
 }
 
-/// Ghost button at a chosen size (Quiet.md `Ghost`).
+/// Ghost button at a chosen size (Quiet.md `Ghost`). Translucent hovers layer
+/// over the toolbar track in both themes, so no palette is threaded through.
 pub fn ghost(id: &'static str, label: impl Into<SharedString>, size: Size) -> Stateful<Div> {
     base(id, label, size)
         .active(|style| style.bg(rgba(0x00000014)))
@@ -660,7 +661,7 @@ mod tests {
             let _ = field_sm("field-sm-test", "Path".into(), false, palette);
             let _ = outline("outline-test", "Cancel", palette);
             let _ = secondary("secondary-test", "Duplicate", palette);
-            let _ = ghost("ghost-size-test", "Label", Size::Sm, palette);
+            let _ = ghost("ghost-size-test", "Label", Size::Sm);
             let _ = link("link-test", "Learn more");
             let _ = icon_button("icon-test", 28.);
             let _ = segment("segment-test", "Grid", true, palette);

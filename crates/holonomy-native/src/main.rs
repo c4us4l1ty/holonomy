@@ -1214,14 +1214,12 @@ impl Render for NativeHome {
                             .justify_between()
                             .items_center()
                             .mt_2()
-                            .child(
-                                ui::ghost("cancel", "Cancel", ui::Size::Default, palette).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.cancel_unlock();
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
+                            .child(ui::ghost("cancel", "Cancel", ui::Size::Default).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.cancel_unlock();
+                                    cx.notify();
+                                }),
+                            ))
                             .child(
                                 ui::primary(
                                     "unlock",
@@ -1895,33 +1893,22 @@ impl Render for NativeHome {
                                     .flex()
                                     .items_center()
                                     .gap(px(2.))
+                                    .child(ui::ghost("library-up", "Up", ui::Size::Xs).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            if let Some(parent) =
+                                                this.library.folder.parent().map(Path::to_path_buf)
+                                            {
+                                                this.library.navigate(&parent);
+                                            }
+                                            cx.notify();
+                                        }),
+                                    ))
                                     .child(
-                                        ui::ghost("library-up", "Up", ui::Size::Xs, palette)
+                                        ui::ghost("library-refresh", "Refresh", ui::Size::Xs)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Some(parent) = this
-                                                    .library
-                                                    .folder
-                                                    .parent()
-                                                    .map(Path::to_path_buf)
-                                                {
-                                                    this.library.navigate(&parent);
-                                                }
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        ui::ghost(
-                                            "library-refresh",
-                                            "Refresh",
-                                            ui::Size::Xs,
-                                            palette,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
                                                 this.library.refresh();
                                                 cx.notify();
-                                            }),
-                                        ),
+                                            })),
                                     ),
                             ),
                     )

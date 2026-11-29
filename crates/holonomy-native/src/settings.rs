@@ -2,7 +2,7 @@
 //! No storage, updater or network code is copied: rows only bind existing local state.
 use super::{chrome, design, NativeHome};
 use design::components as ui;
-use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, Window};
+use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, Stateful, Window};
 
 const CATEGORIES: [(&str, u8); 6] = [
     ("General", chrome::icons::SLIDERS),
@@ -78,11 +78,11 @@ fn group(title: &str, rows: Vec<Div>, palette: design::Palette) -> Div {
         .flex_col()
         .gap_2()
         .mb(px(28.))
-        .child(ui::section_label(title, palette))
+        .child(ui::section_label(title.to_string(), palette))
         .child(card)
 }
 
-fn toggle(id: &'static str, on: bool, dark: bool) -> Div {
+fn toggle(id: &'static str, on: bool, dark: bool) -> Stateful<Div> {
     div()
         .id(id)
         .cursor_pointer()
