@@ -6,7 +6,7 @@ use super::{
 };
 use gpui::{div, prelude::*, px, rgb, rgba, Div, SharedString, Stateful};
 
-pub fn button(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+fn button_base(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
         .cursor_pointer()
@@ -19,13 +19,16 @@ pub fn button(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div>
         .rounded(px(R_CONTROL))
         .text_size(px(12.))
         .whitespace_nowrap()
-        .hover(|style| style.bg(rgba(0x88888818)))
         .active(|style| style.opacity(0.8))
         .child(label.into())
 }
 
+pub fn button(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+    button_base(id, label).hover(|style| style.bg(rgba(0x88888818)))
+}
+
 pub fn primary(id: &'static str, label: &'static str, palette: Palette) -> Stateful<Div> {
-    button(id, label)
+    button_base(id, label)
         .h(px(CONTROL_HEIGHT))
         .px(px(10.))
         .bg(rgb(palette.primary))
@@ -83,4 +86,20 @@ pub fn field(id: &'static str, label: String, active: bool, palette: Palette) ->
         .overflow_hidden()
         .whitespace_nowrap()
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn button_variants_register_each_interaction_style_once() {
+        for dark in [false, true] {
+            let palette = Palette::new(dark);
+            let _ = button("ghost-test", "Ghost");
+            let _ = primary("primary-test", "Create document", palette);
+            let _ = menu_item("menu-test", "Open");
+            let _ = field("field-test", "Path".into(), true, palette);
+        }
+    }
 }
