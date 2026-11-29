@@ -124,10 +124,15 @@ impl Library {
                 .cmp(&a.directory)
                 .then_with(|| a.path.cmp(&b.path))
         });
-        if self.entries.len() > MAX_VISIBLE {
-            self.entries.truncate(MAX_VISIBLE);
-            self.notice =
-                "Showing the first 128 folders/documents. Use Open for other paths.".into();
+        let before = self.entries.len();
+        let (mut folders, mut documents) = (0, 0);
+        self.entries.retain(|entry| {
+            let count = if entry.directory { &mut folders } else { &mut documents };
+            *count += 1;
+            *count <= MAX_VISIBLE
+        });
+        if self.entries.len() < before {
+            self.notice = "Showing up to 128 documents and 128 folders. Use Open for other paths.".into();
         }
     }
 }
@@ -246,8 +251,15 @@ mod tests {
             std::fs::write(root.join(format!("{n}.wavefunction")), b"").unwrap();
         }
         library.refresh();
-        assert_eq!(library.entries.len(), MAX_VISIBLE);
+        assert_eq!(library.visible_documents("", false, false).len(), MAX_VISIBLE);
         assert!(!library.notice.is_empty());
+        // Build directories must not consume the document quota on Home.
+        for n in 0..140 {
+            std::fs::create_dir(root.join(format!("build-{n}"))).unwrap();
+        }
+        library.refresh();
+        assert_eq!(library.visible_documents("", false, false).len(), MAX_VISIBLE);
+        assert_eq!(library.entries.iter().filter(|entry| entry.directory).count(), MAX_VISIBLE);
         library.navigate(&root.join("folder"));
         assert!(library.entries.is_empty());
         library.navigate(&root.join("missing"));
