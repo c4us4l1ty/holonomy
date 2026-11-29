@@ -36,7 +36,7 @@ jobs:
         run: |
           set -uo pipefail
           cargo clippy --locked -p holonomy-native --features native-ui --all-targets \
-            --message-format=short > diag.txt 2>&1 || true
+            --message-format=short -- -D warnings > diag.txt 2>&1 || true
           grep -cE "^(error|warning)" diag.txt > counts.txt 2>/dev/null || echo 0 > counts.txt
           wc -l < diag.txt >> counts.txt
       - name: Publish diagnostics
@@ -49,7 +49,7 @@ jobs:
             echo "### Native UI compile diagnostics ${GITHUB_SHA}"
             echo "errors+warning-lines / total-lines: $(tr '\n' ' ' < counts.txt)"
             echo '```'
-            grep -E "^(error|warning)" diag.txt | head -n 120 || true
+            grep -E "^(error|warning)" diag.txt | head -n 160 || true
             echo '--- last 60 lines ---'
             tail -n 60 diag.txt
             echo '```'

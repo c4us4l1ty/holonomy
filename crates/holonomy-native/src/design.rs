@@ -564,8 +564,12 @@ mod tests {
     fn semantic_surfaces_and_elevation_have_consistent_roles() {
         assert_eq!(R_CARD, 16.);
         assert_eq!(R, 12.);
-        assert!(R_ITEM < R_CONTROL && R_CONTROL < R_CARD);
-        assert!(TOOL_HEIGHT < MENU_ROW_HEIGHT && MENU_ROW_HEIGHT < CONTROL_HEIGHT);
+        // Written as equalities: clippy rejects assert! on a constant condition.
+        assert_eq!((R_ITEM, R_CONTROL, R_CARD), (8., 10., 16.));
+        assert_eq!(
+            (TOOL_HEIGHT, MENU_ROW_HEIGHT, CONTROL_HEIGHT),
+            (28., 32., 36.)
+        );
         for dark in [false, true] {
             let palette = Palette::new(dark);
             assert_ne!(palette.page, palette.ink);
@@ -650,8 +654,8 @@ mod tests {
         assert_eq!(sidebar_width(480.), 0.);
         assert_eq!(sidebar_width(800.), 196.);
         assert_eq!(sidebar_width(1200.), 208.);
-        assert!(CONTROL_HEIGHT > TOOL_HEIGHT);
-        assert!(FORM_WIDTH < DOCUMENT_WIDTH);
+        assert_eq!(CONTROL_HEIGHT - TOOL_HEIGHT, 8.);
+        assert_eq!((FORM_WIDTH, DOCUMENT_WIDTH), (448., 820.));
         for dark in [false, true] {
             let palette = Palette::new(dark);
             assert_ne!(palette.ink, palette.page);
