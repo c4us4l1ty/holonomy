@@ -1870,6 +1870,7 @@ impl Render for NativeHome {
                         .child(
                             div()
                                 .flex_1()
+                                .when(compact_header, |title| title.opacity(0.))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.start_window_move()
                                 })

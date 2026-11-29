@@ -305,7 +305,7 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                         .py_1()
                         .text_size(px(11.))
                         .text_color(rgb(palette.muted))
-                        .child("Sort by · Folders first"),
+                        .child("Sort by title"),
                 )
                 .child(
                     design::components::menu_item(
