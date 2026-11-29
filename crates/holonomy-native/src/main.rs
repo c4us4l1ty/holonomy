@@ -8,6 +8,7 @@ mod library;
 mod motion;
 mod preferences;
 mod settings;
+mod shortcuts;
 
 use gpui::{
     canvas, div, fill, point, prelude::*, px, rgb, size, App, Application, Bounds, Context,
@@ -84,6 +85,9 @@ struct NativeHome {
     library_selection: usize,
     search_open: bool,
     folder_create: bool,
+    shortcuts: shortcuts::Shortcuts,
+    shortcut_capture: Option<String>,
+    shortcut_notice: String,
 }
 
 fn button(id: &'static str, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
@@ -155,21 +159,24 @@ impl NativeHome {
             dragging: false,
             library: library::Library::new(library_folder),
             show_history: false,
-            sidebar_hidden: false,
+            sidebar_hidden: preferences.sidebar_hidden,
             sidebar_forced: false,
             sidebar_custom_width: preferences.sidebar_width,
             resizing_sidebar: false,
             settings_page: None,
-            show_formatting: false,
+            show_formatting: preferences.show_formatting,
             show_typography: false,
-            home_grid: true,
-            sort_descending: false,
-            hide_hidden: true,
+            home_grid: preferences.home_grid,
+            sort_descending: preferences.sort_descending,
+            hide_hidden: preferences.hide_hidden,
             home_menu: None,
             library_filter: String::new(),
             library_selection: 0,
             search_open: false,
             folder_create: false,
+            shortcuts: preferences.shortcuts,
+            shortcut_capture: None,
+            shortcut_notice: String::new(),
         }
     }
 
@@ -187,6 +194,7 @@ impl NativeHome {
     fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.save_preferences();
         self.settings_page = None;
+        self.shortcut_capture = None;
         cx.notify();
     }
 
@@ -275,6 +283,12 @@ impl NativeHome {
         let preferences = preferences::Preferences {
             dark: self.dark,
             sidebar_width: self.sidebar_custom_width,
+            shortcuts: self.shortcuts.clone(),
+            sidebar_hidden: self.sidebar_hidden,
+            show_formatting: self.show_formatting,
+            home_grid: self.home_grid,
+            sort_descending: self.sort_descending,
+            hide_hidden: self.hide_hidden,
         };
         if let Err(error) = preferences.save() {
             self.status = format!("Could not save interface preferences: {error}");
@@ -490,6 +504,7 @@ impl NativeHome {
 
     fn wipe(&mut self, cx: &mut Context<Self>) {
         self.settings_page = None;
+        self.shortcut_capture = None;
         self.search_open = false;
         self.folder_create = false;
         self.home_menu = None;
@@ -537,12 +552,50 @@ impl NativeHome {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
-        let mods = event.keystroke.modifiers;
+        let physical_key = event.keystroke.key.as_str();
+        let mut mods = event.keystroke.modifiers;
         let command = if cfg!(target_os = "macos") {
             mods.platform
         } else {
             mods.control
+        };
+        if let Some(action) = self.shortcut_capture.clone() {
+            if physical_key == "escape" && !command {
+                self.shortcut_capture = None;
+                self.shortcut_notice.clear();
+            } else if command && mods.shift && physical_key == "escape" {
+                self.shortcut_capture = None;
+                self.wipe(cx);
+            } else if command && !mods.alt && !mods.function {
+                let chord = format!("{}{physical_key}", if mods.shift { "shift+" } else { "" });
+                match self.shortcuts.assign(&action, &chord) {
+                    Ok(()) => {
+                        self.shortcut_capture = None;
+                        self.shortcut_notice = "Shortcut saved.".into();
+                        self.save_preferences();
+                    }
+                    Err(error) => self.shortcut_notice = error.into(),
+                }
+            } else {
+                self.shortcut_notice = "Use Ctrl/Cmd plus a key, or Escape to cancel.".into();
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        let chord = format!("{}{physical_key}", if mods.shift { "shift+" } else { "" });
+        let translated = if command && !mods.alt && !mods.function {
+            self.shortcuts.translate(&chord)
+        } else if command {
+            "unassigned".into()
+        } else {
+            chord
+        };
+        let key = if command {
+            mods.shift = translated.starts_with("shift+");
+            translated.strip_prefix("shift+").unwrap_or(&translated)
+        } else {
+            physical_key
         };
         if command && key == "," {
             if self.settings_page.is_some() {

@@ -220,7 +220,7 @@ pub fn render(
             ], palette)).child(group("Workspace", vec![
                 row("Home layout", "Choose how encrypted document filenames are displayed.",
                     button("general-grid", if owner.home_grid { "Grid" } else { "List" }).on_click(cx.listener(|this, _, _, cx| { this.home_grid = !this.home_grid; cx.notify(); })), palette),
-                row("Preferences", "Theme and sidebar width are saved when Settings closes or resizing ends. Other view choices remain session-only. No document content is stored.", div().child("Local preferences"), palette),
+                row("Preferences", "Interface and view preferences are saved when Settings closes. Shortcuts and sidebar resizing save immediately. No document content is stored.", div().child("Local preferences"), palette),
             ], palette));
         }
         1 => {
@@ -236,6 +236,9 @@ pub fn render(
             ], palette)).child(group("Document", vec![
                 row("Document font and text size", "Use the editor toolbar to change selected text; changes are undoable and saved encrypted.", div().child("Sans / Serif / Mono"), palette),
                 row("Display scale", "GPUI uses your desktop's device scale. Text-size controls are not native zoom.", div().child(format!("{:.2}×", window.scale_factor())), palette),
+            ], palette)).child(group("Workspace appearance", vec![
+                row("Home layout", "Display encrypted document filenames as compact cards or rows.", button("appearance-grid", if owner.home_grid { "Grid" } else { "List" }).on_click(cx.listener(|this, _, _, cx| { this.home_grid = !this.home_grid; this.save_preferences(); cx.notify(); })), palette),
+                row("Reset appearance", "Restore light theme, responsive sidebar and the compact toolbar. Document formatting is unchanged.", button("appearance-reset", "Reset").on_click(cx.listener(|this, _, _, cx| { this.dark = false; this.sidebar_hidden = false; this.sidebar_custom_width = None; this.show_formatting = false; this.home_grid = true; this.save_preferences(); cx.notify(); })), palette),
             ], palette));
         }
         2 => {
@@ -244,47 +247,29 @@ pub fn render(
             } else {
                 "Ctrl"
             };
-            let rows = [
-                ("New document", "N"),
-                ("Open document", "O"),
-                ("Open / close Settings", ","),
-                ("Close application (save guarded)", "Q"),
-                ("Save document", "S"),
-                ("Undo", "Z"),
-                ("Redo", "Shift+Z"),
-                ("Find in document", "F"),
-                ("Bold / Italic / Underline", "B / I / U"),
-                ("Toggle dark mode", "Shift+T"),
-                ("Emergency wipe", "Shift+Escape"),
-            ]
-            .into_iter()
-            .map(|(label, key)| {
-                row(
-                    label,
-                    "",
-                    div()
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(palette.border))
-                        .child(format!("{command}  {key}")),
-                    palette,
-                )
-            })
-            .collect();
-            column = column
-                .child(group("App and documents", rows, palette))
-                .child(group(
-                    "Navigation",
-                    vec![row(
-                        "Return from Settings",
-                        "Restores the document or form you left, without closing it.",
-                        div().child("Escape"),
-                        palette,
-                    )],
-                    palette,
-                ));
+            let rows = super::shortcuts::ACTIONS.iter().map(|(id, label, _)| {
+                let action = id.to_string();
+                let capturing = owner.shortcut_capture.as_deref() == Some(*id);
+                let binding = owner.shortcuts.binding(id).replace("shift+", "Shift+");
+                row(label, "", div().id(("shortcut-action", *id)).child(button("shortcut-binding", if capturing { "Press shortcut…".to_string() } else { format!("{command}+{binding}") })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shortcut_capture = Some(action.clone());
+                        this.shortcut_notice = "Press Ctrl/Cmd with a letter (optional Shift). Escape cancels.".into();
+                        cx.notify();
+                    }))), palette)
+            }).collect();
+            column = column.child(group("App and documents", rows, palette))
+                .child(group("Shortcut preferences", vec![
+                    row("Reset shortcuts", "Restore every customizable action to its default binding.", button("reset-shortcuts", "Reset all").on_click(cx.listener(|this, _, _, cx| {
+                        this.shortcuts = Default::default();
+                        this.shortcut_capture = None;
+                        this.shortcut_notice = "Default shortcuts restored.".into();
+                        this.save_preferences();
+                        cx.notify();
+                    })), palette),
+                    row("Reserved keys", "Clipboard, Select All, Ctrl/Cmd+W, Ctrl/Cmd+Y, navigation, and Ctrl/Cmd+Shift+Escape (emergency wipe) stay fixed. Escape returns from Settings.", div(), palette),
+                    row("Status", &owner.shortcut_notice, div(), palette),
+                ], palette));
         }
         3 => {
             column = column.child(group("Folders", vec![
