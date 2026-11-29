@@ -1695,7 +1695,12 @@ impl Render for NativeHome {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.path() == entry.path);
-            let label = entry.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let label = entry
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             library_list = library_list.child(
                 div()
                     .id(("library-entry", index))
@@ -1717,7 +1722,14 @@ impl Render for NativeHome {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .child(chrome::icon(if entry.directory { 10 } else { 14 }, muted))
-                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(label))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(label),
+                    )
                     .hover(|style| style.bg(gpui::rgba(0x88888818)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_library_entry(&entry);

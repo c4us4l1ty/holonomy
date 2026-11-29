@@ -146,8 +146,17 @@ pub fn icon(kind: u8, ink: u32) -> impl IntoElement {
                     line((2., 8.), (7., 13.));
                 }
                 14 => {
-                    let points = [(3., 1.), (10., 1.), (14., 5.), (14., 15.), (3., 15.), (3., 1.)];
-                    for pair in points.windows(2) { line(pair[0], pair[1]); }
+                    let points = [
+                        (3., 1.),
+                        (10., 1.),
+                        (14., 5.),
+                        (14., 15.),
+                        (3., 15.),
+                        (3., 1.),
+                    ];
+                    for pair in points.windows(2) {
+                        line(pair[0], pair[1]);
+                    }
                     line((10., 1.), (10., 5.));
                     line((10., 5.), (14., 5.));
                     line((6., 8.), (11., 8.));
