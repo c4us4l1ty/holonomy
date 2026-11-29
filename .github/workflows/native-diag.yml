@@ -5,6 +5,8 @@ name: Native UI compile diagnostics
 # publish the short-format diagnostics as an issue comment (the only channel this
 # sandbox can read). Delete this file once the branch compiles.
 on:
+  push:
+    branches: ["arena/3d780e8c-holonomy"]
   workflow_dispatch:
 
 env:
