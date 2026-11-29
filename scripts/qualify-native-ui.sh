@@ -12,6 +12,8 @@ fixture() {
 # Isolate the library so mouse navigation has a deterministic directory/file ordering.
 library_root="${HOLONOMY_NATIVE_SMOKE_PATH}.library-$$"
 mkdir -p "$library_root/Folder"
+# Keep shell preferences away from the runner/user and independent across scale drills.
+export XDG_CONFIG_HOME="$library_root/config"
 export HOLONOMY_NATIVE_SMOKE_PATH="$library_root/native-smoke.wavefunction"
 fixture create
 app_pid=''
@@ -22,6 +24,8 @@ cleanup() {
   if [[ -n "$app_pid" ]]; then kill "$app_pid" 2>/dev/null || true; fi
   rm -f "$HOLONOMY_NATIVE_SMOKE_PATH" "$HOLONOMY_NATIVE_CREATE_PATH"
   if $held; then rm -f "$held_path"; fi
+  rm -f "$XDG_CONFIG_HOME/holonomy/native-preferences-v1"
+  rmdir "$XDG_CONFIG_HOME/holonomy" "$XDG_CONFIG_HOME" 2>/dev/null || true
   rmdir "$library_root/Folder" "$library_root/Created from UI" "$library_root" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -252,9 +256,17 @@ if [[ "$GPUI_X11_SCALE_FACTOR" == 2 ]]; then
   xdotool key Tab
   xdotool type --clearmodifiers --delay 5 'native responsive create passphrase'
   xdotool key Return
-  wait_title 'Working - Light$' 20
+  # Theme now survives restart. Check the saved value and require the opposite
+  # theme to repaint while authentication is still working.
+  before=Light
+  after=Dark
+  if grep -qx 'dark=true' "$XDG_CONFIG_HOME/holonomy/native-preferences-v1" 2>/dev/null; then
+    before=Dark
+    after=Light
+  fi
+  wait_title "Working - $before\$" 20
   xdotool key ctrl+shift+t
-  wait_title 'Working - Dark$' 20
+  wait_title "Working - $after\$" 20
   import -window "$window" native-busy.png
   wait_title 'native-smoke.wavefunction.created.wavefunction' 60
   xdotool type --clearmodifiers --delay 20 'Created without blocking the window'
