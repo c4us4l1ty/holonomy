@@ -1,6 +1,6 @@
 //! Metadata-only workspace page and menus, built on Quiet MD's components (MIT).
 //! No decrypted previews, no disk index: only filenames, folders and counts.
-use super::{chrome, design, NativeHome};
+use super::{chrome, design, shortcuts, NativeHome};
 use design::components as ui;
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, Stateful};
 
@@ -117,6 +117,14 @@ pub fn page(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Div {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
+    let meta = format!(
+        "{folder} · {} · metadata only",
+        if count == 1 {
+            "1 document".to_string()
+        } else {
+            format!("{count} documents")
+        }
+    );
     let mut hero = div()
         .w_full()
         .flex()
@@ -126,6 +134,7 @@ pub fn page(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Div {
         .gap_3()
         .child(
             div()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -137,6 +146,8 @@ pub fn page(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Div {
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .max_w_full()
                         .flex()
                         .items_center()
                         .gap(px(6.))
@@ -144,15 +155,14 @@ pub fn page(owner: &NativeHome, cx: &mut Context<NativeHome>) -> Div {
                         .line_height(px(18.))
                         .text_color(rgb(palette.muted))
                         .child(chrome::icon(chrome::icons::FOLDER, palette.muted))
-                        .child(folder)
-                        .child("·")
-                        .child(if count == 1 {
-                            "1 document".to_string()
-                        } else {
-                            format!("{count} documents")
-                        })
-                        .child("·")
-                        .child("metadata only"),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(meta),
+                        ),
                 ),
         )
         .child(
@@ -215,10 +225,10 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
             let base = ui::sheet(palette)
                 .id(("home-card", index))
                 .cursor_pointer()
-                .w(px(252.))
+                .w(px(design::CARD_WIDTH))
                 .max_w_full()
                 .h(px(148.))
-                .p(px(16.))
+                .p(px(design::CARD_PAD))
                 .flex()
                 .flex_col()
                 .justify_between()
@@ -246,8 +256,8 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
                 )
                 .child(
                     div()
+                        .w(px(design::CARD_TEXT_WIDTH))
                         .min_w_0()
-                        .flex_1()
                         .flex()
                         .flex_col()
                         .gap(px(4.))
@@ -683,6 +693,21 @@ pub fn overlay(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> 
                             cx.notify();
                         }),
                     ),
+                )
+                .child(ui::menu_separator(palette))
+                .child(
+                    menu_row(
+                        "menu-wipe",
+                        "Emergency wipe",
+                        Some(shortcuts::hint("shift+escape")),
+                        palette,
+                    )
+                    .text_color(rgb(palette.destructive))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.home_menu = None;
+                        this.wipe(cx);
+                        cx.notify();
+                    })),
                 );
         }
     }

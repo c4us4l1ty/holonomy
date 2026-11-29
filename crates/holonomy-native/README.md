@@ -120,9 +120,13 @@ index, or follow listed symlinks. Scans are bounded to 1024 entries, displaying 
 large/inaccessible folders show a notice. **Open** still accepts an explicit path.
 
 **Formatting** expands heading, inline code/strike, alignment, list/quote, clear-format,
-history/bookmark and authentication controls. Save, undo/redo, B/I/U, Find and emergency
-wipe remain in the compact bar. Uniform active inline styles are highlighted; mixed selections
-have a dot. Formatting uses engine transactions and remains undoable.
+history/bookmark and authentication controls. Save, undo/redo, B/I/U and Find remain in the
+compact bar. Uniform active inline styles are highlighted; mixed selections have a dot.
+Formatting uses engine transactions and remains undoable. Emergency wipe is deliberately not
+a toolbar button: it lives under the header's **…** menu and in Privacy, with
+Ctrl/Cmd+Shift+Esc as the always-available chord. Shortcut hints everywhere are generated
+from the live binding, so a rebound action renames its own hint on the menu, the Home search
+trigger and the Settings list.
 
 The header toggles the sidebar, including in compact windows. **Settings** (Ctrl/Cmd+,)
 controls light/dark appearance and extra-format visibility; Escape closes it. Shell

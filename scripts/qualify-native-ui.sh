@@ -39,6 +39,13 @@ window=$(timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native
 # Query the known application window rather than walking the X11 tree. Clipboard
 # helper windows can disappear during X_QueryTree and make xdotool search fail
 # with BadWindow even when Holonomy is healthy. Keep a bounded, liveness-checked wait.
+# A title changes while the frame is still being painted, so a capture taken the
+# moment wait_title returns can show the previous screen. Settle one compositor
+# frame before every screenshot; the drill's visual evidence depends on it.
+shot() {
+  sleep 0.5
+  import -window "$window" "$1"
+}
 wait_title() {
   local pattern="$1" seconds="${2:-45}" title
   local deadline=$((SECONDS + seconds))
@@ -62,7 +69,7 @@ sleep 1
 printf %s 'native smoke passphrase' | xclip -selection clipboard
 xdotool key ctrl+v
 sleep 1
-import -window "$window" native-unlock.png
+shot native-unlock.png
 xdotool key Return
 # The title changes only after the real encrypted session has opened.
 wait_title 'native-smoke.wavefunction' 45
@@ -77,7 +84,7 @@ xdotool key Return Escape
 xdotool key ctrl+b
 xdotool key ctrl+s
 sleep 1
-import -window "$window" native-smoke.png
+shot native-smoke.png
 # The sidebar is document-only even with an unrelated Folder in the fixture.
 # Its first row must open the saved encrypted document, not navigate into Folder.
 # Coordinates are logical GPUI units scaled to the actual X11 surface.
@@ -93,7 +100,7 @@ wait_title '^Holonomy Native$' 10
 printf %s 'native smoke passphrase' | xclip -selection clipboard
 xdotool key ctrl+v Return
 wait_title 'native-smoke.wavefunction' 45
-import -window "$window" native-library.png
+shot native-library.png
 # Removing the pathname makes the next append fail before any bytes can be written. Closing must
 # leave the process/window and pending text alive. A failed append poisons the handle by design:
 # do not clear that fence or pretend a retry is guaranteed to recover it.
@@ -121,10 +128,10 @@ xdotool key ctrl+q
 sleep 1
 kill -0 "$app_pid"
 xdotool getwindowname "$window" | grep -F 'SAVE FAILED'
-import -window "$window" native-refused-save.png
+shot native-refused-save.png
 xdotool key ctrl+shift+Escape
 wait_title '^Holonomy Native$' 45
-import -window "$window" native-home.png
+shot native-home.png
 # Qualify actual header menus and safe folder creation in the isolated workspace.
 home_click() {
   local x y
@@ -134,9 +141,9 @@ home_click() {
   sleep 0.3
 }
 home_click 886 20
-import -window "$window" native-home-view-menu.png
+shot native-home-view-menu.png
 home_click 860 130
-import -window "$window" native-home-list.png
+shot native-home-list.png
 home_click 886 20
 home_click 860 98
 # Outside dismissal and search must not activate the document card underneath.
@@ -147,19 +154,19 @@ xdotool key ctrl+j
 home_click 310 95
 xdotool key Escape
 home_click 852 20
-import -window "$window" native-home-new-menu.png
+shot native-home-new-menu.png
 home_click 860 123
 xdotool type --clearmodifiers --delay 35 'Created from UI'
 xdotool key Return
 sleep 0.5
 [[ -d "$library_root/Created from UI" ]]
 home_click 958 20
-import -window "$window" native-home-more-menu.png
+shot native-home-more-menu.png
 xdotool key Escape
 # Metadata search uses the existing native surface and routes selection back to unlock.
 xdotool key ctrl+j
 xdotool type --clearmodifiers --delay 20 'native-smoke'
-import -window "$window" native-search.png
+shot native-search.png
 xdotool key Return
 xdotool key Escape
 # Return Home after cancelling the unlock form.
@@ -167,11 +174,11 @@ xdotool windowsize --sync "$window" 640 560
 xdotool key ctrl+shift+t
 sleep 1
 kill -0 "$app_pid"
-import -window "$window" native-compact.png
+shot native-compact.png
 xdotool key ctrl+comma
 wait_title '^Holonomy Settings' 15
 sleep 0.3
-import -window "$window" native-settings-compact.png
+shot native-settings-compact.png
 xdotool key Escape
 wait_title '^Holonomy Native$' 15
 xdotool windowsize --sync "$window" "$(awk "BEGIN {printf \"%.0f\", 1100 * $GPUI_X11_SCALE_FACTOR}")" "$(awk "BEGIN {printf \"%.0f\", 800 * $GPUI_X11_SCALE_FACTOR}")"
@@ -181,25 +188,25 @@ wait_title '^Holonomy Settings' 15
 [[ "$(xdotool getwindowname "$window")" == Holonomy\ Settings* ]]
 [[ $(xdotool search --onlyvisible --name '^Holonomy' | wc -l) -eq 1 ]]
 sleep 0.3
-import -window "$window" native-settings.png
+shot native-settings.png
 # Exercise the icon-led Appearance navigation row with a real pointer click.
 home_click 85 120
 sleep 0.3
-import -window "$window" native-settings-appearance.png
+shot native-settings-appearance.png
 python3 scripts/test-settings-layout.py native-settings-appearance.png "$GPUI_X11_SCALE_FACTOR"
 # Flip the actual formatting switch, wait beyond its 150ms ease and verify its
 # track changed. Restore it so later keyboard/category checks retain their state.
 switch_x=$(awk "BEGIN {printf \"%.0f\", 934 * $GPUI_X11_SCALE_FACTOR}")
 switch_y=$(awk "BEGIN {printf \"%.0f\", 371 * $GPUI_X11_SCALE_FACTOR}")
 home_click 934 371
-import -window "$window" native-settings-switch.png
+shot native-settings-switch.png
 before_switch=$(convert native-settings-appearance.png -format "%[pixel:p{$switch_x,$switch_y}]" info:)
 after_switch=$(convert native-settings-switch.png -format "%[pixel:p{$switch_x,$switch_y}]" info:)
 [[ "$before_switch" != "$after_switch" ]]
 home_click 934 371
 xdotool key Down
 sleep 0.3
-import -window "$window" native-settings-shortcuts.png
+shot native-settings-shortcuts.png
 # Capture the third binding (Settings). Reject an occupied chord, then remap it.
 home_click 980 317
 xdotool key ctrl+n
@@ -236,10 +243,10 @@ done
 [[ "$restored" == true ]]
 xdotool key Down
 sleep 0.3
-import -window "$window" native-settings-documents.png
+shot native-settings-documents.png
 xdotool key Down Down
 sleep 0.3
-import -window "$window" native-settings-about.png
+shot native-settings-about.png
 xdotool key Escape
 wait_title '^Holonomy Native$' 15
 kill -0 "$app_pid"
@@ -301,7 +308,7 @@ if [[ "$GPUI_X11_SCALE_FACTOR" == 2 ]]; then
   wait_title "Working - $before\$" 20
   xdotool key ctrl+shift+t
   wait_title "Working - $after\$" 20
-  import -window "$window" native-busy.png
+  shot native-busy.png
   wait_title 'native-smoke.wavefunction.created.wavefunction' 60
   xdotool type --clearmodifiers --delay 20 'Created without blocking the window'
   xdotool key ctrl+s

@@ -30,7 +30,13 @@ pub fn hint(chord: &str) -> String {
         Some(key) => ("Shift+", key),
         None => ("", chord),
     };
-    format!("{command}+{shift}{}", key.to_uppercase())
+    let key = match key {
+        "escape" => "Esc".to_string(),
+        "enter" => "Enter".to_string(),
+        "tab" => "Tab".to_string(),
+        other => other.to_uppercase(),
+    };
+    format!("{command}+{shift}{key}")
 }
 
 #[derive(Clone, Default)]

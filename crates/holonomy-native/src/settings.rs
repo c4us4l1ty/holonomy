@@ -594,6 +594,14 @@ pub fn render(
                         ui::badge("Explicit only", palette),
                         palette,
                     ),
+                    row(
+                        "Emergency wipe",
+                        "Clears resident text and keys, closes the document and the clipboard. Also on Ctrl/Cmd+Shift+Esc.",
+                        ui::destructive("settings-wipe", "Wipe now", palette)
+                            .h(px(32.))
+                            .on_click(cx.listener(|this, _, _, cx| this.wipe(cx))),
+                        palette,
+                    ),
                 ],
                 palette,
             ));

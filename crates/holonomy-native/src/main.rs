@@ -1429,19 +1429,7 @@ impl Render for NativeHome {
                                     this.search_index = 0;
                                     cx.notify();
                                 },
-                            )))
-                            .child(
-                                // A full-width slot keeps the destructive action on its own
-                                // line, right-aligned, when the tools already wrap.
-                                div().w_full().flex().justify_end().child(
-                                    ui::destructive("wipe", "Emergency wipe", palette)
-                                        .h(px(28.))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.wipe(cx);
-                                            cx.notify();
-                                        })),
-                                ),
-                            ),
+                            ))),
                     );
                 if self.show_typography {
                     let mut chooser = ui::popover(palette).flex().flex_wrap().gap_2().p(px(12.));

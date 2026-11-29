@@ -31,6 +31,11 @@ pub const DIALOG_WIDTH: f32 = 448.;
 pub const DIALOG_WIDTH_ALERT: f32 = 512.;
 pub const DOCUMENT_WIDTH: f32 = 820.; // Quiet.md page max width
 pub const TOAST_WIDTH: f32 = 356.;
+/// Workspace tile. The text column is derived, never a percentage: a truncated
+/// label measures as the ellipsis glyph, so an auto-width column collapses.
+pub const CARD_WIDTH: f32 = 252.;
+pub const CARD_PAD: f32 = 16.;
+pub const CARD_TEXT_WIDTH: f32 = CARD_WIDTH - 2. * CARD_PAD;
 pub const MENU_WIDTH_SM: f32 = 224.;
 pub const MENU_WIDTH_MD: f32 = 256.;
 pub const MENU_WIDTH_LG: f32 = 288.;

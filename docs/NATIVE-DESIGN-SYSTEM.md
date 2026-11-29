@@ -74,6 +74,15 @@ the header and rail lockups, 44 pt on the unlock screen, 56 pt in the empty
 workspace and 72 pt on the About page. Both files carry an embedded-asset test
 (`chrome::tests`) that asserts they are script- and reference-free.
 
+## Advertised shortcuts
+
+One helper turns a chord into a label: `shortcuts::hint`, and `Shortcuts::hint(id)` for
+the chord currently bound to an action. It prints `Ctrl+Shift+Z` on Windows and Linux
+and `⌘+Shift+Z` on macOS. Every surface that shows a chord — the Home search trigger,
+the workspace menu rows, the Settings list and the Quick-new row — reads it from the
+live binding, so one rebinding changes all of them together and no surface can
+advertise a key that does nothing.
+
 ## Deliberate boundaries
 
 The builders are a design-system surface, not a claim that every upstream
@@ -85,6 +94,14 @@ meaningful for the rest of the crate. Nothing here adds database tags, remote im
 plaintext previews, translucent-window patches or updates. The existing input
 routing and IME/save/wipe guards are retained. No framework fork, JavaScript
 runtime or second GUI toolkit is introduced.
+
+## Destructive actions
+
+`Emergency wipe` is never a resting toolbar control: the editor toolbar carries only
+reversible tools, and wipe sits in the header's **…** menu and in Settings → Privacy,
+with Ctrl/Cmd+Shift+Esc always available. The toolbar therefore stays a single row at
+1100 pt (`HOME`/`Save`/undo/redo/typography/size/B·I·U/Formatting/Link/Find) instead of
+wrapping a lone red chip onto a second line.
 
 ## Qualification
 
