@@ -185,10 +185,8 @@ pub fn render(
     }
     // Definite width is important: auto margins plus percentage descendants can
     // otherwise resolve against intrinsic text widths instead of the page column.
-    let available = f32::from(window.viewport_size().width)
-        - if compact { 0. } else { 196. }
-        - 64.;
-    let column_width = available.max(0.).min(if page == 2 { 760. } else { 640. });
+    let available = f32::from(window.viewport_size().width) - if compact { 0. } else { 196. } - 64.;
+    let column_width = available.clamp(0., if page == 2 { 760. } else { 640. });
     let mut column = div()
         .w(px(column_width))
         .min_w_0()
@@ -318,7 +316,12 @@ pub fn render(
                         .items_center()
                         .gap_3()
                         .py_6()
-                        .child(div().text_size(px(20.)).line_height(px(26.)).child("Holonomy"))
+                        .child(
+                            div()
+                                .text_size(px(20.))
+                                .line_height(px(26.))
+                                .child("Holonomy"),
+                        )
                         .child(format!(
                             "Version {} · Experimental",
                             env!("CARGO_PKG_VERSION")
