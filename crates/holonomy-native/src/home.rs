@@ -46,7 +46,7 @@ fn search_trigger(palette: design::Palette, cx: &mut Context<NativeHome>) -> Sta
         .items_center()
         .gap(px(8.))
         .h(px(32.))
-        .w(px(220.))
+        .w(px(240.))
         .max_w_full()
         .px(px(10.))
         .rounded(px(design::R_CONTROL))
@@ -58,7 +58,15 @@ fn search_trigger(palette: design::Palette, cx: &mut Context<NativeHome>) -> Sta
         .text_color(rgb(palette.muted))
         .hover(move |style| style.border_color(rgb(palette.ring)))
         .child(chrome::icon(chrome::icons::SEARCH, palette.muted))
-        .child(div().flex_1().min_w_0().child("Search documents"))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child("Search documents"),
+        )
         .child(ui::kbd(command, palette))
         .on_click(cx.listener(|this, _, _, cx| {
             if this.composition_ready() {
@@ -236,6 +244,8 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(4.))
@@ -292,7 +302,7 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
     }
     if empty {
         cards = cards.child(ui::empty_state(
-            chrome::mark(56.),
+            chrome::mark(56., palette.ink),
             "No documents yet",
             "Encrypted .wavefunction documents live here. Create one, or open an existing file — nothing is decrypted until you unlock it.",
             Some(

@@ -619,7 +619,7 @@ pub fn render(
                         .items_center()
                         .gap_3()
                         .py(px(24.))
-                        .child(chrome::mark(72.))
+                        .child(chrome::mark(72., palette.ink))
                         .child(
                             div()
                                 .text_size(px(20.))

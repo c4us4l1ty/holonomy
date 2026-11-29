@@ -447,7 +447,15 @@ pub fn field(id: &'static str, label: String, active: bool, palette: Palette) ->
         .line_height(px(20.))
         .overflow_hidden()
         .whitespace_nowrap()
-        .child(label)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label),
+        )
 }
 
 /// Compact 32pt field.

@@ -1131,7 +1131,7 @@ impl Render for NativeHome {
                             .flex_col()
                             .items_center()
                             .gap(px(12.))
-                            .child(chrome::mark(44.))
+                            .child(chrome::mark(44., ink))
                             .child(
                                 div()
                                     .flex()
@@ -1993,7 +1993,7 @@ impl Render for NativeHome {
                         )
                         .child(
                             ui::icon_button("header-brand", 28.)
-                                .child(chrome::mark(18.))
+                                .child(chrome::mark(18., ink))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this.session.is_some() {
                                         this.home();

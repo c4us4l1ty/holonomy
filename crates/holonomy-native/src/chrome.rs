@@ -2,13 +2,18 @@
 //! Everything is compiled in: no filesystem or network asset lookup.
 //! See LICENSES/lucide-ISC.txt and THIRD_PARTY.md.
 use super::{design, NativeHome};
-use gpui::{div, img, prelude::*, px, rgb, svg, AssetSource, Context, SharedString, Window};
+use gpui::{div, prelude::*, px, rgb, svg, AssetSource, Context, SharedString, Window};
 use std::borrow::Cow;
 
-/// The Holonomy app mark (`icon.svg`, 520×520 paper-collage Eye of Horus).
-/// It is a full-colour SVG, so it is drawn through the image pipeline; the
-/// Lucide glyphs below are single-colour and are tinted through `svg()`.
+/// The Holonomy app icon (`icon.svg`, 520×520 paper-collage Eye of Horus).
+/// It is full-colour artwork and is packaged with the binary; the chrome does not
+/// paint it, because a tinted glyph cannot carry the collage and an untinted image
+/// would fight the neutral shell. The window mark is `MARK` below.
 pub const APP_ICON: &str = "icon.svg";
+
+/// Monochrome Eye of Horus (`mark.svg`, 24×24) drawn through the tinted `svg()`
+/// path, so the chrome mark follows the theme exactly like the Lucide glyphs.
+pub const MARK: &str = "mark.svg";
 
 /// Named Lucide kinds. The order must stay in sync with `ICONS`.
 #[allow(dead_code)] // the embedded set is a catalogue; screens use a subset
@@ -110,6 +115,9 @@ impl AssetSource for Icons {
         if path == APP_ICON {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/icon.svg"))));
         }
+        if path == MARK {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/mark.svg"))));
+        }
         Ok(ICONS
             .iter()
             .find(|(name, _)| *name == path)
@@ -122,8 +130,10 @@ impl AssetSource for Icons {
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
             .collect();
-        if APP_ICON.starts_with(path) {
-            names.push(SharedString::from(APP_ICON));
+        for asset in [APP_ICON, MARK] {
+            if asset.starts_with(path) {
+                names.push(SharedString::from(asset));
+            }
         }
         Ok(names)
     }
@@ -138,9 +148,13 @@ pub fn icon(kind: u8, ink: u32) -> impl IntoElement {
         .text_color(rgb(ink))
 }
 
-/// Full-colour Holonomy app mark. `size` is the drawn square in points.
-pub fn mark(size: f32) -> impl IntoElement {
-    img(APP_ICON).size(px(size)).flex_shrink_0()
+/// Tinted Eye of Horus. `size` is the drawn square in points.
+pub fn mark(size: f32, ink: u32) -> impl IntoElement {
+    svg()
+        .path(MARK)
+        .size(px(size))
+        .flex_shrink_0()
+        .text_color(rgb(ink))
 }
 
 /// Brand lockup: app mark plus wordmark, used at the top of the rail and on Home.
@@ -150,7 +164,7 @@ pub fn brand(size: f32, dark: bool) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(mark(size))
+        .child(mark(size, palette.ink))
         .child(
             div()
                 .text_size(px(13.))
@@ -218,6 +232,20 @@ mod tests {
     fn named_icon_kinds_stay_in_sync_with_the_table() {
         assert_eq!(usize::from(icons::COUNT), ICONS.len());
         assert_eq!(icons::RESTORE, icons::COUNT - 1);
+    }
+
+    #[test]
+    fn chrome_mark_is_embedded_tinted_geometry() {
+        let bytes = Icons.load(MARK).unwrap().unwrap();
+        let source = std::str::from_utf8(&bytes).unwrap();
+        assert!(source.contains("viewBox=\"0 0 24 24\""));
+        assert!(source.contains("currentColor"));
+        assert!(!source.contains("<script") && !source.contains("href="));
+        assert!(Icons
+            .list("mark")
+            .unwrap()
+            .iter()
+            .any(|name| name.as_ref() == MARK));
     }
 
     #[test]

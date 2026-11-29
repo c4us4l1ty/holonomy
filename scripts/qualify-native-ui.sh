@@ -148,7 +148,7 @@ home_click 310 95
 xdotool key Escape
 home_click 852 20
 import -window "$window" native-home-new-menu.png
-home_click 860 102
+home_click 860 123
 xdotool type --clearmodifiers --delay 35 'Created from UI'
 xdotool key Return
 sleep 0.5
