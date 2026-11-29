@@ -42,6 +42,7 @@ The app mark (`icon.svg`) is Holonomy's own artwork, not upstream material.
 | Toast | 356 pt wide, 20 pt radius |
 | Menu width tiers | 224 / 256 / 288 pt (min 128) |
 | Document measure | 820 pt |
+| Workspace tile | 252 pt wide, 16 pt inset, 220 pt text column (`CARD_TEXT_WIDTH`) |
 | Dialog overlay | black 10%, no fake blur |
 | Surface edges | 0.5 pt shadow-drawn ring plus role-specific drop |
 
