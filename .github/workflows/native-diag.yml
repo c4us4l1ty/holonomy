@@ -1,0 +1,51 @@
+name: Native UI compile diagnostics
+
+# Temporary, agent-authored bridge so a sandbox without a Rust toolchain can read
+# real compiler output: run the same clippy invocation as "Native UI preview" and
+# publish the short-format diagnostics as an issue comment (the only channel this
+# sandbox can read). Delete this file once the branch compiles.
+on:
+  workflow_dispatch:
+
+env:
+  CI_DIAG_ISSUE: "142"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install GUI development packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libfontconfig1-dev libasound2-dev libssl-dev
+      - name: Compile and collect diagnostics
+        shell: bash
+        run: |
+          set -uo pipefail
+          cargo clippy --locked -p holonomy-native --features native-ui \
+            --message-format=short > diag.txt 2>&1 || true
+          grep -cE "error(\[E[0-9]+\])?:" diag.txt > counts.txt 2>/dev/null || echo 0 > counts.txt
+          wc -l < diag.txt >> counts.txt
+      - name: Publish diagnostics
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "### Native UI compile diagnostics ${GITHUB_SHA}"
+            echo "errors/lines: $(tr '\n' ' ' < counts.txt)"
+            echo '```'
+            head -n 260 diag.txt
+            echo '```'
+          } > body.md
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${CI_DIAG_ISSUE}/comments" \
+            -F body=@body.md --silent
