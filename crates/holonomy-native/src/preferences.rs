@@ -145,9 +145,14 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         let path = directory.join("preferences");
         for dark in [false, true] {
+            let mut shortcuts = crate::shortcuts::Shortcuts::default();
+            shortcuts.assign("save", "shift+s").unwrap();
             Preferences {
                 dark,
                 sidebar_width: Some(256.),
+                shortcuts,
+                show_formatting: true,
+                home_grid: false,
                 ..Preferences::default()
             }
             .save_to(&path)
@@ -155,6 +160,10 @@ mod tests {
             let loaded = Preferences::parse(&std::fs::read_to_string(&path).unwrap());
             assert_eq!(loaded.dark, dark);
             assert_eq!(loaded.sidebar_width, Some(256.));
+            assert_eq!(loaded.shortcuts.translate("shift+s"), "s");
+            assert_eq!(loaded.shortcuts.translate("s"), "unassigned");
+            assert!(loaded.show_formatting);
+            assert!(!loaded.home_grid);
         }
         std::fs::remove_dir_all(directory).unwrap();
     }

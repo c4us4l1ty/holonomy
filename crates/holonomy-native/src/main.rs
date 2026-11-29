@@ -296,6 +296,7 @@ impl NativeHome {
     }
 
     fn save(&mut self) -> bool {
+        self.save_preferences();
         if self.pending_unlock.is_some() {
             self.status = "Cancel the in-progress unlock before closing.".into();
             return false;
@@ -738,7 +739,7 @@ impl NativeHome {
             cx.notify();
             return;
         }
-        if command && key == "q" {
+        if command && (key == "q" || key == "w") {
             if self.save() {
                 self.close_settings(cx);
                 window.remove_window();

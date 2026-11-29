@@ -172,6 +172,7 @@ pub fn render(
                 .child(*label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings_page = Some(index);
+                    this.shortcut_capture = None;
                     cx.notify();
                 })),
         );
@@ -247,6 +248,11 @@ pub fn render(
             } else {
                 "Ctrl"
             };
+            column = column.child(div().text_size(px(12.)).child(if owner.shortcut_notice.is_empty() {
+                "Click a binding to change it. Escape cancels capture.".to_string()
+            } else {
+                owner.shortcut_notice.clone()
+            }));
             let rows = super::shortcuts::ACTIONS.iter().map(|(id, label, _)| {
                 let action = id.to_string();
                 let capturing = owner.shortcut_capture.as_deref() == Some(*id);
