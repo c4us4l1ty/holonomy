@@ -41,12 +41,22 @@ All chrome/navigation icons use embedded, unmodified Lucide SVGs from upstream
 Quiet MD's Nucleo assets require separate commercial licensing and are not copied.
 Rust/UI's Dioxus components are visual references, not another renderer dependency.
 
-## Remaining convenience convergence
-The sidebar now supports bounded drag resizing (160–400pt with document-space
+## Convenience convergence
+The sidebar supports bounded drag resizing (160–400pt with document-space
 reservation), and window chrome reads actual maximize state for restore glyphs.
-Theme and preferred rail width now use a versioned, bounded shell-only local
-settings file, with replacement/restart tests. Files contain no document paths,
-text, search queries or keys. Other view choices remain session-local.
-Customizable shortcuts still require collision validation, reserved security
-chords, capture UI and editor-routing tests. Do not present the
-current fixed shortcut list as editable or claim full Quiet MD feature parity.
+Theme, preferred rail width, rail visibility, formatting-toolbar visibility,
+Home layout, filename order, hidden-document preference and customized shortcuts
+use a bounded versioned local shell-preferences file. Files contain no document
+paths, text, search queries or keys. Appearance includes layout and reset controls;
+document formatting remains separate, encrypted and undoable.
+
+The Shortcuts page captures Ctrl/Cmd plus a letter or comma, optionally Shift,
+for all cataloged app/editor actions. It rejects conflicts and reserved keys,
+supports Escape cancellation and reset-all, and uses the same catalog for labels,
+persistence and dispatch. Clipboard/selection, native navigation, Ctrl/Cmd+W,
+Ctrl/Cmd+Y and emergency wipe remain fixed intentionally. Unsupported remote,
+translucency and agent controls are not added as fake settings. This is compatible
+convenience convergence, not a port of every upstream component or feature.
+
+Hardware Wayland/GPU crispness, compositor-specific native snap behavior and
+physical maximize/restore visuals cannot be certified in headless CI.

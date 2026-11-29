@@ -200,6 +200,27 @@ home_click 934 349
 xdotool key Down
 sleep 0.3
 import -window "$window" native-settings-shortcuts.png
+# Capture the third binding (Settings). Reject an occupied chord, then remap it.
+home_click 980 286
+xdotool key ctrl+n
+sleep 0.3
+! grep -q '^shortcut.settings=' "$XDG_CONFIG_HOME/holonomy/native-preferences-v1"
+xdotool key ctrl+k
+sleep 0.3
+grep -qx 'shortcut.settings=k' "$XDG_CONFIG_HOME/holonomy/native-preferences-v1"
+xdotool key Escape
+wait_title '^Holonomy Native$' 15
+xdotool key ctrl+comma
+sleep 0.3
+[[ "$(xdotool getwindowname "$window")" == 'Holonomy Native' ]]
+xdotool key ctrl+k
+wait_title '^Holonomy Settings' 15
+# The settings page reopens on General. Navigate back and restore its binding.
+home_click 85 152
+home_click 980 286
+xdotool key ctrl+comma
+sleep 0.3
+grep -qx 'shortcut.settings=,' "$XDG_CONFIG_HOME/holonomy/native-preferences-v1"
 xdotool key Down
 sleep 0.3
 import -window "$window" native-settings-documents.png
