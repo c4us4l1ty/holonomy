@@ -7,32 +7,81 @@ use std::borrow::Cow;
 pub struct Icons;
 
 const ICONS: &[(&str, &[u8])] = &[
-    ("icons/minus.svg", include_bytes!("../assets/icons/minus.svg")),
-    ("icons/square.svg", include_bytes!("../assets/icons/square.svg")),
+    (
+        "icons/minus.svg",
+        include_bytes!("../assets/icons/minus.svg"),
+    ),
+    (
+        "icons/square.svg",
+        include_bytes!("../assets/icons/square.svg"),
+    ),
     ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
-    ("icons/search.svg", include_bytes!("../assets/icons/search.svg")),
-    ("icons/grid-2x2.svg", include_bytes!("../assets/icons/grid-2x2.svg")),
-    ("icons/panel-left.svg", include_bytes!("../assets/icons/panel-left.svg")),
-    ("icons/ellipsis.svg", include_bytes!("../assets/icons/ellipsis.svg")),
-    ("icons/sliders-horizontal.svg", include_bytes!("../assets/icons/sliders-horizontal.svg")),
-    ("icons/palette.svg", include_bytes!("../assets/icons/palette.svg")),
-    ("icons/keyboard.svg", include_bytes!("../assets/icons/keyboard.svg")),
-    ("icons/folder.svg", include_bytes!("../assets/icons/folder.svg")),
-    ("icons/shield-check.svg", include_bytes!("../assets/icons/shield-check.svg")),
+    (
+        "icons/search.svg",
+        include_bytes!("../assets/icons/search.svg"),
+    ),
+    (
+        "icons/grid-2x2.svg",
+        include_bytes!("../assets/icons/grid-2x2.svg"),
+    ),
+    (
+        "icons/panel-left.svg",
+        include_bytes!("../assets/icons/panel-left.svg"),
+    ),
+    (
+        "icons/ellipsis.svg",
+        include_bytes!("../assets/icons/ellipsis.svg"),
+    ),
+    (
+        "icons/sliders-horizontal.svg",
+        include_bytes!("../assets/icons/sliders-horizontal.svg"),
+    ),
+    (
+        "icons/palette.svg",
+        include_bytes!("../assets/icons/palette.svg"),
+    ),
+    (
+        "icons/keyboard.svg",
+        include_bytes!("../assets/icons/keyboard.svg"),
+    ),
+    (
+        "icons/folder.svg",
+        include_bytes!("../assets/icons/folder.svg"),
+    ),
+    (
+        "icons/shield-check.svg",
+        include_bytes!("../assets/icons/shield-check.svg"),
+    ),
     ("icons/info.svg", include_bytes!("../assets/icons/info.svg")),
-    ("icons/arrow-left.svg", include_bytes!("../assets/icons/arrow-left.svg")),
-    ("icons/file-text.svg", include_bytes!("../assets/icons/file-text.svg")),
+    (
+        "icons/arrow-left.svg",
+        include_bytes!("../assets/icons/arrow-left.svg"),
+    ),
+    (
+        "icons/file-text.svg",
+        include_bytes!("../assets/icons/file-text.svg"),
+    ),
     ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
-    ("icons/lock-keyhole.svg", include_bytes!("../assets/icons/lock-keyhole.svg")),
+    (
+        "icons/lock-keyhole.svg",
+        include_bytes!("../assets/icons/lock-keyhole.svg"),
+    ),
 ];
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        Ok(ICONS.iter().find(|(name, _)| *name == path).map(|(_, bytes)| Cow::Borrowed(*bytes)))
+        Ok(ICONS
+            .iter()
+            .find(|(name, _)| *name == path)
+            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
     }
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
-        Ok(ICONS.iter().filter(|(name, _)| name.starts_with(path)).map(|(name, _)| SharedString::from(*name)).collect())
+        Ok(ICONS
+            .iter()
+            .filter(|(name, _)| name.starts_with(path))
+            .map(|(name, _)| SharedString::from(*name))
+            .collect())
     }
 }
 

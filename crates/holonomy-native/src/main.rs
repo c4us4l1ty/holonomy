@@ -2151,40 +2151,42 @@ impl gpui::EntityInputHandler for NativeHome {
 }
 
 fn main() {
-    Application::new().with_assets(chrome::Icons).run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1100.), px(800.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| {
-                let entity = cx.new(NativeHome::new);
-                entity.read(cx).focus.focus(window);
-                let weak = entity.downgrade();
-                window.on_window_should_close(cx, move |_, cx| {
-                    weak.update(cx, |this, cx| {
-                        let saved = this.save();
-                        if saved {
-                            this.close_settings(cx);
-                        }
-                        cx.notify();
-                        saved
-                    })
-                    .unwrap_or(false)
-                });
-                entity
-            },
-        )
-        .expect("could not open the native frontend");
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
+    Application::new()
+        .with_assets(chrome::Icons)
+        .run(|cx: &mut App| {
+            let bounds = Bounds::centered(None, size(px(1100.), px(800.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let entity = cx.new(NativeHome::new);
+                    entity.read(cx).focus.focus(window);
+                    let weak = entity.downgrade();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        weak.update(cx, |this, cx| {
+                            let saved = this.save();
+                            if saved {
+                                this.close_settings(cx);
+                            }
+                            cx.notify();
+                            saved
+                        })
+                        .unwrap_or(false)
+                    });
+                    entity
+                },
+            )
+            .expect("could not open the native frontend");
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
 }
 
 // Refused transactions retain the input and form so the user can correct/retry.

@@ -21,7 +21,12 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
         cards = cards.flex_col();
     }
     for (index, entry) in entries.into_iter().enumerate() {
-        let name = entry.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let name = entry
+            .path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let mut card = div()
             .id(("home-card", index))
             .cursor_pointer()
@@ -36,12 +41,38 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
             .gap_4()
             .hover(|style| style.border_color(rgb(palette.muted)).bg(rgba(0x88888818)))
             .child(
-                div().flex().items_center().gap_3()
-                    .child(div().size(px(32.)).flex_shrink_0().rounded_lg().bg(rgb(palette.selected)).flex().items_center().justify_center().child(chrome::icon(14, palette.ink)))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name)),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .flex_shrink_0()
+                            .rounded_lg()
+                            .bg(rgb(palette.selected))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(chrome::icon(14, palette.ink)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(name),
+                    ),
             )
             .child(
-                div().flex().items_center().gap_2().text_size(px(11.)).text_color(rgb(palette.muted))
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(11.))
+                    .text_color(rgb(palette.muted))
                     .child(chrome::icon(16, palette.muted))
                     .child("Encrypted document"),
             );
@@ -57,11 +88,29 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
     }
     if empty {
         cards = cards.child(
-            div().w_full().py_6().flex().flex_col().items_center().gap_3()
+            div()
+                .w_full()
+                .py_6()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
                 .child(chrome::icon(14, palette.muted))
                 .child("Your encrypted documents belong here")
-                .child(div().text_size(px(13.)).text_color(rgb(palette.muted)).child("Create a document with +, or use Open to choose a .wavefunction file."))
-                .child(button("empty-new", "New document").on_click(cx.listener(|this, _, _, cx| { this.begin_document(true); cx.notify(); }))),
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(rgb(palette.muted))
+                        .child(
+                            "Create a document with +, or use Open to choose a .wavefunction file.",
+                        ),
+                )
+                .child(button("empty-new", "New document").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.begin_document(true);
+                        cx.notify();
+                    },
+                ))),
         );
     }
     cards
