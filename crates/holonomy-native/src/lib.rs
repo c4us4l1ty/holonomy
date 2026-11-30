@@ -12,6 +12,8 @@ use holonomy_shell::{Editor, Intent};
 use holonomy_text::{ResidentSet, Typing};
 use zeroize::Zeroize;
 
+pub mod window_icon;
+
 /// Fallible session operation. Errors retain the storage layer's coarse open refusal.
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

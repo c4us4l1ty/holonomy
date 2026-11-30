@@ -38,6 +38,26 @@ export HOLONOMY_NATIVE_TIMING="${HOLONOMY_NATIVE_TIMING:-1}"
 target/debug/holonomy-gui "$HOLONOMY_NATIVE_SMOKE_PATH" &
 app_pid=$!
 window=$(timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native$' | head -1)
+# A title is not identity: without a published icon and class a taskbar or dock paints a
+# generic placeholder next to the window. The icon is written by a short-lived worker thread
+# that waits for this same window, so poll for it instead of racing the first frame.
+wait_property() {
+  local name="$1" pattern="$2" deadline=$((SECONDS + 20))
+  while (( SECONDS < deadline )); do
+    if xprop -id "$window" -notype "$name" 2>/dev/null | grep -qE -- "$pattern"; then
+      echo "window published $name matching $pattern"
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "window never published $name matching '$pattern'; last value:" >&2
+  { xprop -id "$window" -notype "$name" | cut -c1-200; } >&2 || true
+  return 1
+}
+# The EWMH icon: two CARDINAL header words, then the 64 px ARGB pixels.
+wait_property _NET_WM_ICON '_NET_WM_ICON(\(CARDINAL\))? = 64,[[:space:]]+64,'
+# The class the desktop entry's StartupWMClass must match for grouping.
+wait_property WM_CLASS 'Holonomy'
 # Query the known application window rather than walking the X11 tree. Clipboard
 # helper windows can disappear during X_QueryTree and make xdotool search fail
 # with BadWindow even when Holonomy is healthy. Keep a bounded, liveness-checked wait.

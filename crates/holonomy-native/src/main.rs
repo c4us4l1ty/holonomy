@@ -2370,6 +2370,9 @@ impl gpui::EntityInputHandler for NativeHome {
 }
 
 fn main() {
+    // Publishing the window icon waits for the window the UI thread is about to create, so
+    // it starts first and never blocks startup.
+    holonomy_native::window_icon::install();
     Application::new()
         .with_assets(chrome::Icons)
         .run(|cx: &mut App| {
@@ -2377,6 +2380,9 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    // `WM_CLASS`: what a shell matches against `holonomy.desktop` for the
+                    // icon and for grouping. Without it the window is class-less.
+                    app_id: Some(holonomy_native::window_icon::APP_ID.into()),
                     ..Default::default()
                 },
                 |window, cx| {
