@@ -88,9 +88,16 @@ impl Shortcuts {
         {
             return (*canonical).into();
         }
-        if ACTIONS.iter().any(|(_, _, canonical)| {
-            canonical.strip_prefix("shift+").unwrap_or(canonical)
-                == chord.strip_prefix("shift+").unwrap_or(chord)
+        // Anything the dispatcher could otherwise interpret — a catalog default *or* a binding the
+        // user moved — is reported as unassigned when only the shift state differs. Both halves
+        // matter: dropping the catalog defaults would let a rebound action keep working on its old
+        // chord (`translate("z")` after moving undo), and dropping the current bindings would let the
+        // vacated key fall through to the document.
+        let unshifted = chord.strip_prefix("shift+").unwrap_or(chord);
+        if ACTIONS.iter().any(|(id, _, canonical)| {
+            let bound = self.binding(id);
+            canonical.strip_prefix("shift+").unwrap_or(canonical) == unshifted
+                || bound.strip_prefix("shift+").unwrap_or(bound) == unshifted
         }) {
             return "unassigned".into();
         }
@@ -113,6 +120,19 @@ mod tests {
         for chord in ["v", "shift+c", "escape", "shift+escape", "control+s", "NaN"] {
             assert!(shortcuts.assign("save", chord).is_err());
         }
+    }
+
+    #[test]
+    fn moving_an_action_also_retires_its_old_chord() {
+        let mut shortcuts = Shortcuts::default();
+        shortcuts.assign("undo", "r").unwrap();
+        // The new chord dispatches, the vacated one is swallowed instead of still undoing.
+        assert_eq!(shortcuts.translate("r"), "z");
+        assert_eq!(shortcuts.translate("z"), "unassigned");
+        // Releasing the key must not disturb actions that never moved.
+        assert_eq!(shortcuts.translate("shift+z"), "z");
+        assert_eq!(shortcuts.translate("s"), "s");
+        assert_eq!(shortcuts.translate("shift+s"), "unassigned");
     }
 
     #[test]

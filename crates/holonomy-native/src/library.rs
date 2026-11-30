@@ -45,7 +45,12 @@ impl Library {
             .iter()
             .filter(|entry| {
                 let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
-                (!hide_hidden || !name.starts_with('.')) && name.to_lowercase().contains(&needle)
+                if hide_hidden && name.starts_with('.') {
+                    return false;
+                }
+                // An empty query matches everything; lower-casing 128 names per frame just to
+                // compare against "" is pure allocation on the paint path.
+                needle.is_empty() || name.to_lowercase().contains(&needle)
             })
             .cloned()
             .collect();

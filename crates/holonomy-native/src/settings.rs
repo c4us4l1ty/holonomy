@@ -410,11 +410,12 @@ pub fn render(
                             ui::secondary("appearance-reset", "Reset", palette)
                                 .h(px(32.))
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    // Appearance only: the Home layout and the library ordering are
+                                    // separate preferences with their own rows.
                                     this.dark = false;
                                     this.sidebar_hidden = false;
                                     this.sidebar_custom_width = None;
                                     this.show_formatting = false;
-                                    this.home_grid = true;
                                     this.save_preferences();
                                     cx.notify();
                                 })),

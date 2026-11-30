@@ -27,6 +27,11 @@ use std::sync::{
 use std::time::Duration;
 use zeroize::Zeroize;
 
+/// How often the unlock worker's channel is checked while a passphrase is being verified.
+const UNLOCK_POLL_MS: u64 = 50;
+/// How often an idle window re-checks for a tripped session. Nothing else rides on this timer.
+const IDLE_POLL_MS: u64 = 250;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Home,
@@ -89,6 +94,8 @@ struct NativeHome {
     shortcuts: shortcuts::Shortcuts,
     shortcut_capture: Option<String>,
     shortcut_notice: String,
+    /// Title last handed to the window system, so unchanged frames never repeat that call.
+    title: String,
     /// Per-frame document layout times in milliseconds, collected only when
     /// `HOLONOMY_NATIVE_TIMING` is set so the qualification drill can report interactive latency.
     frame_millis: Vec<f32>,
@@ -100,6 +107,10 @@ fn timing_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("HOLONOMY_NATIVE_TIMING").is_some())
 }
+
+/// Paint-phase timings, collected only under `HOLONOMY_NATIVE_TIMING`. `paint_frame` has no
+/// `Context`, so the samples live in a process-wide buffer that the summary drains on exit.
+static PAINT_MILLIS: std::sync::Mutex<Vec<f32>> = std::sync::Mutex::new(Vec::new());
 
 /// Frame timings are summarised once the window goes away, so the distribution does not depend on
 /// how long the drill waits between captures.
@@ -113,11 +124,25 @@ impl Drop for NativeHome {
         let pick = |q: f32| sorted[((sorted.len() - 1) as f32 * q).round() as usize];
         let mean = sorted.iter().sum::<f32>() / sorted.len() as f32;
         let max = sorted[sorted.len() - 1];
+        let mut painted = PAINT_MILLIS
+            .lock()
+            .map(|mut times| std::mem::take(&mut *times))
+            .unwrap_or_default();
+        painted.sort_by(f32::total_cmp);
+        let paint = |q: f32| {
+            if painted.is_empty() {
+                0.
+            } else {
+                painted[((painted.len() - 1) as f32 * q).round() as usize]
+            }
+        };
         eprintln!(
-            "holonomy-frame-stats n={} mean={mean:.2}ms p50={:.2}ms p95={:.2}ms max={max:.2}ms",
+            "holonomy-frame-stats n={} mean={mean:.2}ms p50={:.2}ms p95={:.2}ms max={max:.2}ms paint_p50={:.2}ms paint_p95={:.2}ms",
             sorted.len(),
             pick(0.5),
-            pick(0.95)
+            pick(0.95),
+            paint(0.5),
+            paint(0.95)
         );
     }
 }
@@ -155,13 +180,15 @@ impl NativeHome {
         } else {
             Screen::Unlock
         };
+        // A single slow heartbeat catches a session that trips while nothing else is happening. The
+        // fast unlock poll is started by `unlock` itself and stops as soon as the worker answers, so
+        // an idle window wakes up four times a second instead of twenty and the CPU is free to idle.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(50))
+                .timer(Duration::from_millis(IDLE_POLL_MS))
                 .await;
             if this
                 .update(cx, |this, cx| {
-                    this.poll_unlock(cx);
                     if this.session.as_ref().is_some_and(Session::tripped) {
                         this.wipe(cx);
                         cx.notify();
@@ -212,6 +239,7 @@ impl NativeHome {
             shortcuts: preferences.shortcuts,
             shortcut_capture: None,
             shortcut_notice: String::new(),
+            title: String::new(),
             frame_millis: Vec::new(),
         }
     }
@@ -373,7 +401,7 @@ impl NativeHome {
         self.screen = Screen::Home;
     }
 
-    fn unlock(&mut self) {
+    fn unlock(&mut self, cx: &mut Context<Self>) {
         if self.pending_unlock.is_some() {
             return;
         }
@@ -429,9 +457,31 @@ impl NativeHome {
                     "Unlocking securely…"
                 }
                 .into();
+                self.poll_unlock_until_ready(cx);
             }
             Err(error) => self.status = format!("Could not start unlock worker: {error}"),
         }
+    }
+
+    /// Watches the unlock worker at interactive latency, then stops: the loop ends as soon as there
+    /// is no pending unlock, whether the worker answered or the user cancelled.
+    fn poll_unlock_until_ready(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(UNLOCK_POLL_MS))
+                .await;
+            let pending = match this.update(cx, |this, cx| {
+                this.poll_unlock(cx);
+                this.pending_unlock.is_some()
+            }) {
+                Ok(pending) => pending,
+                Err(_) => break,
+            };
+            if !pending {
+                break;
+            }
+        })
+        .detach();
     }
 
     fn poll_unlock(&mut self, cx: &mut Context<Self>) {
@@ -816,7 +866,7 @@ impl NativeHome {
                     self.screen = Screen::Home;
                 }
                 "tab" => self.editing_path = !self.editing_path,
-                "enter" => self.unlock(),
+                "enter" => self.unlock(cx),
                 "backspace" => {
                     if self.editing_path {
                         self.path.pop();
@@ -1038,12 +1088,15 @@ fn paint_rect(bounds: Bounds<Pixels>, rect: BoxRect, color: u32, window: &mut Wi
 }
 
 fn paint_frame(bounds: Bounds<Pixels>, frame: VectorFrame, ink: u32, window: &mut Window) {
+    let started = timing_enabled().then(std::time::Instant::now);
     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
         for rect in &frame.selection {
             paint_rect(bounds, *rect, 0x719bb8, window);
         }
+        // One path for the whole frame: every glyph shares the ink colour, and a single filled path
+        // costs one paint call instead of one per glyph (thousands of them on a full screen).
+        let mut builder = PathBuilder::fill();
         for glyph in &frame.glyphs {
-            let mut builder = PathBuilder::fill();
             for contour in &glyph.contours {
                 if let Some((first, rest)) = contour.split_first() {
                     builder.move_to(point(
@@ -1059,9 +1112,9 @@ fn paint_frame(bounds: Bounds<Pixels>, frame: VectorFrame, ink: u32, window: &mu
                     builder.close();
                 }
             }
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, rgb(ink));
-            }
+        }
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, rgb(ink));
         }
         for rect in &frame.decorations {
             paint_rect(bounds, *rect, ink, window);
@@ -1071,45 +1124,61 @@ fn paint_frame(bounds: Bounds<Pixels>, frame: VectorFrame, ink: u32, window: &mu
             paint_rect(bounds, caret, ink, window);
         }
     });
+    if let Some(started) = started {
+        if let Ok(mut times) = PAINT_MILLIS.lock() {
+            if times.len() < 200_000 {
+                times.push(started.elapsed().as_secs_f32() * 1_000.);
+            }
+        }
+    }
 }
 
 impl Render for NativeHome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_window_title(&self.session.as_ref().map_or_else(
-            || {
-                if self.pending_unlock.is_some() {
-                    format!(
-                        "Holonomy Native - Working - {}",
-                        if self.dark { "Dark" } else { "Light" }
-                    )
-                } else {
-                    "Holonomy Native".to_string()
-                }
-            },
-            |session| {
-                format!(
-                    "Holonomy Native — {}{}",
-                    session
-                        .path()
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy(),
-                    if self.save_failure.is_some() {
-                        " · SAVE FAILED"
-                    } else if session.dirty() {
-                        " · unsaved"
-                    } else {
-                        ""
-                    }
-                )
-            },
-        ));
-        if self.settings_page.is_some() {
-            window.set_window_title(if self.save_failure.is_some() {
-                "Holonomy Settings · SAVE FAILED"
+        // Every frame used to push a title through the window system, which costs an X11 property
+        // round trip (and a titlebar repaint) per keystroke. Only talk to the platform on change.
+        let title = if self.settings_page.is_some() {
+            if self.save_failure.is_some() {
+                "Holonomy Settings · SAVE FAILED".to_string()
             } else {
-                "Holonomy Settings"
-            });
+                "Holonomy Settings".to_string()
+            }
+        } else {
+            self.session.as_ref().map_or_else(
+                || {
+                    if self.pending_unlock.is_some() {
+                        format!(
+                            "Holonomy Native - Working - {}",
+                            if self.dark { "Dark" } else { "Light" }
+                        )
+                    } else {
+                        "Holonomy Native".to_string()
+                    }
+                },
+                |session| {
+                    format!(
+                        "Holonomy Native — {}{}",
+                        session
+                            .path()
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                        if self.save_failure.is_some() {
+                            " · SAVE FAILED"
+                        } else if session.dirty() {
+                            " · unsaved"
+                        } else {
+                            ""
+                        }
+                    )
+                },
+            )
+        };
+        if title != self.title {
+            self.title.clone_from(&title);
+            window.set_window_title(&title);
+        }
+        if self.settings_page.is_some() {
             return settings::render(self, window, cx);
         }
         let palette = design::Palette::new(self.dark);
@@ -1268,7 +1337,7 @@ impl Render for NativeHome {
                                 .px(px(14.))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.unlock();
+                                        this.unlock(cx);
                                         cx.notify();
                                     },
                                 )),
@@ -1787,12 +1856,12 @@ impl Render for NativeHome {
             .flex()
             .flex_col()
             .gap_1();
-        for (index, entry) in self
-            .library
-            .visible_documents("", self.hide_hidden, self.sort_descending)
-            .iter()
-            .enumerate()
-        {
+        // One listing per frame: the rail used to clone, lower-case and sort the whole library
+        // twice — once to draw it and once to decide whether it was empty.
+        let rail_documents =
+            self.library
+                .visible_documents("", self.hide_hidden, self.sort_descending);
+        for (index, entry) in rail_documents.iter().enumerate() {
             let entry = entry.clone();
             let selected = self
                 .session
@@ -1825,11 +1894,7 @@ impl Render for NativeHome {
                 })),
             );
         }
-        if self
-            .library
-            .visible_documents("", self.hide_hidden, self.sort_descending)
-            .is_empty()
-        {
+        if rail_documents.is_empty() {
             library_list = library_list.child(
                 div()
                     .px(px(8.))

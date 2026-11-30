@@ -36,21 +36,33 @@ impl Preferences {
         }
         for line in text.lines().skip(1) {
             if let Some(value) = line.strip_prefix("dark=") {
-                result.dark = value == "true";
+                if let Some(flag) = parse_flag(value) {
+                    result.dark = flag;
+                }
             } else if let Some(value) = line.strip_prefix("shortcut.") {
                 if let Some((id, chord)) = value.split_once('=') {
                     result.shortcuts.0.push((id.into(), chord.into()));
                 }
             } else if let Some(value) = line.strip_prefix("sidebar_hidden=") {
-                result.sidebar_hidden = value == "true";
+                if let Some(flag) = parse_flag(value) {
+                    result.sidebar_hidden = flag;
+                }
             } else if let Some(value) = line.strip_prefix("show_formatting=") {
-                result.show_formatting = value == "true";
+                if let Some(flag) = parse_flag(value) {
+                    result.show_formatting = flag;
+                }
             } else if let Some(value) = line.strip_prefix("home_grid=") {
-                result.home_grid = value != "false";
+                if let Some(flag) = parse_flag(value) {
+                    result.home_grid = flag;
+                }
             } else if let Some(value) = line.strip_prefix("sort_descending=") {
-                result.sort_descending = value == "true";
+                if let Some(flag) = parse_flag(value) {
+                    result.sort_descending = flag;
+                }
             } else if let Some(value) = line.strip_prefix("hide_hidden=") {
-                result.hide_hidden = value != "false";
+                if let Some(flag) = parse_flag(value) {
+                    result.hide_hidden = flag;
+                }
             } else if let Some(value) = line.strip_prefix("sidebar_width=") {
                 result.sidebar_width = value
                     .parse::<f32>()
@@ -58,13 +70,18 @@ impl Preferences {
                     .filter(|v| v.is_finite() && (160.0..=400.0).contains(v));
             }
         }
-        let mut checked = result.shortcuts.clone();
-        for (id, chord) in &result.shortcuts.0 {
-            if checked.assign(id, chord).is_err() {
-                result.shortcuts = Default::default();
-                break;
+        // Drop only the rows that no longer describe a usable binding. One stale or colliding line
+        // (an action removed from the catalog, a hand-edited chord, two actions on one key) must not
+        // silently reset every other shortcut the user chose.
+        let mut checked = crate::shortcuts::Shortcuts::default();
+        let mut accepted: Vec<(String, String)> = Vec::new();
+        for (id, chord) in std::mem::take(&mut result.shortcuts.0) {
+            if checked.assign(&id, &chord).is_ok() {
+                accepted.retain(|(existing, _)| *existing != id);
+                accepted.push((id, chord));
             }
         }
+        result.shortcuts.0 = accepted;
         result
     }
 
@@ -104,10 +121,46 @@ impl Preferences {
         let Some(path) = Self::path() else {
             return Err(std::io::Error::other("No configuration directory"));
         };
-        self.save_to(&path)
+        // Every toggle saves; most saves rewrite bytes that are already on disk. Remember the last
+        // text this process wrote and skip rewrite-and-rename entirely when nothing changed.
+        static LAST_SAVED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let rendered = self.render();
+        let mut last = LAST_SAVED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.as_deref() == Some(rendered.as_str()) {
+            return Ok(());
+        }
+        self.save_text(&path, &rendered)?;
+        *last = Some(rendered);
+        Ok(())
+    }
+
+    fn render(&self) -> String {
+        use std::fmt::Write as _;
+        let mut text = format!(
+            "version=1\ndark={}\nsidebar_width={}\n",
+            self.dark,
+            self.sidebar_width
+                .map(|v| v.to_string())
+                .unwrap_or_default()
+        );
+        let _ = writeln!(
+            text,
+            "sidebar_hidden={}\nshow_formatting={}\nhome_grid={}\nsort_descending={}\nhide_hidden={}",
+            self.sidebar_hidden, self.show_formatting, self.home_grid, self.sort_descending, self.hide_hidden
+        );
+        for (id, chord) in &self.shortcuts.0 {
+            let _ = writeln!(text, "shortcut.{id}={chord}");
+        }
+        text
     }
 
     fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        self.save_text(path, &self.render())
+    }
+
+    fn save_text(&self, path: &std::path::Path, text: &str) -> std::io::Result<()> {
         use std::io::Write;
         std::fs::create_dir_all(path.parent().unwrap())?;
         // Exclusive temporary file: never follow an existing file or symlink.
@@ -121,19 +174,10 @@ impl Preferences {
         }
         let mut file = options.open(&temporary)?;
         let result = (|| {
-            writeln!(
-                file,
-                "version=1\ndark={}\nsidebar_width={}",
-                self.dark,
-                self.sidebar_width
-                    .map(|v| v.to_string())
-                    .unwrap_or_default()
-            )?;
-            writeln!(file, "sidebar_hidden={}\nshow_formatting={}\nhome_grid={}\nsort_descending={}\nhide_hidden={}", self.sidebar_hidden, self.show_formatting, self.home_grid, self.sort_descending, self.hide_hidden)?;
-            for (id, chord) in &self.shortcuts.0 {
-                writeln!(file, "shortcut.{id}={chord}")?;
-            }
-            file.sync_all()?;
+            file.write_all(text.as_bytes())?;
+            // No fsync: these are rebuildable interface flags, never secrets, and a synchronous
+            // flush on the UI thread stalls the very toggle that triggered it. The rename below
+            // still keeps readers from ever seeing a half-written file.
             drop(file);
             std::fs::rename(&temporary, path)
         })();
@@ -141,6 +185,14 @@ impl Preferences {
             let _ = std::fs::remove_file(temporary);
         }
         result
+    }
+}
+
+fn parse_flag(value: &str) -> Option<bool> {
+    match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
     }
 }
 
@@ -175,6 +227,35 @@ mod tests {
             assert!(!loaded.home_grid);
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn one_unusable_shortcut_never_resets_the_others() {
+        let parsed = Preferences::parse(
+            "version=1\nshortcut.save=shift+s\nshortcut.find=not-a-chord\nshortcut.history=k\n",
+        );
+        assert_eq!(parsed.shortcuts.translate("shift+s"), "s");
+        assert_eq!(parsed.shortcuts.binding("find"), "f");
+        assert_eq!(parsed.shortcuts.binding("history"), "k");
+
+        // A stored collision keeps the row that survived validation and leaves the other action on
+        // its catalog default instead of discarding the whole catalog.
+        let collided =
+            Preferences::parse("version=1\nshortcut.save=k\nshortcut.open=k\nshortcut.history=l\n");
+        assert_eq!(collided.shortcuts.binding("save"), "k");
+        assert_eq!(collided.shortcuts.binding("open"), "o");
+        assert_eq!(collided.shortcuts.binding("history"), "l");
+    }
+
+    #[test]
+    fn malformed_flags_keep_the_documented_default() {
+        let parsed = Preferences::parse("version=1\nhome_grid=yes\nhide_hidden=1\ndark=TRUEE\n");
+        assert!(parsed.home_grid);
+        assert!(parsed.hide_hidden);
+        assert!(!parsed.dark);
+        let parsed = Preferences::parse("version=1\nhome_grid=false\nhide_hidden=false\n");
+        assert!(!parsed.home_grid);
+        assert!(!parsed.hide_hidden);
     }
 
     #[test]

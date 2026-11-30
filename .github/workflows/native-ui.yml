@@ -87,6 +87,34 @@ jobs:
             GPUI_X11_SCALE_FACTOR="$scale" xvfb-run -a -s "-screen 0 2560x1800x24" scripts/qualify-native-ui.sh 2>&1 | tee -a native-check.log
             mv native-smoke.png "native-smoke-${scale}.png"
           done
+      - name: Hold document frames to the interactive budget
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          HOLONOMY_FRAME_BUDGET_MS: "40"
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import os
+          import re
+          import sys
+
+          text = open("native-check.log", encoding="utf-8", errors="replace").read()
+          stats = re.findall(
+              r"holonomy-frame-stats n=(\d+) mean=([\d.]+)ms p50=([\d.]+)ms p95=([\d.]+)ms max=([\d.]+)ms",
+              text,
+          )
+          if len(stats) < 5:
+              sys.exit(f"expected a frame summary from every scale drill, found {len(stats)}")
+          budget = float(os.environ["HOLONOMY_FRAME_BUDGET_MS"])
+          worst = 0.0
+          for frames, mean, p50, p95, maximum in stats:
+              print(f"frames={frames} mean={mean}ms p50={p50}ms p95={p95}ms max={maximum}ms")
+              worst = max(worst, float(p95))
+          print(f"worst p95 {worst:.2f}ms against a {budget:.0f}ms budget")
+          if worst > budget:
+              sys.exit(f"document frames no longer keep up: p95 {worst:.2f}ms")
+          PYTHON
       - name: Export Linux test-only encrypted fixture harness
         if: runner.os == 'Linux'
         shell: bash
