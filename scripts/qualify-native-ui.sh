@@ -29,7 +29,9 @@ cleanup() {
   rmdir "$library_root/Folder" "$library_root/Created from UI" "$library_root" 2>/dev/null || true
 }
 trap cleanup EXIT
-trap 'xwininfo -root -tree || true; import -window root native-failure.png || true; import -window "${window:-root}" native-failure-window.png || true' ERR
+# A failed drill keeps the frame it died on, but both captures are bounded: `import` waits
+# forever when the id it was given no longer exists, which would hide the real failure.
+trap 'xwininfo -root -tree || true; timeout 10 import -window root native-failure.png || true; if [ -n "${window:-}" ] && xdotool getwindowname "$window" >/dev/null 2>&1; then timeout 10 import -window "$window" native-failure-window.png || true; fi' ERR
 # Select X11 explicitly; hosted CI may also advertise a nonfunctional Wayland display.
 unset WAYLAND_DISPLAY
 export GPUI_X11_SCALE_FACTOR="${GPUI_X11_SCALE_FACTOR:-1}"
@@ -338,11 +340,10 @@ xdotool type --clearmodifiers --delay 35 ' unsaved after reopen'
 # Require the editor to report pending edits before killing it; no save or close is requested.
 wait_title 'native-smoke.wavefunction.*unsaved' 45
 kill -KILL "$app_pid"
-# wait must observe SIGKILL, not an earlier exit or a clean shutdown.
-set +e
-wait "$app_pid"
-crash_status=$?
-set -e
+# wait must observe SIGKILL, not an earlier exit or a clean shutdown. The `||` keeps this
+# expected non-zero status out of the ERR trap: here the failure is the assertion.
+crash_status=0
+wait "$app_pid" || crash_status=$?
 [[ "$crash_status" -eq 137 ]]
 app_pid=''
 fixture verify
