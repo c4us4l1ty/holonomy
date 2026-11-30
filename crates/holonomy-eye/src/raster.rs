@@ -35,8 +35,11 @@ const JETBRAINS_MONO_TTF: &[u8] = include_bytes!(concat!(
 
 const MAX_COMPOUND_DEPTH: usize = 8;
 const MAX_GLYPH_CACHE_ENTRIES: usize = 4_096;
+const MAX_OUTLINE_CACHE_ENTRIES: usize = 8_192;
 
 type RawContours = Vec<Vec<(f32, f32, bool)>>;
+type OutlineKey = (FontVariant, u16, u32, u32);
+type OutlineCache = Mutex<BTreeMap<OutlineKey, Option<Arc<GlyphOutline>>>>;
 
 /// Which embedded font face corresponds to a styled run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -682,6 +685,11 @@ struct FontSetInner {
     mono: ParsedFont,
     body_px: u16,
     cache: Mutex<BTreeMap<(FontVariant, u16, u16), Arc<GlyphBitmap>>>,
+    /// Flattened, scaled outlines keyed by variant, glyph, logical size and device scale. A window
+    /// rebuilds every visible glyph on every frame it paints, so decoding `glyf` and flattening the
+    /// quadratic curves per frame is the difference between a caret that keeps up and one that does
+    /// not.
+    outlines: OutlineCache,
 }
 
 /// Embedded proportional & monospace OpenType font set (`Inter-Regular`, `Inter-Bold`,
@@ -704,6 +712,7 @@ impl FontSet {
             mono: ParsedFont::from_static(JETBRAINS_MONO_TTF)?,
             body_px: body_px.max(1),
             cache: Mutex::new(BTreeMap::new()),
+            outlines: Mutex::new(BTreeMap::new()),
         })))
     }
 
@@ -821,27 +830,57 @@ impl FontSet {
         style: Style,
         device_scale: f32,
     ) -> Result<Option<GlyphOutline>, FaceError> {
-        let font = self.font(variant);
         let logical_px = style.size_milli() as f32 * f32::from(self.0.body_px) / 1_000.0;
         let device_scale = if device_scale.is_finite() {
             device_scale.clamp(0.5, 8.0)
         } else {
             1.0
         };
-        let Some(mut outline) =
-            font.outlines
-                .outline(gid, font.face.units_per_em(), logical_px * device_scale)?
-        else {
-            return Ok(None);
-        };
-        let factor = logical_px / f32::from(font.face.units_per_em());
-        for contour in &mut outline.contours {
-            for (x, y) in contour {
-                *x *= factor;
-                *y *= factor;
-            }
+        // Exact float bits: a cache hit only ever returns the outline the same request would have
+        // produced, so geometry stays identical to the uncached path.
+        let key = (variant, gid, logical_px.to_bits(), device_scale.to_bits());
+        if let Some(hit) = self
+            .0
+            .outlines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
+            return Ok(hit.as_ref().map(|outline| GlyphOutline {
+                contours: outline.contours.clone(),
+            }));
         }
-        Ok(Some(outline))
+
+        let font = self.font(variant);
+        let cached =
+            match font
+                .outlines
+                .outline(gid, font.face.units_per_em(), logical_px * device_scale)?
+            {
+                None => None,
+                Some(mut outline) => {
+                    let factor = logical_px / f32::from(font.face.units_per_em());
+                    for contour in &mut outline.contours {
+                        for (x, y) in contour {
+                            *x *= factor;
+                            *y *= factor;
+                        }
+                    }
+                    Some(Arc::new(outline))
+                }
+            };
+        let mut outlines = self
+            .0
+            .outlines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if outlines.len() >= MAX_OUTLINE_CACHE_ENTRIES {
+            outlines.clear();
+        }
+        outlines.insert(key, cached.clone());
+        Ok(cached.map(|outline| GlyphOutline {
+            contours: outline.contours.clone(),
+        }))
     }
 
     /// Returns the cached or newly rasterized A8 bitmap for `ch` at `style` and device scale

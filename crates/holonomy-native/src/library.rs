@@ -45,7 +45,12 @@ impl Library {
             .iter()
             .filter(|entry| {
                 let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
-                (!hide_hidden || !name.starts_with('.')) && name.to_lowercase().contains(&needle)
+                if hide_hidden && name.starts_with('.') {
+                    return false;
+                }
+                // An empty query matches everything; lower-casing 128 names per frame just to
+                // compare against "" is pure allocation on the paint path.
+                needle.is_empty() || name.to_lowercase().contains(&needle)
             })
             .cloned()
             .collect();
@@ -162,6 +167,19 @@ pub fn valid_folder_name(name: &str) -> bool {
             .any(|c| c == '/' || c == '\\' || c.is_control())
 }
 
+/// Whether two paths name the same document. A session opened from an argument or typed path keeps
+/// the exact text the user gave, while the library lists `folder.join(name)`; comparing the raw
+/// paths hides the "this document is open" highlight whenever the two spellings differ.
+pub fn same_document(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::path::absolute(a), std::path::absolute(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// The text input path must be lossless and bounded before navigation changes any session.
 pub fn input_path(path: &Path) -> Option<&str> {
     path.to_str().filter(|path| path.len() <= 4096)
@@ -254,6 +272,18 @@ mod tests {
             PathBuf::from("Beta.wavefunction")
         );
         assert_eq!(library.visible_entries("", false, false).len(), 3);
+    }
+
+    #[test]
+    fn the_open_document_is_recognised_however_its_path_was_spelled() {
+        let relative = Path::new("notes.wavefunction");
+        let absolute = std::env::current_dir().unwrap().join(relative);
+        assert!(same_document(relative, &absolute));
+        assert!(same_document(&absolute, relative));
+        assert!(!same_document(
+            Path::new("a.wavefunction"),
+            Path::new("b.wavefunction")
+        ));
     }
 
     #[test]

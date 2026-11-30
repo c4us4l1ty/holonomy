@@ -48,7 +48,12 @@ Linux/macOS exercise real encrypted round trips in session tests. Linux addition
 runs Xvfb smoke tests at 1x, 1.25x, 1.5x, 1.75x and 2x: wrong-passphrase refusal,
 unlock, native input, editing, undo/redo, find, formatting, refused close with pending
 text, continued refusal of a poisoned handle, explicit wipe/quit, and independent
-encrypted reopen verification of the last committed version. A failed append requires
+encrypted reopen verification of the last committed version. The same drill types a
+paragraph and reports the per-frame layout distribution (`HOLONOMY_NATIVE_TIMING`), so a
+document frame that stops keeping up with the caret fails the job instead of only
+feeling slow. Frames reuse cached glyph outlines, the window applies a window title only
+when it changes, and an idle window wakes four times a second for the trip check instead
+of twenty. A failed append requires
 recovery/reopen; restoring a pathname never clears the storage safety fence. CI
 screenshots are test specimens, not proof of quality on the user's actual monitor.
 

@@ -1,6 +1,6 @@
 //! Metadata-only workspace page and menus, built on Quiet MD's components (MIT).
 //! No decrypted previews, no disk index: only filenames, folders and counts.
-use super::{chrome, design, shortcuts, NativeHome};
+use super::{chrome, design, library, shortcuts, NativeHome};
 use design::components as ui;
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, Stateful};
 
@@ -119,6 +119,8 @@ pub fn page(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> Div
         .into_owned();
     // The rail already names the folder, so a compact page spends its width on the
     // count instead of a name that has nowhere to go.
+    // `width` is the page's content width (the viewport minus the rail and page insets), so this
+    // threshold is larger than the shell's 640 viewport breakpoint by design, not by accident.
     let narrow = width < 720.;
     let count_label = if count == 1 {
         "1 document".to_string()
@@ -232,7 +234,7 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
         let selected = owner
             .session
             .as_ref()
-            .is_some_and(|session| session.path() == entry.path);
+            .is_some_and(|session| library::same_document(session.path(), &entry.path));
         if owner.home_grid {
             let base = ui::sheet(palette)
                 .id(("home-card", index))

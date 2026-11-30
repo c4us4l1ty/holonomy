@@ -27,6 +27,11 @@ use std::sync::{
 use std::time::Duration;
 use zeroize::Zeroize;
 
+/// How often the unlock worker's channel is checked while a passphrase is being verified.
+const UNLOCK_POLL_MS: u64 = 50;
+/// How often an idle window re-checks for a tripped session. Nothing else rides on this timer.
+const IDLE_POLL_MS: u64 = 250;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Home,
@@ -89,6 +94,57 @@ struct NativeHome {
     shortcuts: shortcuts::Shortcuts,
     shortcut_capture: Option<String>,
     shortcut_notice: String,
+    /// Title last handed to the window system, so unchanged frames never repeat that call.
+    title: String,
+    /// Per-frame document layout times in milliseconds, collected only when
+    /// `HOLONOMY_NATIVE_TIMING` is set so the qualification drill can report interactive latency.
+    frame_millis: Vec<f32>,
+}
+
+/// The drill turns this on to measure how long one document frame takes to build. Off by default so
+/// a normal session never pays for the bookkeeping.
+fn timing_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("HOLONOMY_NATIVE_TIMING").is_some())
+}
+
+/// Paint-phase timings, collected only under `HOLONOMY_NATIVE_TIMING`. `paint_frame` has no
+/// `Context`, so the samples live in a process-wide buffer that the summary drains on exit.
+static PAINT_MILLIS: std::sync::Mutex<Vec<f32>> = std::sync::Mutex::new(Vec::new());
+
+/// Frame timings are summarised once the window goes away, so the distribution does not depend on
+/// how long the drill waits between captures.
+impl Drop for NativeHome {
+    fn drop(&mut self) {
+        if !timing_enabled() || self.frame_millis.is_empty() {
+            return;
+        }
+        let mut sorted = std::mem::take(&mut self.frame_millis);
+        sorted.sort_by(f32::total_cmp);
+        let pick = |q: f32| sorted[((sorted.len() - 1) as f32 * q).round() as usize];
+        let mean = sorted.iter().sum::<f32>() / sorted.len() as f32;
+        let max = sorted[sorted.len() - 1];
+        let mut painted = PAINT_MILLIS
+            .lock()
+            .map(|mut times| std::mem::take(&mut *times))
+            .unwrap_or_default();
+        painted.sort_by(f32::total_cmp);
+        let paint = |q: f32| {
+            if painted.is_empty() {
+                0.
+            } else {
+                painted[((painted.len() - 1) as f32 * q).round() as usize]
+            }
+        };
+        eprintln!(
+            "holonomy-frame-stats n={} mean={mean:.2}ms p50={:.2}ms p95={:.2}ms max={max:.2}ms paint_p50={:.2}ms paint_p95={:.2}ms",
+            sorted.len(),
+            pick(0.5),
+            pick(0.95),
+            paint(0.5),
+            paint(0.95)
+        );
+    }
 }
 
 fn button(id: &'static str, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
@@ -124,13 +180,15 @@ impl NativeHome {
         } else {
             Screen::Unlock
         };
+        // A single slow heartbeat catches a session that trips while nothing else is happening. The
+        // fast unlock poll is started by `unlock` itself and stops as soon as the worker answers, so
+        // an idle window wakes up four times a second instead of twenty and the CPU is free to idle.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(50))
+                .timer(Duration::from_millis(IDLE_POLL_MS))
                 .await;
             if this
                 .update(cx, |this, cx| {
-                    this.poll_unlock(cx);
                     if this.session.as_ref().is_some_and(Session::tripped) {
                         this.wipe(cx);
                         cx.notify();
@@ -181,6 +239,8 @@ impl NativeHome {
             shortcuts: preferences.shortcuts,
             shortcut_capture: None,
             shortcut_notice: String::new(),
+            title: String::new(),
+            frame_millis: Vec::new(),
         }
     }
 
@@ -309,11 +369,12 @@ impl NativeHome {
             self.status = error.to_string();
             return false;
         }
-        let result = self
-            .session
-            .as_mut()
-            .map_or(Ok(()), |session| session.prepare_close());
-        match result {
+        let Some(session) = self.session.as_mut() else {
+            // Nothing is open: there is nothing to commit and nothing to report. Claiming a save
+            // here used to overwrite the status line on Home and Settings.
+            return true;
+        };
+        match session.prepare_close() {
             Ok(()) => {
                 self.save_failure = None;
                 self.status = "Saved to an authenticated witness.".into();
@@ -341,7 +402,7 @@ impl NativeHome {
         self.screen = Screen::Home;
     }
 
-    fn unlock(&mut self) {
+    fn unlock(&mut self, cx: &mut Context<Self>) {
         if self.pending_unlock.is_some() {
             return;
         }
@@ -397,9 +458,31 @@ impl NativeHome {
                     "Unlocking securely…"
                 }
                 .into();
+                self.poll_unlock_until_ready(cx);
             }
             Err(error) => self.status = format!("Could not start unlock worker: {error}"),
         }
+    }
+
+    /// Watches the unlock worker at interactive latency, then stops: the loop ends as soon as there
+    /// is no pending unlock, whether the worker answered or the user cancelled.
+    fn poll_unlock_until_ready(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(UNLOCK_POLL_MS))
+                .await;
+            let pending = match this.update(cx, |this, cx| {
+                this.poll_unlock(cx);
+                this.pending_unlock.is_some()
+            }) {
+                Ok(pending) => pending,
+                Err(_) => break,
+            };
+            if !pending {
+                break;
+            }
+        })
+        .detach();
     }
 
     fn poll_unlock(&mut self, cx: &mut Context<Self>) {
@@ -541,6 +624,8 @@ impl NativeHome {
         }
         if let Some(session) = &mut self.session {
             match session.selected_text() {
+                // `selected_text` hands back a zeroizing buffer, so the copy is cleared when this
+                // arm ends even though the clipboard now holds plaintext by design.
                 Ok(text) => {
                     if !text.is_empty() {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
@@ -784,7 +869,7 @@ impl NativeHome {
                     self.screen = Screen::Home;
                 }
                 "tab" => self.editing_path = !self.editing_path,
-                "enter" => self.unlock(),
+                "enter" => self.unlock(cx),
                 "backspace" => {
                     if self.editing_path {
                         self.path.pop();
@@ -1006,10 +1091,14 @@ fn paint_rect(bounds: Bounds<Pixels>, rect: BoxRect, color: u32, window: &mut Wi
 }
 
 fn paint_frame(bounds: Bounds<Pixels>, frame: VectorFrame, ink: u32, window: &mut Window) {
+    let started = timing_enabled().then(std::time::Instant::now);
     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
         for rect in &frame.selection {
             paint_rect(bounds, *rect, 0x719bb8, window);
         }
+        // One path per glyph. Merging the whole frame into a single path was measured on the drill:
+        // it painted about three times slower (2.2 ms to 7.0 ms p50) and changed text antialiasing,
+        // so the paint stays exactly the geometry the layout produced.
         for glyph in &frame.glyphs {
             let mut builder = PathBuilder::fill();
             for contour in &glyph.contours {
@@ -1039,45 +1128,61 @@ fn paint_frame(bounds: Bounds<Pixels>, frame: VectorFrame, ink: u32, window: &mu
             paint_rect(bounds, caret, ink, window);
         }
     });
+    if let Some(started) = started {
+        if let Ok(mut times) = PAINT_MILLIS.lock() {
+            if times.len() < 200_000 {
+                times.push(started.elapsed().as_secs_f32() * 1_000.);
+            }
+        }
+    }
 }
 
 impl Render for NativeHome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_window_title(&self.session.as_ref().map_or_else(
-            || {
-                if self.pending_unlock.is_some() {
-                    format!(
-                        "Holonomy Native - Working - {}",
-                        if self.dark { "Dark" } else { "Light" }
-                    )
-                } else {
-                    "Holonomy Native".to_string()
-                }
-            },
-            |session| {
-                format!(
-                    "Holonomy Native — {}{}",
-                    session
-                        .path()
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy(),
-                    if self.save_failure.is_some() {
-                        " · SAVE FAILED"
-                    } else if session.dirty() {
-                        " · unsaved"
-                    } else {
-                        ""
-                    }
-                )
-            },
-        ));
-        if self.settings_page.is_some() {
-            window.set_window_title(if self.save_failure.is_some() {
-                "Holonomy Settings · SAVE FAILED"
+        // Every frame used to push a title through the window system, which costs an X11 property
+        // round trip (and a titlebar repaint) per keystroke. Only talk to the platform on change.
+        let title = if self.settings_page.is_some() {
+            if self.save_failure.is_some() {
+                "Holonomy Settings · SAVE FAILED".to_string()
             } else {
-                "Holonomy Settings"
-            });
+                "Holonomy Settings".to_string()
+            }
+        } else {
+            self.session.as_ref().map_or_else(
+                || {
+                    if self.pending_unlock.is_some() {
+                        format!(
+                            "Holonomy Native - Working - {}",
+                            if self.dark { "Dark" } else { "Light" }
+                        )
+                    } else {
+                        "Holonomy Native".to_string()
+                    }
+                },
+                |session| {
+                    format!(
+                        "Holonomy Native — {}{}",
+                        session
+                            .path()
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                        if self.save_failure.is_some() {
+                            " · SAVE FAILED"
+                        } else if session.dirty() {
+                            " · unsaved"
+                        } else {
+                            ""
+                        }
+                    )
+                },
+            )
+        };
+        if title != self.title {
+            self.title.clone_from(&title);
+            window.set_window_title(&title);
+        }
+        if self.settings_page.is_some() {
             return settings::render(self, window, cx);
         }
         let palette = design::Palette::new(self.dark);
@@ -1236,7 +1341,7 @@ impl Render for NativeHome {
                                 .px(px(14.))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.unlock();
+                                        this.unlock(cx);
                                         cx.notify();
                                     },
                                 )),
@@ -1588,6 +1693,7 @@ impl Render for NativeHome {
                     move |bounds, window, cx| {
                         entity.update(cx, |this, _| {
                             this.bounds = bounds;
+                            let started = std::time::Instant::now();
                             let Some(session) = &mut this.session else {
                                 return VectorFrame::default();
                             };
@@ -1595,13 +1701,18 @@ impl Render for NativeHome {
                                 f32::from(bounds.size.width) - 48.,
                                 f32::from(bounds.size.height) - 48.,
                             );
-                            match session.frame(window.scale_factor()) {
+                            let frame = match session.frame(window.scale_factor()) {
                                 Ok(frame) => frame,
                                 Err(error) => {
                                     this.status = error.to_string();
                                     VectorFrame::default()
                                 }
+                            };
+                            if timing_enabled() {
+                                this.frame_millis
+                                    .push(started.elapsed().as_secs_f32() * 1_000.);
                             }
+                            frame
                         })
                     },
                     move |bounds, frame, window, _| paint_frame(bounds, frame, ink, window),
@@ -1749,17 +1860,17 @@ impl Render for NativeHome {
             .flex()
             .flex_col()
             .gap_1();
-        for (index, entry) in self
-            .library
-            .visible_documents("", self.hide_hidden, self.sort_descending)
-            .iter()
-            .enumerate()
-        {
+        // One listing per frame: the rail used to clone, lower-case and sort the whole library
+        // twice — once to draw it and once to decide whether it was empty.
+        let rail_documents =
+            self.library
+                .visible_documents("", self.hide_hidden, self.sort_descending);
+        for (index, entry) in rail_documents.iter().enumerate() {
             let entry = entry.clone();
             let selected = self
                 .session
                 .as_ref()
-                .is_some_and(|s| s.path() == entry.path);
+                .is_some_and(|s| library::same_document(s.path(), &entry.path));
             let label = entry
                 .path
                 .file_name()
@@ -1787,11 +1898,7 @@ impl Render for NativeHome {
                 })),
             );
         }
-        if self
-            .library
-            .visible_documents("", self.hide_hidden, self.sort_descending)
-            .is_empty()
-        {
+        if rail_documents.is_empty() {
             library_list = library_list.child(
                 div()
                     .px(px(8.))

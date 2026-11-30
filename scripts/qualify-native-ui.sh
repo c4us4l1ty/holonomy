@@ -33,6 +33,8 @@ trap 'xwininfo -root -tree || true; import -window root native-failure.png || tr
 # Select X11 explicitly; hosted CI may also advertise a nonfunctional Wayland display.
 unset WAYLAND_DISPLAY
 export GPUI_X11_SCALE_FACTOR="${GPUI_X11_SCALE_FACTOR:-1}"
+# The app reports per-frame layout timings on exit; the drill types a paragraph to feed them.
+export HOLONOMY_NATIVE_TIMING="${HOLONOMY_NATIVE_TIMING:-1}"
 target/debug/holonomy-gui "$HOLONOMY_NATIVE_SMOKE_PATH" &
 app_pid=$!
 window=$(timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native$' | head -1)
@@ -85,6 +87,19 @@ xdotool key ctrl+b
 xdotool key ctrl+s
 sleep 1
 shot native-smoke.png
+# Interactive latency is measured with real keystrokes: a paragraph of typing, then the asserted
+# smoke sentence is restored so `fixture verify` still sees exactly that text. The app reports the
+# per-frame distribution when the window closes; `HOLONOMY_NATIVE_TIMING` only adds bookkeeping.
+paragraph='A quiet workspace should answer every keystroke without a pause, because the document is the only thing on screen and the caret must never feel like it is catching up. '
+xdotool type --clearmodifiers --delay 12 "$paragraph$paragraph"
+xdotool key ctrl+s
+sleep 1
+xdotool key ctrl+a
+xdotool type --clearmodifiers --delay 12 'Saved by native UI smoke test'
+xdotool key ctrl+s
+sleep 1
+# Restoring the sentence leaves the document saved, so the title drops the unsaved marker again.
+wait_title 'native-smoke\.wavefunction$' 15
 # The sidebar is document-only even with an unrelated Folder in the fixture.
 # Its first row must open the saved encrypted document, not navigate into Folder.
 # Coordinates are logical GPUI units scaled to the actual X11 surface.
