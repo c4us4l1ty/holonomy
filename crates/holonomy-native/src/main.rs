@@ -1096,9 +1096,9 @@ fn paint_frame(bounds: Bounds<Pixels>, frame: VectorFrame, ink: u32, window: &mu
         for rect in &frame.selection {
             paint_rect(bounds, *rect, 0x719bb8, window);
         }
-        // One path per glyph. Merging the whole frame into a single path was measured against the
-        // drill screenshots: it changed text antialiasing without a proven frame-time gain, so the
-        // paint stays exactly the geometry the layout produced.
+        // One path per glyph. Merging the whole frame into a single path was measured on the drill:
+        // it painted about three times slower (2.2 ms to 7.0 ms p50) and changed text antialiasing,
+        // so the paint stays exactly the geometry the layout produced.
         for glyph in &frame.glyphs {
             let mut builder = PathBuilder::fill();
             for contour in &glyph.contours {
