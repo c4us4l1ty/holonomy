@@ -129,8 +129,9 @@ mod tests {
         // The new chord dispatches, the vacated one is swallowed instead of still undoing.
         assert_eq!(shortcuts.translate("r"), "z");
         assert_eq!(shortcuts.translate("z"), "unassigned");
-        // Releasing the key must not disturb actions that never moved.
-        assert_eq!(shortcuts.translate("shift+z"), "z");
+        // Releasing the key must not disturb actions that never moved. Redo's canonical chord keeps
+        // its shift, so the dispatcher reads it as "z" with shift held and runs Redo.
+        assert_eq!(shortcuts.translate("shift+z"), "shift+z");
         assert_eq!(shortcuts.translate("s"), "s");
         assert_eq!(shortcuts.translate("shift+s"), "unassigned");
     }
