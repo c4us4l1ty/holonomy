@@ -308,8 +308,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           tar czf native-results.tgz native-results
           base64 -w0 native-results.tgz | split -b 50000 -d - chunk-
+          issue="$CI_DIAG_ISSUE"
+          # GitHub refuses further comments once an issue holds 2,500, which is a limit of the
+          # channel, not a build failure. Rotate to a fresh issue and keep publishing rather than
+          # failing the run and losing the screenshots the review depends on.
+          rotate() {
+            local fresh
+            fresh=$(gh api -X POST "repos/$GITHUB_REPOSITORY/issues" --jq .number \
+              -f title="Native UI evidence after issue #${issue} filled up" \
+              -f body="Automatic rotation: issue #${issue} reached GitHub's 2,500-comment cap. Native drill screenshots, logs and formatter patches are posted here from now on.")
+            echo "diagnostics rotated from issue #${issue} to issue #${fresh}" >&2
+            issue="$fresh"
+          }
           for chunk in chunk-*; do
             { echo "Native UI results $GITHUB_SHA ${chunk}"; cat "$chunk"; echo; } > body.txt
             # Screenshots can exceed GitHub's secondary content-creation rate limit.
@@ -317,9 +330,14 @@ jobs:
             uploaded=false
             for delay in 2 10 30 60 120; do
               sleep "$delay"
-              if gh api -X POST "repos/$GITHUB_REPOSITORY/issues/${CI_DIAG_ISSUE}/comments" -F body=@body.txt --silent; then
+              if reply=$(gh api -X POST "repos/$GITHUB_REPOSITORY/issues/${issue}/comments" -F body=@body.txt 2>&1); then
                 uploaded=true
                 break
+              fi
+              if [[ "$reply" == *"more than 2500 comments"* ]]; then
+                rotate
+              else
+                echo "$reply" >&2
               fi
             done
             if [[ "$uploaded" != true ]]; then
