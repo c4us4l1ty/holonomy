@@ -91,7 +91,10 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         env:
-          HOLONOMY_FRAME_BUDGET_MS: "40"
+          # A paragraph of real typing measures about 0.35 ms p95 for the worst scale on these
+          # runners. Eight milliseconds is far above the noise and still catches a frame that stops
+          # keeping up with the caret (a per-frame syscall, a lost glyph cache, quadratic shaping).
+          HOLONOMY_FRAME_BUDGET_MS: "8"
         run: |
           set -euo pipefail
           python3 - <<'PYTHON'

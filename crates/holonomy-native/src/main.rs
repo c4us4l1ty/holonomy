@@ -1096,10 +1096,11 @@ fn paint_frame(bounds: Bounds<Pixels>, frame: VectorFrame, ink: u32, window: &mu
         for rect in &frame.selection {
             paint_rect(bounds, *rect, 0x719bb8, window);
         }
-        // One path for the whole frame: every glyph shares the ink colour, and a single filled path
-        // costs one paint call instead of one per glyph (thousands of them on a full screen).
-        let mut builder = PathBuilder::fill();
+        // One path per glyph. Merging the whole frame into a single path was measured against the
+        // drill screenshots: it changed text antialiasing without a proven frame-time gain, so the
+        // paint stays exactly the geometry the layout produced.
         for glyph in &frame.glyphs {
+            let mut builder = PathBuilder::fill();
             for contour in &glyph.contours {
                 if let Some((first, rest)) = contour.split_first() {
                     builder.move_to(point(
@@ -1115,9 +1116,9 @@ fn paint_frame(bounds: Bounds<Pixels>, frame: VectorFrame, ink: u32, window: &mu
                     builder.close();
                 }
             }
-        }
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, rgb(ink));
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, rgb(ink));
+            }
         }
         for rect in &frame.decorations {
             paint_rect(bounds, *rect, ink, window);
