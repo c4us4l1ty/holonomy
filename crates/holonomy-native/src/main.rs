@@ -89,6 +89,37 @@ struct NativeHome {
     shortcuts: shortcuts::Shortcuts,
     shortcut_capture: Option<String>,
     shortcut_notice: String,
+    /// Per-frame document layout times in milliseconds, collected only when
+    /// `HOLONOMY_NATIVE_TIMING` is set so the qualification drill can report interactive latency.
+    frame_millis: Vec<f32>,
+}
+
+/// The drill turns this on to measure how long one document frame takes to build. Off by default so
+/// a normal session never pays for the bookkeeping.
+fn timing_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("HOLONOMY_NATIVE_TIMING").is_some())
+}
+
+/// Frame timings are summarised once the window goes away, so the distribution does not depend on
+/// how long the drill waits between captures.
+impl Drop for NativeHome {
+    fn drop(&mut self) {
+        if !timing_enabled() || self.frame_millis.is_empty() {
+            return;
+        }
+        let mut sorted = std::mem::take(&mut self.frame_millis);
+        sorted.sort_by(f32::total_cmp);
+        let pick = |q: f32| sorted[((sorted.len() - 1) as f32 * q).round() as usize];
+        let mean = sorted.iter().sum::<f32>() / sorted.len() as f32;
+        let max = sorted[sorted.len() - 1];
+        eprintln!(
+            "holonomy-frame-stats n={} mean={mean:.2}ms p50={:.2}ms p95={:.2}ms max={max:.2}ms",
+            sorted.len(),
+            pick(0.5),
+            pick(0.95)
+        );
+    }
 }
 
 fn button(id: &'static str, label: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
@@ -181,6 +212,7 @@ impl NativeHome {
             shortcuts: preferences.shortcuts,
             shortcut_capture: None,
             shortcut_notice: String::new(),
+            frame_millis: Vec::new(),
         }
     }
 
@@ -1588,6 +1620,7 @@ impl Render for NativeHome {
                     move |bounds, window, cx| {
                         entity.update(cx, |this, _| {
                             this.bounds = bounds;
+                            let started = std::time::Instant::now();
                             let Some(session) = &mut this.session else {
                                 return VectorFrame::default();
                             };
@@ -1595,13 +1628,18 @@ impl Render for NativeHome {
                                 f32::from(bounds.size.width) - 48.,
                                 f32::from(bounds.size.height) - 48.,
                             );
-                            match session.frame(window.scale_factor()) {
+                            let frame = match session.frame(window.scale_factor()) {
                                 Ok(frame) => frame,
                                 Err(error) => {
                                     this.status = error.to_string();
                                     VectorFrame::default()
                                 }
+                            };
+                            if timing_enabled() {
+                                this.frame_millis
+                                    .push(started.elapsed().as_secs_f32() * 1_000.);
                             }
+                            frame
                         })
                     },
                     move |bounds, frame, window, _| paint_frame(bounds, frame, ink, window),
