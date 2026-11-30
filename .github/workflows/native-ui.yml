@@ -20,6 +20,10 @@ on:
       - "scripts/test-desktop-launch.py"
       - "scripts/qualify-fedora.sh"
       - "scripts/test-run-desktop.py"
+      - "scripts/test-app-icon.py"
+      - "scripts/gen-app-icons.py"
+      - "scripts/install-desktop-entry.sh"
+      - "packaging/linux/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/native-ui.yml"
@@ -53,6 +57,12 @@ jobs:
           set -euo pipefail
           python3 scripts/test-run-desktop.py 2>&1 | tee -a native-check.log
           python3 scripts/test-desktop-launch.py 2>&1 | tee -a native-check.log
+      - name: Test the app icon, desktop entry and installer
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/test-app-icon.py 2>&1 | tee -a native-check.log
       - name: Resolve, format and compile preview
         shell: bash
         run: |

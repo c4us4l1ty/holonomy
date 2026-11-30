@@ -104,6 +104,28 @@ must remain beside the launcher in installed bundles. Missing companions produce
 error, never a silent fallback to the old renderer. For explicit legacy compatibility
 testing only, set `HOLONOMY_LEGACY_GUI=1`. The TUI/CLI is unchanged.
 
+### The window and launcher icon
+
+`icon.svg` is the app icon everywhere the desktop can show it. The window publishes
+`WM_CLASS=Holonomy` and the EWMH `_NET_WM_ICON` property (64 px and 128 px rasters of the
+same artwork), so X11 window lists, taskbars and alt-tab pick it up with nothing installed.
+
+`Icon=`-driven shells — GNOME Shell, KDE, docks — instead resolve an installed desktop
+entry. Install it once at user scope (no sudo, no system packages):
+
+```sh
+./scripts/install-desktop-entry.sh              # ~/.local/share/applications + icons
+./scripts/install-desktop-entry.sh --uninstall  # remove them again
+```
+
+It writes `holonomy.desktop` with an absolute `Exec` to this checkout plus the theme tree
+under `packaging/linux/icons/hicolor`, and is safe to re-run after `git pull`. On Wayland
+this entry is the only route, because a Wayland client cannot publish a window icon itself.
+The rasters are committed; regenerate them from `icon.svg` with `python3
+scripts/gen-app-icons.py` (needs Pillow and an SVG rasterizer), and
+`python3 scripts/test-app-icon.py` checks the artwork, the rasters, the entry and the
+installer still agree.
+
 **Experimental, use test documents:** changing the desktop entry point does not certify
 visual sharpness on your monitor or close the remaining security/platform/parity gates.
 Windows encrypted persistence is still refused. See

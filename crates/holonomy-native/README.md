@@ -96,6 +96,14 @@ for packaging. The chrome draws `assets/mark.svg` instead: the same eye reduced 
 appears in the header and rail lockups, the unlock screen, the empty workspace and
 About.
 
+The desktop sees the same collage, not a placeholder: `src/window_icon.rs` publishes the
+window's `WM_CLASS` and the EWMH `_NET_WM_ICON` property from 64 px and 128 px rasters that
+`scripts/gen-app-icons.py` renders out of `icon.svg`. GPUI 0.2.2 has no window-icon API, so
+the property is written directly from a short-lived worker that waits for the window.
+`Icon=`-driven shells (GNOME, KDE) need the installed entry instead:
+`packaging/linux/holonomy.desktop` plus the hicolor tree, both written by
+`scripts/install-desktop-entry.sh`. Wayland delivers the icon only through that entry.
+
 The result is a recessed document rail, a 40 pt header, compact ghost tools with a
 lit-only-when-active toolbar, a bounded 820 pt writing measure on a shadowed sheet,
 and a centered unlock form. Narrow windows hide the rail and wrap tools; short
