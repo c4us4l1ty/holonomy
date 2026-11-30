@@ -29,7 +29,7 @@ cleanup() {
   rmdir "$library_root/Folder" "$library_root/Created from UI" "$library_root" 2>/dev/null || true
 }
 trap cleanup EXIT
-trap 'xwininfo -root -tree || true; import -window root native-failure.png || true' ERR
+trap 'xwininfo -root -tree || true; import -window root native-failure.png || true; import -window "${window:-root}" native-failure-window.png || true' ERR
 # Select X11 explicitly; hosted CI may also advertise a nonfunctional Wayland display.
 unset WAYLAND_DISPLAY
 export GPUI_X11_SCALE_FACTOR="${GPUI_X11_SCALE_FACTOR:-1}"

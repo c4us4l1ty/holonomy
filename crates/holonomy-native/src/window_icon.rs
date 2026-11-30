@@ -93,8 +93,12 @@ pub fn install() {}
 const WALK_DEPTH: u8 = 3;
 
 /// How long to wait for the window the UI thread is creating, in tenths of a second.
+///
+/// A cold debug start on a loaded hosted runner can spend longer than three seconds
+/// before the toolkit maps its window. Giving up that early left the placeholder icon
+/// in place for the whole session, so the budget outlasts the native drill's own wait.
 #[cfg(target_os = "linux")]
-const WAIT_TENTHS: u8 = 30;
+const WAIT_TENTHS: u8 = 250;
 
 /// The atoms this module needs by name.
 #[cfg(target_os = "linux")]

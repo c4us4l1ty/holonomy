@@ -180,6 +180,7 @@ jobs:
             native-format.patch
             native-smoke*.png
             native-failure.png
+            native-failure-window.png
             native-refused-save.png
             native-busy.png
             native-home*.png
@@ -222,6 +223,7 @@ jobs:
             fedora-runtime.log
             native-smoke*.png
             native-failure.png
+            native-failure-window.png
             native-refused-save.png
             native-busy.png
             native-home*.png
