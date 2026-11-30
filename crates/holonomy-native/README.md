@@ -96,9 +96,11 @@ for packaging. The chrome draws `assets/mark.svg` instead: the same eye reduced 
 it appears in the rail lockup, the unlock screen and the empty workspace.
 
 Settings → About paints the real artwork instead: `chrome::app_icon()` decodes
-`assets/app-icon.png`, the same 256 px PNG the icon theme installs. This GPUI build
-cannot rasterize an SVG at run time, so the bitmap is what keeps the collage's colours
-on screen; `scripts/test-about-icon.py` fails the drill if that image stops painting.
+`assets/app-icon.png`, the same 256 px PNG the icon theme installs, and hands GPUI the
+finished texture (`ImageSource::Render`). This GPUI build cannot rasterize an SVG at run
+time, and its asset-loader route renders nothing for that PNG in this app, so the decoded
+bitmap is what keeps the collage's colours on screen; `scripts/test-about-icon.py` fails
+the drill if that image stops painting.
 
 The desktop sees the same collage, not a placeholder: `src/window_icon.rs` publishes the
 window's `WM_CLASS` and the EWMH `_NET_WM_ICON` property from 64 px and 128 px rasters that

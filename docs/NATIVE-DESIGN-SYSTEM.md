@@ -71,6 +71,11 @@ The artwork appears **once** in the interface, on Settings → About, at 96 pt v
 `chrome::app_icon()`. It is the committed 256 px PNG, because this GPUI build
 cannot rasterize the SVG at run time (`img()` on `icon.svg` produced no pixels)
 and because decoding the bitmap is the only way to keep a collage's colours.
+GPUI's asset-loader route (`img("app-icon.png")`) paints nothing here either: the
+resource is requested but never reaches a frame, and the frontend installs no
+logger to report why. So `chrome::app_icon()` decodes the embedded PNG itself,
+converts it to the premultiplied BGRA a texture wants, and paints
+`ImageSource::Render` — the one image route that resolves synchronously.
 `scripts/test-about-icon.py` measures the real screenshot: saturated artwork
 pixels, roughly square, centred in the page column. A flat mark, a tinted glyph
 or a missing image fails the drill.

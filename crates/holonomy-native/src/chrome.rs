@@ -2,18 +2,22 @@
 //! Everything is compiled in: no filesystem or network asset lookup.
 //! See LICENSES/lucide-ISC.txt and THIRD_PARTY.md.
 use super::{design, NativeHome};
-use gpui::{div, img, prelude::*, px, rgb, svg, AssetSource, Context, SharedString, Window};
+use gpui::{
+    div, img, prelude::*, px, rgb, svg, AssetSource, Context, ImageSource, RenderImage,
+    SharedString, Window,
+};
 use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
 /// The Holonomy app icon vector source (`icon.svg`, 520×520 paper-collage Eye of
 /// Horus). The window mark and the shell chrome use the tinted `MARK` below; this
 /// file is the packaging source of truth.
 pub const APP_ICON: &str = "icon.svg";
 
-/// The same artwork as a 256×256 raster. A tinted `svg()` cannot carry a collage,
-/// and this build's `img()` path cannot rasterize an SVG at run time, so the About
-/// page paints this decoded bitmap through `app_icon()`. `scripts/gen-app-icons.py`
-/// writes it from `icon.svg`; it is byte-identical to the 256 px theme icon.
+/// The same artwork as a 256×256 raster. A tinted `svg()` cannot carry a collage, and
+/// this build cannot decode one at run time, so the About page hands GPUI a
+/// pre-decoded texture (`app_icon_texture()`). `scripts/gen-app-icons.py` writes it
+/// from `icon.svg`; it is byte-identical to the 256 px theme icon.
 pub const APP_ICON_PNG: &str = "app-icon.png";
 
 /// Monochrome Eye of Horus (`mark.svg`, 24×24) drawn through the tinted `svg()`
@@ -177,15 +181,52 @@ pub fn mark(size: f32, ink: u32) -> impl IntoElement {
         .text_color(rgb(ink))
 }
 
-/// The real product artwork, painted as a decoded bitmap.
+/// The real product artwork, painted as a decoded texture.
 ///
-/// `svg()` only paints a tinted mask, which would flatten the collage, and this
-/// build's `img()` cannot rasterize an SVG at run time — so the About page feeds it
-/// the committed 256 px PNG from the asset source. Nothing else in the shell paints
-/// it: one full-colour surface, on the one page that is about the product itself.
+/// `svg()` only paints a tinted mask, which would flatten the collage, and the
+/// asset-loader route (`img("app-icon.png")`) paints nothing in this app: the
+/// request never reaches the screen and this build installs no logger to say why.
+/// A `RenderImage` built here is handed over already decoded, so the only step left
+/// is the one every glyph already uses — upload the texture and paint it.
 pub fn app_icon(size: f32) -> impl IntoElement {
-    // The PNG already carries the squircle's transparent corners.
-    img(APP_ICON_PNG).size(px(size)).flex_shrink_0()
+    img(ImageSource::Render(app_icon_texture())).size(px(size)).flex_shrink_0()
+}
+
+/// One colour channel, premultiplied against its alpha, as textures are stored.
+fn premultiplied(channel: u8, alpha: u32) -> u8 {
+    (u32::from(channel) * alpha / 255) as u8
+}
+
+/// The artwork as GPUI wants it: premultiplied BGRA, decoded once and cached.
+fn app_icon_texture() -> Arc<RenderImage> {
+    static TEXTURE: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    TEXTURE
+        .get_or_init(|| {
+            let decoded = image::load_from_memory_with_format(
+                include_bytes!("../assets/app-icon.png"),
+                image::ImageFormat::Png,
+            )
+            .expect("the embedded app icon is a PNG this build can decode")
+            .into_rgba8();
+            let (width, height) = decoded.dimensions();
+            let mut pixels = decoded.into_raw();
+            for pixel in pixels.chunks_exact_mut(4) {
+                let alpha = u32::from(pixel[3]);
+                let red = premultiplied(pixel[0], alpha);
+                let green = premultiplied(pixel[1], alpha);
+                let blue = premultiplied(pixel[2], alpha);
+                pixel[0] = blue;
+                pixel[1] = green;
+                pixel[2] = red;
+            }
+            // `Frame` only ever carries an `RgbaImage`, so the buffer keeps that type
+            // while its bytes are the BGRA above — exactly what `swap_rgba_pa_to_bgra`
+            // leaves behind in GPUI's own loader.
+            let buffer = image::ImageBuffer::from_raw(width, height, pixels)
+                .expect("the decoded buffer keeps its dimensions");
+            Arc::new(RenderImage::new([image::Frame::new(buffer)]))
+        })
+        .clone()
 }
 
 /// Brand lockup: app mark plus wordmark, used at the top of the rail and on Home.
@@ -341,13 +382,17 @@ mod tests {
     #[test]
     fn about_page_paints_the_raster_artwork() {
         let bytes = Icons.load(APP_ICON_PNG).unwrap().unwrap();
-        // A real PNG with the committed square size: the decoder in `img()` rejects
-        // anything else, which is exactly how the About page once rendered nothing.
+        // A real PNG with the committed square size: `app_icon_texture()` rejects
+        // anything else at startup, and the drill would find no artwork on About.
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
         let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
         assert_eq!((width, height), (256, 256));
         assert!(bytes.len() > 32 * 1024, "the collage needs real bytes");
+        // The screen decodes these bytes itself; prove the decoder accepts them.
+        let decoded =
+            image::load_from_memory_with_format(&bytes[..], image::ImageFormat::Png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (256, 256));
         // Same artwork as the freedesktop 256 px theme icon, byte for byte, so the
         // dock, the window and the About page can never drift apart.
         assert_eq!(
@@ -363,6 +408,12 @@ mod tests {
         // The tinted mark stays the chrome glyph; the raster is only for About.
         assert_ne!(APP_ICON, APP_ICON_PNG);
         assert_ne!(MARK, APP_ICON_PNG);
+        // The texture the About page paints is that image, once, at its own size.
+        let texture = app_icon_texture();
+        assert_eq!(texture.frame_count(), 1);
+        let size = texture.size(0);
+        assert_eq!((size.width.0, size.height.0), (256, 256));
+        assert_eq!(texture.as_bytes(0).unwrap().len(), 256 * 256 * 4);
     }
 
     #[test]

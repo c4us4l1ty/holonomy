@@ -2610,6 +2610,7 @@ dependencies = [
  "holonomy-seal",
  "holonomy-shell",
  "holonomy-text",
+ "image",
  "x11rb",
  "zeroize",
 ]
