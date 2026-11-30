@@ -2611,6 +2611,7 @@ dependencies = [
  "holonomy-shell",
  "holonomy-text",
  "image",
+ "smallvec",
  "x11rb",
  "zeroize",
 ]

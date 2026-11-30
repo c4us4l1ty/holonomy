@@ -189,15 +189,12 @@ pub fn mark(size: f32, ink: u32) -> impl IntoElement {
 /// A `RenderImage` built here is handed over already decoded, so the only step left
 /// is the one every glyph already uses — upload the texture and paint it.
 pub fn app_icon(size: f32) -> impl IntoElement {
-    img(ImageSource::Render(app_icon_texture())).size(px(size)).flex_shrink_0()
+    img(ImageSource::Render(app_icon_texture()))
+        .size(px(size))
+        .flex_shrink_0()
 }
 
-/// One colour channel, premultiplied against its alpha, as textures are stored.
-fn premultiplied(channel: u8, alpha: u32) -> u8 {
-    (u32::from(channel) * alpha / 255) as u8
-}
-
-/// The artwork as GPUI wants it: premultiplied BGRA, decoded once and cached.
+/// The artwork as GPUI wants it: BGRA, decoded once and cached.
 fn app_icon_texture() -> Arc<RenderImage> {
     static TEXTURE: OnceLock<Arc<RenderImage>> = OnceLock::new();
     TEXTURE
@@ -210,21 +207,16 @@ fn app_icon_texture() -> Arc<RenderImage> {
             .into_rgba8();
             let (width, height) = decoded.dimensions();
             let mut pixels = decoded.into_raw();
+            // GPUI's own PNG loader does exactly this and nothing else (`swap(0, 2)`):
+            // the alpha stays straight, only the colour byte order changes. `Frame`
+            // only carries an `RgbaImage`, so the type stays and the bytes move.
             for pixel in pixels.chunks_exact_mut(4) {
-                let alpha = u32::from(pixel[3]);
-                let red = premultiplied(pixel[0], alpha);
-                let green = premultiplied(pixel[1], alpha);
-                let blue = premultiplied(pixel[2], alpha);
-                pixel[0] = blue;
-                pixel[1] = green;
-                pixel[2] = red;
+                pixel.swap(0, 2);
             }
-            // `Frame` only ever carries an `RgbaImage`, so the buffer keeps that type
-            // while its bytes are the BGRA above — exactly what `swap_rgba_pa_to_bgra`
-            // leaves behind in GPUI's own loader.
             let buffer = image::ImageBuffer::from_raw(width, height, pixels)
                 .expect("the decoded buffer keeps its dimensions");
-            Arc::new(RenderImage::new([image::Frame::new(buffer)]))
+            let frame = image::Frame::new(buffer);
+            Arc::new(RenderImage::new(smallvec::smallvec![frame]))
         })
         .clone()
 }
