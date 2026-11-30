@@ -369,11 +369,12 @@ impl NativeHome {
             self.status = error.to_string();
             return false;
         }
-        let result = self
-            .session
-            .as_mut()
-            .map_or(Ok(()), |session| session.prepare_close());
-        match result {
+        let Some(session) = self.session.as_mut() else {
+            // Nothing is open: there is nothing to commit and nothing to report. Claiming a save
+            // here used to overwrite the status line on Home and Settings.
+            return true;
+        };
+        match session.prepare_close() {
             Ok(()) => {
                 self.save_failure = None;
                 self.status = "Saved to an authenticated witness.".into();
@@ -623,11 +624,12 @@ impl NativeHome {
         }
         if let Some(session) = &mut self.session {
             match session.selected_text() {
-                Ok(text) => {
+                Ok(mut text) => {
                     if !text.is_empty() {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
                         self.status =
                             "PLAINTEXT EGRESS: selection copied to the system clipboard.".into();
+                        text.zeroize();
                         if cut {
                             self.apply(Intent::DeleteSelection);
                         }
@@ -1866,7 +1868,7 @@ impl Render for NativeHome {
             let selected = self
                 .session
                 .as_ref()
-                .is_some_and(|s| s.path() == entry.path);
+                .is_some_and(|s| library::same_document(s.path(), &entry.path));
             let label = entry
                 .path
                 .file_name()
