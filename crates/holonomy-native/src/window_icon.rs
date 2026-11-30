@@ -20,6 +20,10 @@
 use x11rb::connection::Connection as _;
 #[cfg(target_os = "linux")]
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode, Window};
+// `change_property*` are the typed helpers, which live on the wrapper trait rather than on
+// `xproto::ConnectionExt` (that one carries the generated requests).
+#[cfg(target_os = "linux")]
+use x11rb::wrapper::ConnectionExt as _;
 
 /// Window-manager class, desktop-entry `StartupWMClass`, and the `Icon=` stem.
 pub const APP_ID: &str = "Holonomy";
