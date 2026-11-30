@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ICON_SVG = ROOT / 'crates/holonomy-native/assets/icon.svg'
+CRATE = ROOT / 'crates/holonomy-native'
 WINDOW_ICON_RS = ROOT / 'crates/holonomy-native/src/window_icon.rs'
 DESKTOP = ROOT / 'packaging/linux/holonomy.desktop'
 THEME = ROOT / 'packaging/linux/icons/hicolor'
@@ -76,6 +77,22 @@ class AppIconTests(unittest.TestCase):
             colours = {pixels[offset:offset + 3] for offset in range(0, len(pixels), 4)
                        if pixels[offset + 3] == 255}
             self.assertGreater(len(colours), 64, f'{path.name} lost the collage')
+
+    def test_about_page_raster_is_the_theme_icon(self):
+        # The About page paints this bitmap through `img()`; it must be the same
+        # artwork the dock installs, or the in-app icon and the shell icon drift.
+        in_app = ROOT / 'crates/holonomy-native/assets/app-icon.png'
+        self.assertTrue(in_app.is_file(), 'missing the in-app About icon raster')
+        self.assertEqual(in_app.read_bytes(),
+                         (THEME / '256x256/apps/holonomy.png').read_bytes(),
+                         'the About raster and the 256px theme icon must not drift apart')
+        width, height, depth, colour = png_size(in_app)
+        self.assertEqual((width, height), (256, 256))
+        self.assertEqual(depth, 8)
+        self.assertEqual(colour, 6, 'the About raster must keep its alpha channel')
+        self.assertIn('"../assets/app-icon.png"',
+                      (CRATE / 'src/chrome.rs').read_text(),
+                      'chrome.rs must embed the About raster')
 
     def test_icon_theme_covers_every_installed_size(self):
         for size in THEME_SIZES:

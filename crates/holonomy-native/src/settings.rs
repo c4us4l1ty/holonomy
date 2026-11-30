@@ -177,15 +177,9 @@ pub fn render(
     if compact {
         rail = rail.w_full().h_auto().flex_row().flex_wrap();
     } else {
-        rail = rail.child(div().flex_1()).child(
-            div()
-                .px(px(8.))
-                .py(px(6.))
-                .text_size(px(11.))
-                .line_height(px(15.))
-                .text_color(rgb(palette.muted))
-                .child(format!("Holonomy {}", env!("CARGO_PKG_VERSION"))),
-        );
+        // The version sits in the window footer, where the workspace keeps its
+        // status line, instead of floating under the last category.
+        rail = rail.child(div().flex_1());
     }
     // Definite width matters: auto margins plus percentage descendants otherwise
     // resolve against intrinsic text widths instead of the page column.
@@ -620,7 +614,9 @@ pub fn render(
                         .items_center()
                         .gap_3()
                         .py(px(24.))
-                        .child(chrome::mark(72., palette.ink))
+                        // The product's own artwork, at icon size: this is the one page
+                        // that is about the app, so it shows the icon the dock shows.
+                        .child(chrome::app_icon(96.))
                         .child(
                             div()
                                 .text_size(px(20.))
@@ -712,7 +708,13 @@ pub fn render(
                 .flex()
                 .flex_col()
                 .bg(rgb(palette.page))
-                .child(scroll),
+                .child(scroll)
+                .child(chrome::status_bar(
+                    "Changes apply immediately.".to_string(),
+                    format!("Holonomy {}", env!("CARGO_PKG_VERSION")),
+                    true,
+                    owner.dark,
+                )),
         );
     } else {
         root = root.child(rail).child(
@@ -725,7 +727,13 @@ pub fn render(
                 .flex_col()
                 .bg(rgb(palette.page))
                 .child(header_bar)
-                .child(scroll),
+                .child(scroll)
+                .child(chrome::status_bar(
+                    "Changes apply immediately.".to_string(),
+                    format!("Holonomy {}", env!("CARGO_PKG_VERSION")),
+                    false,
+                    owner.dark,
+                )),
         );
     }
     root.into_any_element()

@@ -2,14 +2,19 @@
 //! Everything is compiled in: no filesystem or network asset lookup.
 //! See LICENSES/lucide-ISC.txt and THIRD_PARTY.md.
 use super::{design, NativeHome};
-use gpui::{div, prelude::*, px, rgb, svg, AssetSource, Context, SharedString, Window};
+use gpui::{div, img, prelude::*, px, rgb, svg, AssetSource, Context, SharedString, Window};
 use std::borrow::Cow;
 
-/// The Holonomy app icon (`icon.svg`, 520×520 paper-collage Eye of Horus).
-/// It is full-colour artwork and is packaged with the binary; the chrome does not
-/// paint it, because a tinted glyph cannot carry the collage and an untinted image
-/// would fight the neutral shell. The window mark is `MARK` below.
+/// The Holonomy app icon vector source (`icon.svg`, 520×520 paper-collage Eye of
+/// Horus). The window mark and the shell chrome use the tinted `MARK` below; this
+/// file is the packaging source of truth.
 pub const APP_ICON: &str = "icon.svg";
+
+/// The same artwork as a 256×256 raster. A tinted `svg()` cannot carry a collage,
+/// and this build's `img()` path cannot rasterize an SVG at run time, so the About
+/// page paints this decoded bitmap through `app_icon()`. `scripts/gen-app-icons.py`
+/// writes it from `icon.svg`; it is byte-identical to the 256 px theme icon.
+pub const APP_ICON_PNG: &str = "app-icon.png";
 
 /// Monochrome Eye of Horus (`mark.svg`, 24×24) drawn through the tinted `svg()`
 /// path, so the chrome mark follows the theme exactly like the Lucide glyphs.
@@ -37,7 +42,9 @@ pub mod icons {
     pub const LOCK: u8 = 16;
     pub const COPY: u8 = 17;
     pub const RESTORE: u8 = 18;
-    pub const COUNT: u8 = 19;
+    pub const ARROW_UP: u8 = 19;
+    pub const REFRESH_CW: u8 = 20;
+    pub const COUNT: u8 = 21;
 }
 
 pub struct Icons;
@@ -108,6 +115,14 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/restore.svg",
         include_bytes!("../assets/icons/restore.svg"),
     ),
+    (
+        "icons/arrow-up.svg",
+        include_bytes!("../assets/icons/arrow-up.svg"),
+    ),
+    (
+        "icons/refresh-cw.svg",
+        include_bytes!("../assets/icons/refresh-cw.svg"),
+    ),
 ];
 
 impl AssetSource for Icons {
@@ -117,6 +132,11 @@ impl AssetSource for Icons {
         }
         if path == MARK {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/mark.svg"))));
+        }
+        if path == APP_ICON_PNG {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/app-icon.png"
+            ))));
         }
         Ok(ICONS
             .iter()
@@ -130,7 +150,7 @@ impl AssetSource for Icons {
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
             .collect();
-        for asset in [APP_ICON, MARK] {
+        for asset in [APP_ICON, APP_ICON_PNG, MARK] {
             if asset.starts_with(path) {
                 names.push(SharedString::from(asset));
             }
@@ -155,6 +175,17 @@ pub fn mark(size: f32, ink: u32) -> impl IntoElement {
         .size(px(size))
         .flex_shrink_0()
         .text_color(rgb(ink))
+}
+
+/// The real product artwork, painted as a decoded bitmap.
+///
+/// `svg()` only paints a tinted mask, which would flatten the collage, and this
+/// build's `img()` cannot rasterize an SVG at run time — so the About page feeds it
+/// the committed 256 px PNG from the asset source. Nothing else in the shell paints
+/// it: one full-colour surface, on the one page that is about the product itself.
+pub fn app_icon(size: f32) -> impl IntoElement {
+    // The PNG already carries the squircle's transparent corners.
+    img(APP_ICON_PNG).size(px(size)).flex_shrink_0()
 }
 
 /// Brand lockup: app mark plus wordmark, used at the top of the rail and on Home.
@@ -210,6 +241,64 @@ pub fn controls(ink: u32, window: &Window, cx: &mut Context<NativeHome>) -> gpui
     controls
 }
 
+/// Truncate a label to a character budget with a real ellipsis.
+///
+/// A truncated `nowrap` label measures as its ellipsis glyph in this GPUI build, so a
+/// rail row whose text overflows simply clips mid-word. The rail therefore elides the
+/// filename itself, keeping both ends of a long name readable.
+pub fn elide(text: &str, budget: usize) -> String {
+    let count = text.chars().count();
+    if count <= budget || budget < 7 {
+        return text.to_string();
+    }
+    let keep = budget.saturating_sub(1);
+    let head = keep.div_ceil(2);
+    let tail = keep - head;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text
+        .chars()
+        .skip(count.saturating_sub(tail))
+        .collect::<String>();
+    format!("{start}…{end}")
+}
+
+/// Character budget for a 13 pt rail label at `width`: the rail's 20 pt padding, the
+/// row's 16 pt padding, the 18 pt glyph and its 9 pt gap, at roughly 6.9 pt per
+/// character. Floored so a narrow rail still shows a recognisable head and tail.
+pub fn rail_char_budget(width: f32) -> usize {
+    let text = (width - 63.).max(48.);
+    ((text / 6.9) as usize).max(9)
+}
+
+/// The 30 pt footer shared by the workspace and Settings: a muting event line on the
+/// left, a scale/identity hint on the right. One builder so both screens agree.
+pub fn status_bar(left: String, right: String, compact: bool, dark: bool) -> gpui::Div {
+    let palette = design::Palette::new(dark);
+    div()
+        .h(px(design::shell::STATUS_H))
+        .flex_shrink_0()
+        .px(px(if compact { 12. } else { 16. }))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .border_t_1()
+        .border_color(palette.hairline())
+        .text_size(px(11.))
+        .line_height(px(15.))
+        .text_color(rgb(palette.muted))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(left),
+        )
+        .child(div().flex_shrink_0().whitespace_nowrap().child(right))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,7 +320,8 @@ mod tests {
     #[test]
     fn named_icon_kinds_stay_in_sync_with_the_table() {
         assert_eq!(usize::from(icons::COUNT), ICONS.len());
-        assert_eq!(icons::RESTORE, icons::COUNT - 1);
+        assert_eq!(icons::REFRESH_CW, icons::COUNT - 1);
+        assert_eq!(icons::ARROW_UP + 1, icons::REFRESH_CW);
     }
 
     #[test]
@@ -246,6 +336,53 @@ mod tests {
             .unwrap()
             .iter()
             .any(|name| name.as_ref() == MARK));
+    }
+
+    #[test]
+    fn about_page_paints_the_raster_artwork() {
+        let bytes = Icons.load(APP_ICON_PNG).unwrap().unwrap();
+        // A real PNG with the committed square size: the decoder in `img()` rejects
+        // anything else, which is exactly how the About page once rendered nothing.
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+        assert_eq!((width, height), (256, 256));
+        assert!(bytes.len() > 32 * 1024, "the collage needs real bytes");
+        // Same artwork as the freedesktop 256 px theme icon, byte for byte, so the
+        // dock, the window and the About page can never drift apart.
+        assert_eq!(
+            &bytes[..],
+            include_bytes!("../../../packaging/linux/icons/hicolor/256x256/apps/holonomy.png")
+                .as_slice()
+        );
+        assert!(Icons
+            .list("app-icon")
+            .unwrap()
+            .iter()
+            .any(|name| name.as_ref() == APP_ICON_PNG));
+        // The tinted mark stays the chrome glyph; the raster is only for About.
+        assert_ne!(APP_ICON, APP_ICON_PNG);
+        assert_ne!(MARK, APP_ICON_PNG);
+    }
+
+    #[test]
+    fn rail_labels_elide_between_both_ends() {
+        assert_eq!(elide("notes.wavefunction", 24), "notes.wavefunction");
+        let short = elide("native-smoke.wavefunction", 18);
+        assert_eq!(short.chars().count(), 18);
+        assert!(short.contains('…'));
+        assert!(short.starts_with("native-"));
+        assert!(short.ends_with("wavefunction") || short.ends_with("n"));
+        // Too narrow to elide meaningfully: show the head instead of one glyph.
+        assert_eq!(elide("abcdefghij", 3), "abcdefghij");
+    }
+
+    #[test]
+    fn rail_budgets_shrink_with_the_rail() {
+        assert!(rail_char_budget(260.) > rail_char_budget(180.));
+        assert!(rail_char_budget(80.) >= 9);
+        // The default 186 pt rail leaves room for the fixture's document name.
+        assert!(rail_char_budget(186.) >= 17);
     }
 
     #[test]

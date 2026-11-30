@@ -16,8 +16,8 @@ The app mark (`icon.svg`) is Holonomy's own artwork, not upstream material.
   variants and sizes, menu rows/labels/rules, cards, items, fields, toolbars,
   segmented controls, toggle chips, badges, keyboard hints, toasts, dialogs,
   scrim, empty states and navigation rows.
-- `chrome.rs`: embedded Lucide SVG asset source, the full-colour Holonomy app mark
-  and native window actions.
+- `chrome.rs`: embedded Lucide SVG asset source, the Holonomy app mark and the
+  About page's raster artwork, plus native window actions and the shared footer.
 - `motion.rs`: keyed switch thumb easing. Timing state never contains document data.
 - Screens own navigation, text/IME, selection, focus, save fences and event handlers.
   They compose tokens and builders; they never invent a colour, radius or shadow.
@@ -62,18 +62,26 @@ Two files, two jobs.
 
 `icon.svg` (520 × 520, squircle-clipped paper-collage Eye of Horus) is the
 product icon: the repository-root copy is the release/packaging asset, and
-`assets/icon.svg` is embedded so window and bundle tooling can reach it. The
-chrome does **not** paint it. A tinted glyph cannot carry a collage, and an
-untinted image would be the only full-colour surface in an otherwise neutral
-shell — measured, `img()` on it produced no pixels in the running app.
+`assets/icon.svg` is embedded so window and bundle tooling can reach it.
+`scripts/gen-app-icons.py` derives the X11 rasters, the freedesktop theme PNGs and
+`assets/app-icon.png` from it, and `scripts/test-app-icon.py` fails if any of them
+drift apart.
 
-`mark.svg` (24 × 24, single-colour wedge-eye, `currentColor`) is therefore the
-chrome mark, drawn through the same tinted `svg()` path as the Lucide glyphs, so
-it follows `palette.ink` in both themes. `chrome::mark(size, ink)` draws it and
+The artwork appears **once** in the interface, on Settings → About, at 96 pt via
+`chrome::app_icon()`. It is the committed 256 px PNG, because this GPUI build
+cannot rasterize the SVG at run time (`img()` on `icon.svg` produced no pixels)
+and because decoding the bitmap is the only way to keep a collage's colours.
+`scripts/test-about-icon.py` measures the real screenshot: saturated artwork
+pixels, roughly square, centred in the page column. A flat mark, a tinted glyph
+or a missing image fails the drill.
+
+`mark.svg` (24 × 24, single-colour wedge-eye, `currentColor`) is the chrome mark,
+drawn through the same tinted `svg()` path as the Lucide glyphs, so it follows
+`palette.ink` in both themes. `chrome::mark(size, ink)` draws it and
 `chrome::brand(size, dark)` locks it up with the wordmark. It appears at 18 pt in
-the header and rail lockups, 44 pt on the unlock screen, 56 pt in the empty
-workspace and 72 pt on the About page. Both files carry an embedded-asset test
-(`chrome::tests`) that asserts they are script- and reference-free.
+the rail lockup and on the unlock screen at 44 pt and in the empty workspace at
+56 pt. Both SVGs carry an embedded-asset test (`chrome::tests`) that asserts they
+are script- and reference-free.
 
 ## Advertised shortcuts
 
@@ -95,6 +103,28 @@ meaningful for the rest of the crate. Nothing here adds database tags, remote im
 plaintext previews, translucent-window patches or updates. The existing input
 routing and IME/save/wipe guards are retained. No framework fork, JavaScript
 runtime or second GUI toolkit is introduced.
+
+## Window chrome
+
+The 40 pt band above the page belongs to the window, not to the page:
+
+- Workspace: the rail toggle on the left, a drag area, then the surface actions
+  (`+`, view, search, `…`) and the window trio. Settings: the same band with only
+  the drag area and the trio; its back arrow lives in the rail.
+- Nothing in this band repeats what the page says. The page names itself once —
+  `Documents` on Home, the filename above the editor toolbar, the category on a
+  Settings page — so the header carries no breadcrumb, no second app mark and no
+  title. The previous build drew the app mark twice, the collapse control twice,
+  `New document` twice and the open filename twice, all within one screen.
+- One action has one home: the rail toggle is the chrome's, `New document` is the
+  action group's, Home is the rail's folder row, and the rail header is the app
+  lockup and nothing else.
+- Both band and footer are shared code: `chrome::controls()` for the trio and
+  `chrome::status_bar()` for the 30 pt footer (event line left, scale or version
+  right), so the workspace and Settings cannot drift apart.
+- Rail rows are elided by `chrome::elide()` from `chrome::rail_char_budget()`: this
+  GPUI build clips a truncated `nowrap` label instead of drawing an ellipsis, so a
+  long document name is shortened between its ends rather than cut mid-word.
 
 ## Layout constraints
 
@@ -118,6 +148,9 @@ wrapping a lone red chip onto a second line.
 
 Native CI exercises encrypted edit/save/reopen/crash recovery, same-window
 Settings and wipe, failed-save close, real menus and switch clicks, and screenshot
-card alignment at 1/1.25/1.5/1.75/2 scale on X11. Fedora 44/45 run the same shipped
+card alignment at 1/1.25/1.5/1.75/2 scale on X11. It also measures the Settings
+cards against each other (`scripts/test-settings-layout.py`) and the About artwork
+against its expected size and column centre (`scripts/test-about-icon.py`), so a
+card that drifts out of the column or an icon that stops painting fails the run. Fedora 44/45 run the same shipped
 binaries at 1/2 scale without a compiler. Inspect actual native screenshots; passing
 behavioural tests is not a pixel-parity, Wayland or hardware-GPU certification.

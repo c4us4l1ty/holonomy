@@ -309,6 +309,8 @@ shot native-settings-privacy.png
 xdotool key Down
 sleep 0.3
 shot native-settings-about.png
+# The About hero must show the product artwork, not the tinted chrome mark.
+python3 scripts/test-about-icon.py native-settings-about.png "$GPUI_X11_SCALE_FACTOR"
 xdotool key Escape
 wait_title '^Holonomy Native$' 15
 kill -0 "$app_pid"
