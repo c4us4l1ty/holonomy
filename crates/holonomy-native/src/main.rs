@@ -624,12 +624,13 @@ impl NativeHome {
         }
         if let Some(session) = &mut self.session {
             match session.selected_text() {
-                Ok(mut text) => {
+                // `selected_text` hands back a zeroizing buffer, so the copy is cleared when this
+                // arm ends even though the clipboard now holds plaintext by design.
+                Ok(text) => {
                     if !text.is_empty() {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
                         self.status =
                             "PLAINTEXT EGRESS: selection copied to the system clipboard.".into();
-                        text.zeroize();
                         if cut {
                             self.apply(Intent::DeleteSelection);
                         }

@@ -156,6 +156,9 @@ impl Preferences {
         text
     }
 
+    /// Test-only entry point: production saves go through [`Preferences::save`], which skips
+    /// rewrites of unchanged text.
+    #[cfg(test)]
     fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
         self.save_text(path, &self.render())
     }
