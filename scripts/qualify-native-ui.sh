@@ -38,6 +38,49 @@ export HOLONOMY_NATIVE_TIMING="${HOLONOMY_NATIVE_TIMING:-1}"
 target/debug/holonomy-gui "$HOLONOMY_NATIVE_SMOKE_PATH" &
 app_pid=$!
 window=$(timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native$' | head -1)
+# A title is not identity: without a published icon and class a taskbar or dock paints a
+# generic placeholder next to the window. The icon is written by a short-lived worker thread
+# that waits for this same window, so poll for it instead of racing the first frame.
+wait_property() {
+  local name="$1" pattern="$2" deadline=$((SECONDS + 20))
+  shift 2
+  while (( SECONDS < deadline )); do
+    if xprop -id "$window" -notype "$@" "$name" 2>/dev/null | grep -qE -- "$pattern"; then
+      echo "window published $name matching $pattern"
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "window never published $name matching '$pattern'; last value:" >&2
+  { xprop -id "$window" -notype "$@" "$name" | head -c 200; } >&2 || true
+  echo >&2
+  return 1
+}
+# The EWMH icon. Newer `xprop` releases draw `_NET_WM_ICON` as a picture instead of printing the
+# CARDINAL words, and both are orders of magnitude larger than the one-line "not found" a window
+# without the property prints. When the words are printed, the first two are the 64 px image.
+wait_window_icon() {
+  local deadline=$((SECONDS + 20)) value='' bytes
+  while (( SECONDS < deadline )); do
+    value=$(xprop -id "$window" -notype -f _NET_WM_ICON 32c _NET_WM_ICON 2>/dev/null || true)
+    bytes=${#value}
+    if (( bytes > 1024 )) && [[ "$value" != *'not found'* ]]; then
+      if [[ "$value" == *'_NET_WM_ICON'*'= 64, 64,'* ]]; then
+        echo "window published _NET_WM_ICON = 64, 64, …"
+      else
+        echo "window published _NET_WM_ICON as a rendered icon ($bytes bytes of xprop output)"
+      fi
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "the window never published _NET_WM_ICON ($bytes bytes of xprop output):" >&2
+  printf '%s\n' "${value:0:200}" >&2
+  return 1
+}
+wait_window_icon
+# The class the desktop entry's StartupWMClass must match for grouping.
+wait_property WM_CLASS 'Holonomy'
 # Query the known application window rather than walking the X11 tree. Clipboard
 # helper windows can disappear during X_QueryTree and make xdotool search fail
 # with BadWindow even when Holonomy is healthy. Keep a bounded, liveness-checked wait.

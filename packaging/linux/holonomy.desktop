@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Holonomy
+GenericName=Encrypted Notes
+Comment=Local encrypted notes in a native GPUI workspace
+# `Icon` is a theme name, not a path: it resolves through hicolor/apps/holonomy.png.
+Icon=holonomy
+# `scripts/install-desktop-entry.sh` rewrites this line to the absolute launcher path.
+Exec=holonomy %U
+Terminal=false
+Categories=Utility;Office;TextEditor;
+Keywords=holonomy;notes;encrypted;wavefunction;
+StartupNotify=true
+# Must equal the window's app id/WM_CLASS (`window_icon::APP_ID`) or the shell opens a
+# second dock entry instead of joining the running window.
+StartupWMClass=Holonomy

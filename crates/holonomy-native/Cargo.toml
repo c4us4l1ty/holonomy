@@ -24,6 +24,11 @@ holonomy-text = { path = "../holonomy-text" }
 zeroize.workspace = true
 gpui = { version = "=0.2.2", optional = true }
 
+# Linux window identity: the EWMH `_NET_WM_ICON` channel GPUI 0.2.2 does not expose.
+# Already in the graph through GPUI itself, so this adds no new packages.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+
 [[bin]]
 name = "holonomy-native"
 path = "src/main.rs"

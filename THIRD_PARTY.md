@@ -43,7 +43,10 @@ fails the build rather than the audit.
 
 The opt-in `holonomy-native` migration introduces GPUI 0.2.2 as a pinned registry
 dependency (Apache-2.0), not a dependency on the Quiet MD application. No Quiet MD
-code or assets are copied. Its source is reference material only.
+code or assets are copied. Its source is reference material only. The window icon is
+written over `x11rb` 0.13 (MIT OR Apache-2.0), named directly on Linux because GPUI 0.2.2
+exposes no window-icon API; it was already resolved in the graph through GPUI, so the lock
+file gains no new package and no source is copied.
 
 For this experimental frontend, rule 4 above has one explicit, temporary exception:
 `[patch.crates-io].xattr` points to the vendored 0.2.3 compatibility fix. GPUI's
