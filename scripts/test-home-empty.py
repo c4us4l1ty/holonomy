@@ -58,6 +58,10 @@ def alike(a, b, tolerance):
     return all(abs(a[i] - b[i]) <= tolerance for i in range(3))
 
 
+# The last capture's geometry, appended to a failing annotation so one run explains itself.
+LAST_GEOMETRY = ''
+
+
 class NotPainted(Exception):
     """The capture is still a single flat frame: the window has not drawn yet."""
 
@@ -159,6 +163,18 @@ def controls(pixels, width, height, x0, x1, background, scale):
     return rects
 
 
+def describe(left, width, height, ground, found, rects, scale):
+    """One line of geometry, small enough for an annotation, complete enough to debug by."""
+    def box(row):
+        return f'{row[0]}-{row[1]}:{row[2]}-{row[3]}'
+
+    bands = ' '.join(f'{top}-{bottom}' for top, bottom in found[:12])
+    return (
+        f'capture {width}x{height} scale {scale} page from x={left} ground {ground}; '
+        f'ink bands {bands}; controls {" ".join(box(row) for row in rects[:12])}'
+    )
+
+
 def check(path, scale):
     pixels, width, height = load(path)
     colours = distinct_colours(pixels, width, height)
@@ -176,6 +192,8 @@ def check(path, scale):
     content_centre = (left + width) / 2.0
 
     # Everything drawn on the page, banded by row, so text and controls can be separated.
+    global LAST_GEOMETRY
+    LAST_GEOMETRY = ''
     inked = {}
     for y in range(int(height * 0.04), int(height * 0.96)):
         xs = [
@@ -192,6 +210,7 @@ def check(path, scale):
     # pair rather than a single button, so controls are grouped by the rows they share and
     # the group's span is what must be centred.
     rects = controls(pixels, width, height, left, width, ground, scale)
+    LAST_GEOMETRY = describe(left, width, height, ground, found, rects, scale)
     assert rects, 'no button on the page: the empty state did not paint'
     groups = []
     for rect in sorted(rects):
@@ -207,13 +226,31 @@ def check(path, scale):
                 min(merged[2], group[2]), max(merged[3], group[3]),
             ]
         groups.append(merged)
+    # The action row is the group that has a paragraph above it. Chrome sits at the top of
+    # the page and has nothing above it, so it cannot be mistaken for the empty state even
+    # when the stack has drifted off the centre line (which the centring check reports).
+    def span_of(band):
+        rows_here = [y for y in range(band[0], band[1] + 1) if y in inked]
+        return (
+            min(inked[y][0] for y in rows_here),
+            max(inked[y][1] for y in rows_here),
+        )
+
+    def has_paragraph_above(group):
+        above = [band for band in found if band[1] <= group[0] - 2]
+        if not above:
+            return False
+        band = above[-1]
+        x0, x1 = span_of(band)
+        return x1 - x0 >= 100 * scale and band[1] - band[0] + 1 >= 3
+
+    candidates = [group for group in groups if has_paragraph_above(group)]
+    assert candidates, 'no action row under a paragraph'
     centred = [
-        group for group in groups
+        group for group in candidates
         if abs((group[2] + group[3]) / 2.0 - content_centre) <= CENTRE_TOLERANCE + 5 * scale
     ]
-    # When nothing is centred the stack has drifted, and that is what the centring check
-    # below must report: fall back to the widest group so the anchor still exists.
-    action = max(centred or groups, key=lambda group: group[3] - group[2])
+    action = max(centred or candidates, key=lambda group: group[3] - group[2])
     ring = int(RING_PT * scale)
     action_top = action[0] - ring
     action_bottom = action[1] + ring
@@ -311,5 +348,5 @@ if __name__ == '__main__':
     except AssertionError as failure:
         # A drill's stdout is only readable to someone signed in to the run. An error
         # annotation is readable from the API, so the measured numbers survive the failure.
-        print(f'::error::HOLONOMY_HOME_EMPTY {failure}')
+        print(f'::error::HOLONOMY_HOME_EMPTY {failure} | {LAST_GEOMETRY}')
         raise
