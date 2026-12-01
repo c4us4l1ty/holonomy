@@ -4,6 +4,12 @@ use super::{chrome, design, NativeHome};
 use design::components as ui;
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, MouseButton, Stateful, Window};
 
+/// How many pages the rail lists. Callers that clamp a page index or step it read this
+/// instead of repeating the count, so adding a category cannot leave a keyboard bound behind.
+pub fn page_count() -> usize {
+    CATEGORIES.len()
+}
+
 const CATEGORIES: [(&str, u8); 6] = [
     ("General", chrome::icons::SLIDERS),
     ("Appearance", chrome::icons::PALETTE),

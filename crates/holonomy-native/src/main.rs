@@ -487,7 +487,14 @@ impl NativeHome {
                 .into();
                 self.poll_unlock_until_ready(cx);
             }
-            Err(error) => self.status = format!("Could not start unlock worker: {error}"),
+            Err(error) => {
+                // The passphrase moved into the closure and was zeroized with it, so say so
+                // instead of leaving an empty field to look like a typing fault.
+                self.status = format!(
+                    "Could not start the unlock worker: {error}. The passphrase was cleared; \
+                     enter it again."
+                );
+            }
         }
     }
 
@@ -516,11 +523,14 @@ impl NativeHome {
         let Some(pending) = &self.pending_unlock else {
             return;
         };
-        let result = match pending.receiver.try_recv() {
-            Ok(result) => result,
+        // Only a derivation that ran and answered may accuse the passphrase. A worker that
+        // stopped without answering is an infrastructure failure: it gets the footer line and
+        // leaves the form's red line alone, because the user's passphrase was never tested.
+        let (result, accused) = match pending.receiver.try_recv() {
+            Ok(result) => (result, true),
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err("Unlock worker stopped. Please retry.".into())
+                (Err("Unlock worker stopped. Please retry.".into()), false)
             }
         };
         let timeout = self
@@ -555,7 +565,7 @@ impl NativeHome {
             }
             Err(error) => {
                 self.status = sentence(&error);
-                self.unlock_refused = true;
+                self.unlock_refused = accused;
                 self.editing_path = false;
             }
         }
@@ -743,6 +753,9 @@ impl NativeHome {
         }
         if command && shifted && key == "escape" {
             self.wipe(cx);
+            // A wipe is destructive and must not also be read as an Escape by the document,
+            // the composition handler or anything else that bubbles this event.
+            cx.stop_propagation();
             cx.notify();
             return;
         }
@@ -837,7 +850,9 @@ impl NativeHome {
             if key == "escape" {
                 self.close_settings(cx);
             } else if key == "down" {
-                self.settings_page = self.settings_page.map(|page| (page + 1).min(5));
+                self.settings_page = self
+                    .settings_page
+                    .map(|page| (page + 1).min(settings::page_count().saturating_sub(1)));
             } else if key == "up" {
                 self.settings_page = self.settings_page.map(|page| page.saturating_sub(1));
             } else if command && (key == "q" || key == "w") && self.save() {
@@ -970,11 +985,13 @@ impl NativeHome {
                     "s" => {
                         self.save();
                     }
-                    "z" => self.apply(if mods.shift {
-                        Intent::Redo
-                    } else {
-                        Intent::Undo
-                    }),
+                    // The binding, not the keyboard, decides: `translate` strips the Shift
+                    // prefix of a moved action, so reading `mods.shift` ran Redo for an undo
+                    // rebound to `shift+r` and ran Undo for a redo rebound to an unshifted key.
+                    "z" => {
+                        let intent = if shifted { Intent::Redo } else { Intent::Undo };
+                        self.apply(intent)
+                    }
                     "y" => self.apply(Intent::Redo),
                     "a" => self.apply(Intent::SelectAll),
                     "b" => self.format(0),
