@@ -163,15 +163,23 @@ def controls(pixels, width, height, x0, x1, background, scale):
     return rects
 
 
-def describe(left, width, height, ground, found, rects, scale):
+def describe(left, width, height, ground, found, rects, inked, scale, rail_note):
     """One line of geometry, small enough for an annotation, complete enough to debug by."""
     def box(row):
         return f'{row[0]}-{row[1]}:{row[2]}-{row[3]}'
 
-    bands = ' '.join(f'{top}-{bottom}' for top, bottom in found[:12])
+    def band(bounds):
+        rows = [y for y in range(bounds[0], bounds[1] + 1) if y in inked]
+        if not rows:
+            return f'{bounds[0]}-{bounds[1]}:-'
+        x0 = min(inked[y][0] for y in rows)
+        x1 = max(inked[y][1] for y in rows)
+        return f'{bounds[0]}-{bounds[1]}:{x0}-{x1}'
+
+    bands = ' '.join(band(bounds) for bounds in found[:10])
     return (
-        f'capture {width}x{height} scale {scale} page from x={left} ground {ground}; '
-        f'ink bands {bands}; controls {" ".join(box(row) for row in rects[:12])}'
+        f'capture {width}x{height} scale {scale} ground {ground}; {rail_note}; '
+        f'ink {bands}; controls {" ".join(box(row) for row in rects[:16])}'
     )
 
 
@@ -190,6 +198,19 @@ def check(path, scale):
         f'capture with {colours} colours'
     )
     content_centre = (left + width) / 2.0
+
+    # The selected rail row, measured first so every failure can quote it.
+    rail_bg = dominant(pixels, width, height, range(0, max(1, left - 1), 3), range(0, height, 3))
+    rail_rows = [
+        row for row in controls(pixels, width, height, 0, left, rail_bg, scale)
+        if row[3] - row[2] >= MIN_SURFACE_W * scale
+    ]
+    if rail_rows:
+        extents = collections.Counter((row[2], row[3]) for row in rail_rows)
+        (row_left, row_right), _ = extents.most_common(1)[0]
+        rail_note = f'rail {left}pt wash {row_left}..{row_right}'
+    else:
+        rail_note = f'rail {left}pt without a selected row'
 
     # Everything drawn on the page, banded by row, so text and controls can be separated.
     global LAST_GEOMETRY
@@ -210,7 +231,7 @@ def check(path, scale):
     # pair rather than a single button, so controls are grouped by the rows they share and
     # the group's span is what must be centred.
     rects = controls(pixels, width, height, left, width, ground, scale)
-    LAST_GEOMETRY = describe(left, width, height, ground, found, rects, scale)
+    LAST_GEOMETRY = describe(left, width, height, ground, found, rects, inked, scale, rail_note)
     assert rects, 'no button on the page: the empty state did not paint'
     groups = []
     for rect in sorted(rects):
@@ -250,7 +271,9 @@ def check(path, scale):
         group for group in candidates
         if abs((group[2] + group[3]) / 2.0 - content_centre) <= CENTRE_TOLERANCE + 5 * scale
     ]
-    action = max(centred or candidates, key=lambda group: group[3] - group[2])
+    # The lowest candidate is the stack: chrome never has a paragraph under it, and the empty
+    # state is the last thing on the page.
+    action = max(centred or candidates, key=lambda group: (group[0], group[3] - group[2]))
     ring = int(RING_PT * scale)
     action_top = action[0] - ring
     action_bottom = action[1] + ring
@@ -311,15 +334,7 @@ def check(path, scale):
                 f'{x0}..{x1} on rows {band[0]}..{band[1]} against centre {content_centre:.0f}px'
             )
 
-    # The selected rail row: the widest control-sized surface in the rail, and its insets.
-    rail_bg = dominant(pixels, width, height, range(0, max(1, left - 1), 3), range(0, height, 3))
-    rail_rows = [
-        row for row in controls(pixels, width, height, 0, left, rail_bg, scale)
-        if row[3] - row[2] >= MIN_SURFACE_W * scale
-    ]
     assert rail_rows, 'no selected rail row: nothing control-sized in the sidebar'
-    extents = collections.Counter((row[2], row[3]) for row in rail_rows)
-    (row_left, row_right), _ = extents.most_common(1)[0]
     inset_left = row_left / scale
     inset_right = (left - 1 - row_right) / scale
     if abs(inset_left - inset_right) > CENTRE_TOLERANCE:

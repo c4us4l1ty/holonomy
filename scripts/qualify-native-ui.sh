@@ -357,27 +357,25 @@ echo "HOLONOMY_NATIVE_CRASH_RECOVERY committed_text=verified unsaved_suffix=abse
 # action row. It is measured at every scale the drill runs, because a stack that clears its
 # buttons at 100% can still fold a line under them at 200%.
 repo_root=$(pwd)
+TMPDIR_SETTLED="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 mkdir -p "$library_root/Empty Library"
 ( cd "$library_root/Empty Library" && exec "$repo_root/target/debug/holonomy-gui" ) &
 app_pid=$!
 window=$(timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native$' | head -1)
-# A window exists before it paints, and a capture of half a frame fails the measurement for
-# the wrong reason. Exit 3 from the gate means "not painted yet" and is the only status this
-# retries; a real measurement failure is reported at once.
-painted=false
-for _attempt in 1 2 3 4 5 6 7 8; do
+# A window exists before it paints, and half a frame fails the measurement for the wrong
+# reason: the second capture of the same settled frame is byte-identical, the first one is
+# not. Wait for that, then measure — a real failure is reported at once, never retried.
+settled=false
+for _attempt in 1 2 3 4 5 6 7 8 9 10; do
   shot native-home-empty.png
-  set +e
-  python3 scripts/test-home-empty.py native-home-empty.png "$GPUI_X11_SCALE_FACTOR"
-  status=$?
-  set -e
-  if [[ "$status" -eq 0 ]]; then
-    painted=true
+  shot "$TMPDIR_SETTLED/native-home-empty-settled.png"
+  if cmp -s native-home-empty.png "$TMPDIR_SETTLED/native-home-empty-settled.png"; then
+    settled=true
     break
   fi
-  [[ "$status" -eq 3 ]] || exit "$status"
 done
-[[ "$painted" == true ]]
+[[ "$settled" == true ]]
+python3 scripts/test-home-empty.py native-home-empty.png "$GPUI_X11_SCALE_FACTOR"
 kill "$app_pid"
 wait "$app_pid" || true
 app_pid=''
