@@ -74,8 +74,9 @@ and because decoding the bitmap is the only way to keep a collage's colours.
 GPUI's asset-loader route (`img("app-icon.png")`) paints nothing here either: the
 resource is requested but never reaches a frame, and the frontend installs no
 logger to report why. So `chrome::app_icon()` decodes the embedded PNG itself,
-converts it to the premultiplied BGRA a texture wants, and paints
-`ImageSource::Render` — the one image route that resolves synchronously.
+swaps its colour bytes into the BGRA GPUI's own PNG loader produces (straight
+alpha, no premultiplication) and paints `ImageSource::Render` — the one image
+route that resolves synchronously.
 `scripts/test-about-icon.py` measures the real screenshot: saturated artwork
 pixels, roughly square, centred in the page column. A flat mark, a tinted glyph
 or a missing image fails the drill.

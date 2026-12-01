@@ -69,6 +69,10 @@ struct NativeHome {
     search_index: u64,
     session: Option<Session>,
     pending_unlock: Option<PendingUnlock>,
+    /// True only when a derivation on this form actually failed. The form may say the
+    /// passphrase was wrong or the file altered, and it may not say that because the
+    /// path was empty, a worker stopped or the input hit its byte limit.
+    unlock_refused: bool,
     unlock_worker_active: Arc<AtomicBool>,
     status: String,
     save_failure: Option<String>,
@@ -229,6 +233,7 @@ impl NativeHome {
             search_index: 0,
             session: None,
             pending_unlock: None,
+            unlock_refused: false,
             unlock_worker_active: Arc::new(AtomicBool::new(false)),
             status: String::new(),
             save_failure: None,
@@ -300,6 +305,7 @@ impl NativeHome {
         self.editing_path = true;
         self.screen = Screen::Unlock;
         self.status.clear();
+        self.unlock_refused = false;
     }
 
     fn open_library_entry(&mut self, entry: &library::Entry) {
@@ -415,6 +421,7 @@ impl NativeHome {
         }
         self.session.take();
         self.save_failure = None;
+        self.unlock_refused = false;
         self.preedit.zeroize();
         self.passphrase.zeroize();
         self.query.zeroize();
@@ -544,9 +551,11 @@ impl NativeHome {
                 self.session = Some(session);
                 self.screen = Screen::Editor;
                 self.status.clear();
+                self.unlock_refused = false;
             }
             Err(error) => {
                 self.status = sentence(&error);
+                self.unlock_refused = true;
                 self.editing_path = false;
             }
         }
@@ -555,6 +564,7 @@ impl NativeHome {
 
     fn cancel_unlock(&mut self) {
         self.pending_unlock.take();
+        self.unlock_refused = false;
         self.preedit.zeroize();
         self.passphrase.zeroize();
         self.screen = Screen::Home;
@@ -624,6 +634,7 @@ impl NativeHome {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
         self.session.take();
         self.save_failure = None;
+        self.unlock_refused = false;
         self.preedit.zeroize();
         self.passphrase.zeroize();
         self.query.zeroize();
@@ -1250,7 +1261,7 @@ impl Render for NativeHome {
                 let busy = self.pending_unlock.is_some();
                 // The footer carries the full event line; the form only says what to do
                 // about it, in the destructive ink, so one failure is not printed twice.
-                let refused = !busy && !self.status.is_empty();
+                let refused = !busy && self.unlock_refused;
                 let (form_hint, hint_ink) = if busy {
                     (
                         "Deriving your encryption key. Escape cancels.".to_string(),

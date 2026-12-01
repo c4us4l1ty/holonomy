@@ -40,14 +40,18 @@ def mask_of(path, target):
     # P5 header: magic, width, height, maxval — each token separated by whitespace.
     fields, offset = [], 0
     while len(fields) < 4:
-        while data[offset:offset + 1].isspace():
+        # A truncated header must fail the gate, not spin in this loop until the job
+        # timeout hides the real message.
+        if offset >= len(data):
+            raise ValueError('truncated PGM header in the saturation mask')
+        while offset < len(data) and data[offset:offset + 1].isspace():
             offset += 1
         if data[offset:offset + 1] == b'#':
             while data[offset:offset + 1] not in (b'\n', b''):
                 offset += 1
             continue
         start = offset
-        while not data[offset:offset + 1].isspace():
+        while offset < len(data) and not data[offset:offset + 1].isspace():
             offset += 1
         fields.append(data[start:offset])
     offset += 1  # single whitespace after maxval
