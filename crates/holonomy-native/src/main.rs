@@ -663,7 +663,7 @@ impl NativeHome {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let physical_key = event.keystroke.key.as_str();
-        let mut mods = event.keystroke.modifiers;
+        let mods = event.keystroke.modifiers;
         let command = if cfg!(target_os = "macos") {
             mods.platform
         } else {
