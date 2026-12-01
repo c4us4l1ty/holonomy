@@ -24,7 +24,12 @@ from pathlib import Path
 # Tokens from crates/holonomy-native/src/design.rs. Change them there first.
 FORM_WIDTH = 448
 # Antialiasing, an active field's focus ring and rounding all cost a pixel or two.
-TOLERANCE = 3
+# A fractional scale costs a little more: the app lays the column out in logical
+# points and snaps each edge to the device grid, while this gate derives the
+# expected edge from integer screenshot edges, so 150% puts the modelled centre
+# ~3 pt away from the painted one. 4 pt is under 1% of the column and still an
+# order of magnitude below the alignment this gate exists to catch.
+TOLERANCE = 4
 # A ground this close to the page is indistinguishable by eye; anything further is
 # a control edge.
 GROUND_DELTA = 4
@@ -115,7 +120,8 @@ def check(path, scale):
             f'{int(expected_left + form)} (row extents: {observed})')
     print(
         f'HOLONOMY_UNLOCK_GEOMETRY rows={len(edges)} column={int(form)} '
-        f'content={content} aligned=true')
+        f'content={content} left={edges[0][0]} expected={int(expected_left)} '
+        f'aligned=true')
 
 
 if __name__ == '__main__':
