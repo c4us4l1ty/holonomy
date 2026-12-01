@@ -252,6 +252,7 @@ wait_title '^Holonomy Settings' 15
 [[ $(xdotool search --onlyvisible --name '^Holonomy' | wc -l) -eq 1 ]]
 sleep 0.3
 shot native-settings.png
+python3 scripts/test-home-empty.py native-settings.png "$GPUI_X11_SCALE_FACTOR" --rail
 # Exercise the icon-led Appearance navigation row with a real pointer click.
 home_click 85 120
 sleep 0.3
@@ -316,6 +317,9 @@ sleep 0.3
 shot native-settings-about.png
 # The About hero must show the product artwork, not the tinted chrome mark.
 python3 scripts/test-about-icon.py native-settings-about.png "$GPUI_X11_SCALE_FACTOR"
+# The same row wash the empty Home measures, on the page where it was reported: a rail row's
+# highlight must be the same distance from both edges of the rail, in either rail.
+python3 scripts/test-home-empty.py native-settings-about.png "$GPUI_X11_SCALE_FACTOR" --rail
 xdotool key Escape
 wait_title '^Holonomy Native$' 15
 kill -0 "$app_pid"

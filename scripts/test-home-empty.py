@@ -227,7 +227,7 @@ def describe(width, height, ground, found, rects, inked, scale, rail_note):
     )
 
 
-def check(path, scale):
+def check(path, scale, rail_only=False):
     global LAST_GEOMETRY
     pixels, width, height = load(path)
     colours = distinct_colours(pixels, width, height)
@@ -253,6 +253,12 @@ def check(path, scale):
         rail_note = f'rail {left}pt wash {row_left}..{row_right}'
     else:
         rail_note = f'rail {left}pt without a control-sized row'
+    LAST_GEOMETRY = f'capture {width}x{height} scale {scale} ground {ground}; {rail_note}'
+
+    if rail_only:
+        assert rail_rows, 'no selected rail row: nothing control-sized in the sidebar'
+        rail_check(rail_rows, left, scale, report=True)
+        return
 
     rects, inked = controls(pixels, width, height, left, width, ground, scale)
     found = bands(inked)
@@ -346,13 +352,7 @@ def check(path, scale):
             )
 
     assert rail_rows, 'no selected rail row: nothing control-sized in the sidebar'
-    inset_left = row_left / scale
-    inset_right = (left - 1 - row_right) / scale
-    if abs(inset_left - inset_right) > CENTRE_TOLERANCE:
-        raise AssertionError(
-            f'the rail row sits {inset_left:.1f}pt from the left edge of the rail and '
-            f'{inset_right:.1f}pt from the right: its wash is not centred'
-        )
+    inset_left, inset_right = rail_check(rail_rows, left, scale)
 
     print(
         f'HOLONOMY_HOME_EMPTY ok: gap={gap:.1f}pt '
@@ -362,11 +362,31 @@ def check(path, scale):
     )
 
 
+def rail_check(rail_rows, left, scale, report=False):
+    """Insets of the selected row's wash, from the two edges of the rail."""
+    extents = collections.Counter((row[2], row[3]) for row in rail_rows)
+    (row_left, row_right), _ = extents.most_common(1)[0]
+    inset_left = row_left / scale
+    inset_right = (left - 1 - row_right) / scale
+    if abs(inset_left - inset_right) > CENTRE_TOLERANCE:
+        raise AssertionError(
+            f'the rail row sits {inset_left:.1f}pt from the left edge of the rail and '
+            f'{inset_right:.1f}pt from the right: its wash is not centred'
+        )
+    if report:
+        print(
+            f'HOLONOMY_HOME_EMPTY rail ok: inset={inset_left:.1f}/{inset_right:.1f}pt '
+            f'rail={left / scale:.0f}pt scale={scale}'
+        )
+    return inset_left, inset_right
+
+
 if __name__ == '__main__':
-    if len(sys.argv) != 3:
-        sys.exit('usage: test-home-empty.py <screenshot.png> <scale>')
+    arguments = [argument for argument in sys.argv[1:] if argument != '--rail']
+    if len(arguments) != 2:
+        sys.exit('usage: test-home-empty.py <screenshot.png> <scale> [--rail]')
     try:
-        check(sys.argv[1], float(sys.argv[2]))
+        check(arguments[0], float(arguments[1]), rail_only='--rail' in sys.argv)
     except NotPainted as blank:
         # Exit 3 is "capture again later": the drill retries only this status.
         print(f'HOLONOMY_HOME_EMPTY pending: {blank}')
