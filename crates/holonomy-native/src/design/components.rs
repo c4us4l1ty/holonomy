@@ -173,7 +173,7 @@ pub fn destructive(
     base(id, label, Size::Default)
         .bg(palette.destructive_soft())
         .text_color(rgb(palette.destructive))
-        .active(move |style| style.bg(palette.destructive_hover()))
+        .active(move |style| style.bg(palette.destructive_active()))
         .hover(move |style| style.bg(palette.destructive_hover()))
 }
 
@@ -181,8 +181,8 @@ pub fn destructive(
 pub fn link(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
     base(id, label, Size::Tool)
         .px(px(2.))
-        .active(|style| style.opacity(0.8))
-        .hover(|style| style.opacity(0.75))
+        .active(|style| style.opacity(0.65))
+        .hover(|style| style.opacity(0.8))
 }
 
 // ── Menu rows (Quiet.md MenuItem / MenuLabel / MenuSeparator) ──────────────────

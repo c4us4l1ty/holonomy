@@ -260,6 +260,12 @@ impl Palette {
         self.alpha(self.destructive, if self.dark { 0.3 } else { 0.2 })
     }
 
+    /// Destructive soft fill, pressed (30% light / 40% dark): pressing settles the fill
+    /// further instead of leaving the button at the shade the pointer already found.
+    pub fn destructive_active(&self) -> gpui::Hsla {
+        self.alpha(self.destructive, if self.dark { 0.4 } else { 0.3 })
+    }
+
     /// Hairline separators: solid token in light, 10% white in dark.
     pub fn hairline(&self) -> gpui::Hsla {
         if self.dark {
@@ -654,6 +660,9 @@ mod tests {
             assert!(!shadow::toast(dark).is_empty());
             // Interaction roles stay distinct so hover and press never look identical.
             assert!(hsla_distance(palette.subtle_hover(), palette.subtle_active()) > 0.001);
+            assert!(
+                hsla_distance(palette.destructive_hover(), palette.destructive_active()) > 0.001
+            );
             assert!(palette.destructive_soft().a <= 0.2);
             assert!(palette.scrim().a < 0.5);
         }
