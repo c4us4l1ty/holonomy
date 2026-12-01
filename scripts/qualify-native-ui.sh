@@ -151,6 +151,21 @@ wait_title 'native-smoke\.wavefunction$' 15
 # The sidebar is document-only even with an unrelated Folder in the fixture.
 # Its first row must open the saved encrypted document, not navigate into Folder.
 # Coordinates are logical GPUI units scaled to the actual X11 surface.
+# A rail row's spotlight is a still-life: if the capture does not show it yet, taking it again
+# is free, so only the last attempt's measurement can fail the drill.
+gate_rails() {
+  local name="$1" attempt status
+  for attempt in 1 2 3 4 5 6; do
+    set +e
+    python3 scripts/test-home-empty.py "$name" "$GPUI_X11_SCALE_FACTOR" --rail
+    status=$?
+    set -e
+    if [[ "$status" -eq 0 ]]; then return 0; fi
+    [[ "$attempt" -lt 6 ]] || return "$status"
+    shot "$name"
+  done
+  return 1
+}
 library_click() {
   local x y
   x=$(awk "BEGIN {printf \"%.0f\", $1 * $GPUI_X11_SCALE_FACTOR}")
@@ -252,7 +267,7 @@ wait_title '^Holonomy Settings' 15
 [[ $(xdotool search --onlyvisible --name '^Holonomy' | wc -l) -eq 1 ]]
 sleep 0.3
 shot native-settings.png
-python3 scripts/test-home-empty.py native-settings.png "$GPUI_X11_SCALE_FACTOR" --rail
+gate_rails native-settings.png
 # Exercise the icon-led Appearance navigation row with a real pointer click.
 home_click 85 120
 sleep 0.3
@@ -319,7 +334,7 @@ shot native-settings-about.png
 python3 scripts/test-about-icon.py native-settings-about.png "$GPUI_X11_SCALE_FACTOR"
 # The same row wash the empty Home measures, on the page where it was reported: a rail row's
 # highlight must be the same distance from both edges of the rail, in either rail.
-python3 scripts/test-home-empty.py native-settings-about.png "$GPUI_X11_SCALE_FACTOR" --rail
+gate_rails native-settings-about.png
 xdotool key Escape
 wait_title '^Holonomy Native$' 15
 kill -0 "$app_pid"

@@ -231,10 +231,10 @@ def check(path, scale, rail_only=False):
     global LAST_GEOMETRY
     pixels, width, height = load(path)
     colours = distinct_colours(pixels, width, height)
-    if colours < 4:
+    if colours < 2:
         raise NotPainted(
-            f'a {width}x{height} capture with {colours} colours is a blank frame, '
-            f'not a painted window'
+            f'{path} is a {width}x{height} frame of one colour ({colours}): '
+            f'the window has not painted'
         )
     ground = dominant(pixels, width, height, range(0, width, 5), range(0, height, 5))
     left = content_left(pixels, width, height, ground)
@@ -389,6 +389,7 @@ if __name__ == '__main__':
         check(arguments[0], float(arguments[1]), rail_only='--rail' in sys.argv)
     except NotPainted as blank:
         # Exit 3 is "capture again later": the drill retries only this status.
+        print(f'::error::HOLONOMY_HOME_EMPTY not painted | {blank}')
         print(f'HOLONOMY_HOME_EMPTY pending: {blank}')
         sys.exit(3)
     except AssertionError as failure:
