@@ -118,8 +118,8 @@ pub fn primary(
     base(id, label, Size::Default)
         .bg(rgb(palette.primary))
         .text_color(rgb(palette.on_primary))
-        .active(move |style| style.bg(rgb(palette.primary)).opacity(0.85))
-        .hover(move |style| style.bg(rgb(palette.primary)).opacity(0.9))
+        .active(move |style| style.bg(rgb(palette.primary_active())))
+        .hover(move |style| style.bg(rgb(palette.primary_hover())))
 }
 
 /// Primary action at the compact 32pt size used inside toolbars.
@@ -131,8 +131,8 @@ pub fn primary_sm(
     base(id, label, Size::Sm)
         .bg(rgb(palette.primary))
         .text_color(rgb(palette.on_primary))
-        .active(move |style| style.bg(rgb(palette.primary)).opacity(0.85))
-        .hover(move |style| style.bg(rgb(palette.primary)).opacity(0.9))
+        .active(move |style| style.bg(rgb(palette.primary_active())))
+        .hover(move |style| style.bg(rgb(palette.primary_hover())))
 }
 
 /// Outline action: hairline input border on the page ground.
@@ -147,8 +147,8 @@ pub fn outline(
         .bg(rgb(palette.page))
         .text_color(rgb(palette.ink))
         .shadow(shadow::xs(palette.dark))
-        .active(move |style| style.bg(rgb(palette.selected)))
-        .hover(move |style| style.bg(rgb(palette.selected)).opacity(0.7))
+        .active(move |style| style.bg(rgb(palette.outline_active())))
+        .hover(move |style| style.bg(rgb(palette.outline_hover())))
 }
 
 /// Secondary action: opaque muted fill, no border.
@@ -160,8 +160,8 @@ pub fn secondary(
     base(id, label, Size::Default)
         .bg(rgb(palette.secondary))
         .text_color(rgb(palette.secondary_foreground))
-        .active(|style| style.opacity(0.8))
-        .hover(|style| style.opacity(0.9))
+        .active(move |style| style.bg(rgb(palette.secondary_active())))
+        .hover(move |style| style.bg(rgb(palette.secondary_hover())))
 }
 
 /// Destructive soft action (10% / 20% tint, never a solid red block).
@@ -624,22 +624,33 @@ pub fn empty_state(
     mark: impl IntoElement,
     title: &'static str,
     body: &'static str,
+    // Definite width for the paragraph. A percentage width with a max clamp measures at one
+    // width and paints at another, so the block reserved two lines, painted three and the
+    // action row landed on top of the last one.
+    body_width: f32,
     action: Option<impl IntoElement>,
     palette: Palette,
 ) -> Div {
+    // Tight inside a block, loose between blocks: mark → title → body are one thought, the
+    // actions are the next.
     let mut column = div()
         .w_full()
         .py(px(48.))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(12.))
         .child(mark)
-        .child(div().text_size(px(15.)).line_height(px(22.)).child(title))
         .child(
             div()
-                .w_full()
-                .max_w(px(360.))
+                .mt(px(18.))
+                .text_size(px(15.))
+                .line_height(px(22.))
+                .child(title),
+        )
+        .child(
+            div()
+                .w(px(body_width))
+                .mt(px(6.))
                 .text_size(px(13.))
                 .line_height(px(19.))
                 .text_color(rgb(palette.muted))
@@ -647,7 +658,7 @@ pub fn empty_state(
                 .child(body),
         );
     if let Some(action) = action {
-        column = column.child(div().pt(px(4.)).child(action));
+        column = column.child(div().mt(px(22.)).child(action));
     }
     column
 }

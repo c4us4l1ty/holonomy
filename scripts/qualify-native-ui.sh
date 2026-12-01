@@ -26,7 +26,8 @@ cleanup() {
   if $held; then rm -f "$held_path"; fi
   rm -f "$XDG_CONFIG_HOME/holonomy/native-preferences-v1"
   rmdir "$XDG_CONFIG_HOME/holonomy" "$XDG_CONFIG_HOME" 2>/dev/null || true
-  rmdir "$library_root/Folder" "$library_root/Created from UI" "$library_root" 2>/dev/null || true
+  rmdir "$library_root/Folder" "$library_root/Created from UI" \
+    "$library_root/Empty Library" "$library_root" 2>/dev/null || true
 }
 trap cleanup EXIT
 # A failed drill keeps the frame it died on, but both captures are bounded: `import` waits
@@ -350,6 +351,22 @@ wait "$app_pid" || crash_status=$?
 app_pid=''
 fixture verify
 echo "HOLONOMY_NATIVE_CRASH_RECOVERY committed_text=verified unsaved_suffix=absent signal=SIGKILL physical_power_loss=not_tested"
+
+# The first screen a new user sees. No document argument opens Home directly, and an empty
+# directory makes the library empty, which is the only state that centres a paragraph over an
+# action row. It is measured at every scale the drill runs, because a stack that clears its
+# buttons at 100% can still fold a line under them at 200%.
+repo_root=$(pwd)
+mkdir -p "$library_root/Empty Library"
+( cd "$library_root/Empty Library" && exec "$repo_root/target/debug/holonomy-gui" ) &
+app_pid=$!
+window=$(timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native$' | head -1)
+sleep 0.8
+shot native-home-empty.png
+python3 scripts/test-home-empty.py native-home-empty.png "$GPUI_X11_SCALE_FACTOR"
+kill "$app_pid"
+wait "$app_pid" || true
+app_pid=''
 
 # At 200%, exercise REAL calibrated create, not the cheap test key schedule. A theme
 # repaint while the title is still Working proves the window processes input during KDF.

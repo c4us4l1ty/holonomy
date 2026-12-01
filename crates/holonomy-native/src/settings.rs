@@ -128,7 +128,7 @@ pub fn render(
         .flex()
         .flex_col()
         .gap(px(2.))
-        .px(px(12.))
+        .px(px(design::shell::RAIL_PAD))
         .py(px(10.))
         .w(px(208.))
         .h_full()
