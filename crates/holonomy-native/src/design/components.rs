@@ -6,8 +6,8 @@
 //! App handlers own focus, input and persistence; these only paint.
 //! Geometry and semantic colours come from the parent design module, never screens.
 use super::{
-    shadow, Palette, CONTROL_HEIGHT, MENU_ROW_HEIGHT, MENU_WIDTH_MIN, R_CARD, R_CONTROL, R_ITEM,
-    R_PILL, TOOL_HEIGHT,
+    shadow, Palette, CONTROL_HEIGHT, CONTROL_HEIGHT_SM, MENU_ROW_HEIGHT, MENU_WIDTH_MIN, R_CARD,
+    R_CONTROL, R_ITEM, R_PILL, TOOL_HEIGHT,
 };
 use gpui::{div, prelude::*, px, rgb, rgba, Div, SharedString, Stateful};
 
