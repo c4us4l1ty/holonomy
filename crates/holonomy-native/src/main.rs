@@ -706,7 +706,10 @@ impl NativeHome {
         // selection logic further down keeps reading the key the user actually pressed.
         let (key, shifted) = if command {
             let shifted = translated.starts_with("shift+");
-            (translated.strip_prefix("shift+").unwrap_or(&translated), shifted)
+            (
+                translated.strip_prefix("shift+").unwrap_or(&translated),
+                shifted,
+            )
         } else {
             (physical_key, mods.shift)
         };

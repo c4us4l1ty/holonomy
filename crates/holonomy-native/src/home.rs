@@ -85,7 +85,9 @@ fn layout_segments(
     palette: design::Palette,
     cx: &mut Context<NativeHome>,
 ) -> Div {
-    let mut track = ui::segmented(palette).h(px(design::CONTROL_HEIGHT_SM)).p(px(2.));
+    let mut track = ui::segmented(palette)
+        .h(px(design::CONTROL_HEIGHT_SM))
+        .p(px(2.));
     for (id, label, grid) in [
         ("home-view-grid", "Grid", true),
         ("home-view-list", "List", false),

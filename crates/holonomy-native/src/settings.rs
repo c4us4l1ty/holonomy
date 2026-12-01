@@ -680,9 +680,7 @@ pub fn render(
             div()
                 .flex_1()
                 .h_full()
-                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    window.start_window_move()
-                }),
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
         )
         .child(chrome::controls(palette.ink, window, cx));
     let scroll = div()
