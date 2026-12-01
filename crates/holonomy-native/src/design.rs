@@ -162,32 +162,56 @@ impl Palette {
     /// fade: fading the element also fades its label and lets the shadow underneath read
     /// through the fill, which is what made a hovered button look lopsided.
     pub fn primary_hover(&self) -> u32 {
-        if self.dark { neutral::N300 } else { neutral::N800 }
+        if self.dark {
+            neutral::N300
+        } else {
+            neutral::N800
+        }
     }
 
     pub fn primary_active(&self) -> u32 {
-        if self.dark { neutral::N400 } else { neutral::N700 }
+        if self.dark {
+            neutral::N400
+        } else {
+            neutral::N700
+        }
     }
 
     /// Outline control: page ground at rest, so its hover and pressed states step away from
     /// the page. Opaque for the same reason as [`Palette::primary_hover`].
     pub fn outline_hover(&self) -> u32 {
-        if self.dark { neutral::N800 } else { neutral::N100 }
+        if self.dark {
+            neutral::N800
+        } else {
+            neutral::N100
+        }
     }
 
     pub fn outline_active(&self) -> u32 {
-        if self.dark { neutral::N700 } else { neutral::N200 }
+        if self.dark {
+            neutral::N700
+        } else {
+            neutral::N200
+        }
     }
 
     /// Secondary control: one step above the page at rest, so its states step from there —
     /// the same ramp as the outline control, shifted so every state stays visible against
     /// both the page and the muted fill it starts from.
     pub fn secondary_hover(&self) -> u32 {
-        if self.dark { neutral::N700 } else { neutral::N200 }
+        if self.dark {
+            neutral::N700
+        } else {
+            neutral::N200
+        }
     }
 
     pub fn secondary_active(&self) -> u32 {
-        if self.dark { neutral::N600 } else { neutral::N300 }
+        if self.dark {
+            neutral::N600
+        } else {
+            neutral::N300
+        }
     }
 
     /// Soft hover wash for ghost buttons and inactive rows.
