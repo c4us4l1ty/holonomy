@@ -137,6 +137,18 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_binding_decides_the_shift_state_not_the_keyboard() {
+        let mut shortcuts = Shortcuts::default();
+        // Undo moved onto a shifted chord: canonical undo carries no Shift, so a dispatcher
+        // that read the physical Shift key would run Redo for it.
+        shortcuts.assign("undo", "shift+r").unwrap();
+        // Redo moved onto an unshifted chord: canonical redo keeps its Shift.
+        shortcuts.assign("redo", "r").unwrap();
+        assert_eq!(shortcuts.translate("shift+r"), "z");
+        assert_eq!(shortcuts.translate("r"), "shift+z");
+    }
+
+    #[test]
     fn hints_follow_the_current_binding_and_the_platform() {
         let mut shortcuts = Shortcuts::default();
         assert!(hint("j").ends_with("+J"));
