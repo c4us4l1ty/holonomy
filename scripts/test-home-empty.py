@@ -58,6 +58,18 @@ def alike(a, b, tolerance):
     return all(abs(a[i] - b[i]) <= tolerance for i in range(3))
 
 
+class NotPainted(Exception):
+    """The capture is still a single flat frame: the window has not drawn yet."""
+
+
+def distinct_colours(pixels, width, height, step=7):
+    seen = set()
+    for y in range(0, height, step):
+        for x in range(0, width, step):
+            seen.add(at(pixels, width, x, y))
+    return len(seen)
+
+
 def dominant(pixels, width, height, xs, ys):
     counts = collections.Counter()
     for y in ys:
@@ -149,9 +161,18 @@ def controls(pixels, width, height, x0, x1, background, scale):
 
 def check(path, scale):
     pixels, width, height = load(path)
+    colours = distinct_colours(pixels, width, height)
+    if colours < 4:
+        raise NotPainted(
+            f'a {width}x{height} capture with {colours} colours is a blank frame, '
+            f'not a painted window'
+        )
     ground = dominant(pixels, width, height, range(0, width, 5), range(0, height, 5))
     left = content_left(pixels, width, height, ground)
-    assert left > 0, 'no rail found: the empty state screenshot has no sidebar'
+    assert left > 0, (
+        f'no rail found: the page ground {ground} reaches x=0 of a {width}x{height} '
+        f'capture with {colours} colours'
+    )
     content_centre = (left + width) / 2.0
 
     # Everything drawn on the page, banded by row, so text and controls can be separated.
@@ -283,6 +304,10 @@ if __name__ == '__main__':
         sys.exit('usage: test-home-empty.py <screenshot.png> <scale>')
     try:
         check(sys.argv[1], float(sys.argv[2]))
+    except NotPainted as blank:
+        # Exit 3 is "capture again later": the drill retries this code only.
+        print(f'HOLONOMY_HOME_EMPTY pending: {blank}')
+        sys.exit(3)
     except AssertionError as failure:
         # A drill's stdout is only readable to someone signed in to the run. An error
         # annotation is readable from the API, so the measured numbers survive the failure.

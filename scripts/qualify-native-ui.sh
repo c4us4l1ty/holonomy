@@ -361,9 +361,23 @@ mkdir -p "$library_root/Empty Library"
 ( cd "$library_root/Empty Library" && exec "$repo_root/target/debug/holonomy-gui" ) &
 app_pid=$!
 window=$(timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native$' | head -1)
-sleep 0.8
-shot native-home-empty.png
-python3 scripts/test-home-empty.py native-home-empty.png "$GPUI_X11_SCALE_FACTOR"
+# A window exists before it paints, and a capture of half a frame fails the measurement for
+# the wrong reason. Exit 3 from the gate means "not painted yet" and is the only status this
+# retries; a real measurement failure is reported at once.
+painted=false
+for _attempt in 1 2 3 4 5 6 7 8; do
+  shot native-home-empty.png
+  set +e
+  python3 scripts/test-home-empty.py native-home-empty.png "$GPUI_X11_SCALE_FACTOR"
+  status=$?
+  set -e
+  if [[ "$status" -eq 0 ]]; then
+    painted=true
+    break
+  fi
+  [[ "$status" -eq 3 ]] || exit "$status"
+done
+[[ "$painted" == true ]]
 kill "$app_pid"
 wait "$app_pid" || true
 app_pid=''
