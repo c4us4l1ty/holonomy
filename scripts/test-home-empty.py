@@ -281,4 +281,10 @@ def check(path, scale):
 if __name__ == '__main__':
     if len(sys.argv) != 3:
         sys.exit('usage: test-home-empty.py <screenshot.png> <scale>')
-    check(sys.argv[1], float(sys.argv[2]))
+    try:
+        check(sys.argv[1], float(sys.argv[2]))
+    except AssertionError as failure:
+        # A drill's stdout is only readable to someone signed in to the run. An error
+        # annotation is readable from the API, so the measured numbers survive the failure.
+        print(f'::error::HOLONOMY_HOME_EMPTY {failure}')
+        raise
