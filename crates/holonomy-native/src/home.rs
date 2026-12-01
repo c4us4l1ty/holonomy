@@ -45,7 +45,7 @@ fn search_trigger(
         .flex()
         .items_center()
         .gap(px(8.))
-        .h(px(32.))
+        .h(px(design::CONTROL_HEIGHT_SM))
         .w(px(240.))
         .min_w_0()
         .max_w_full()
@@ -85,7 +85,9 @@ fn layout_segments(
     palette: design::Palette,
     cx: &mut Context<NativeHome>,
 ) -> Div {
-    let mut track = ui::segmented(palette).h(px(32.)).p(px(2.));
+    let mut track = ui::segmented(palette)
+        .h(px(design::CONTROL_HEIGHT_SM))
+        .p(px(2.));
     for (id, label, grid) in [
         ("home-view-grid", "Grid", true),
         ("home-view-list", "List", false),

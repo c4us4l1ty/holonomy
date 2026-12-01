@@ -92,9 +92,15 @@ tabulates the values and the deliberate boundaries.
 
 The app icon is `icon.svg` — the paper-collage Eye of Horus at `520 × 520`, embedded
 for packaging. The chrome draws `assets/mark.svg` instead: the same eye reduced to a
-24 × 24 `currentColor` glyph, so it is tinted by the theme like every Lucide icon and
-appears in the header and rail lockups, the unlock screen, the empty workspace and
-About.
+24 × 24 `currentColor` glyph, so it is tinted by the theme like every Lucide icon, and
+it appears in the rail lockup, the unlock screen and the empty workspace.
+
+Settings → About paints the real artwork instead: `chrome::app_icon()` decodes
+`assets/app-icon.png`, the same 256 px PNG the icon theme installs, and hands GPUI the
+finished texture (`ImageSource::Render`). This GPUI build cannot rasterize an SVG at run
+time, and its asset-loader route renders nothing for that PNG in this app, so the decoded
+bitmap is what keeps the collage's colours on screen; `scripts/test-about-icon.py` fails
+the drill if that image stops painting.
 
 The desktop sees the same collage, not a placeholder: `src/window_icon.rs` publishes the
 window's `WM_CLASS` and the EWMH `_NET_WM_ICON` property from 64 px and 128 px rasters that
@@ -104,9 +110,10 @@ the property is written directly from a short-lived worker that waits for the wi
 `packaging/linux/holonomy.desktop` plus the hicolor tree, both written by
 `scripts/install-desktop-entry.sh`. Wayland delivers the icon only through that entry.
 
-The result is a recessed document rail, a 40 pt header, compact ghost tools with a
-lit-only-when-active toolbar, a bounded 820 pt writing measure on a shadowed sheet,
-and a centered unlock form. Narrow windows hide the rail and wrap tools; short
+The result is a recessed document rail, a 40 pt control band that repeats none of the
+page's own titles, compact ghost tools with a lit-only-when-active toolbar, a shared
+30 pt footer, a bounded 820 pt writing measure on a shadowed sheet, and a centered,
+width-stable unlock form. Narrow windows hide the rail and wrap tools; short
 Home/unlock screens use a separate scroll viewport rather than shrinking text.
 
 Calibration and memory-hard passphrase derivation now run on a single background worker.

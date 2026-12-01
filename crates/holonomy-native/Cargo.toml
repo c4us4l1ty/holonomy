@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 default = []
-native-ui = ["dep:gpui", "dep:anyhow"]
+native-ui = ["dep:gpui", "dep:anyhow", "dep:image", "dep:smallvec"]
 
 [dependencies]
 anyhow = { version = "1", optional = true }
@@ -23,6 +23,13 @@ holonomy-seal = { path = "../holonomy-seal" }
 holonomy-text = { path = "../holonomy-text" }
 zeroize.workspace = true
 gpui = { version = "=0.2.2", optional = true }
+# The About page's artwork is decoded here and handed to GPUI as a texture: the
+# asset-loader route renders nothing in this app. Already in the graph through
+# GPUI itself (default features, which include PNG), so no new packages.
+image = { version = "0.25", optional = true }
+# `RenderImage` is built from a `SmallVec<[image::Frame; 1]>`; GPUI already depends on
+# it, so naming it here adds no packages.
+smallvec = { version = "1", optional = true }
 
 # Linux window identity: the EWMH `_NET_WM_ICON` channel GPUI 0.2.2 does not expose.
 # Already in the graph through GPUI itself, so this adds no new packages.

@@ -69,6 +69,10 @@ struct NativeHome {
     search_index: u64,
     session: Option<Session>,
     pending_unlock: Option<PendingUnlock>,
+    /// True only when a derivation on this form actually failed. The form may say the
+    /// passphrase was wrong or the file altered, and it may not say that because the
+    /// path was empty, a worker stopped or the input hit its byte limit.
+    unlock_refused: bool,
     unlock_worker_active: Arc<AtomicBool>,
     status: String,
     save_failure: Option<String>,
@@ -163,6 +167,21 @@ fn field(
     field.text_color(rgb(if empty { palette.muted } else { palette.ink }))
 }
 
+/// A status line is read on its own, so it starts like a sentence and stops once.
+/// The `Display` texts it comes from are lowercase clauses meant for embedding.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut out = match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>(),
+        None => return String::new(),
+    };
+    out.extend(chars);
+    if !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
 impl NativeHome {
     fn new(cx: &mut Context<Self>) -> Self {
         let preferences = preferences::Preferences::load();
@@ -214,6 +233,7 @@ impl NativeHome {
             search_index: 0,
             session: None,
             pending_unlock: None,
+            unlock_refused: false,
             unlock_worker_active: Arc::new(AtomicBool::new(false)),
             status: String::new(),
             save_failure: None,
@@ -252,6 +272,10 @@ impl NativeHome {
         self.search_open = false;
         self.folder_create = false;
         self.settings_page = Some(0);
+        // A page opened fresh collects nothing yet, so neither an old capture nor the
+        // notice that described it may survive the trip.
+        self.shortcut_capture = None;
+        self.shortcut_notice.clear();
         cx.notify();
     }
 
@@ -259,6 +283,7 @@ impl NativeHome {
         self.save_preferences();
         self.settings_page = None;
         self.shortcut_capture = None;
+        self.shortcut_notice.clear();
         cx.notify();
     }
 
@@ -280,6 +305,7 @@ impl NativeHome {
         self.editing_path = true;
         self.screen = Screen::Unlock;
         self.status.clear();
+        self.unlock_refused = false;
     }
 
     fn open_library_entry(&mut self, entry: &library::Entry) {
@@ -395,6 +421,7 @@ impl NativeHome {
         }
         self.session.take();
         self.save_failure = None;
+        self.unlock_refused = false;
         self.preedit.zeroize();
         self.passphrase.zeroize();
         self.query.zeroize();
@@ -524,9 +551,11 @@ impl NativeHome {
                 self.session = Some(session);
                 self.screen = Screen::Editor;
                 self.status.clear();
+                self.unlock_refused = false;
             }
             Err(error) => {
-                self.status = error;
+                self.status = sentence(&error);
+                self.unlock_refused = true;
                 self.editing_path = false;
             }
         }
@@ -535,6 +564,7 @@ impl NativeHome {
 
     fn cancel_unlock(&mut self) {
         self.pending_unlock.take();
+        self.unlock_refused = false;
         self.preedit.zeroize();
         self.passphrase.zeroize();
         self.screen = Screen::Home;
@@ -604,6 +634,7 @@ impl NativeHome {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
         self.session.take();
         self.save_failure = None;
+        self.unlock_refused = false;
         self.preedit.zeroize();
         self.passphrase.zeroize();
         self.query.zeroize();
@@ -643,7 +674,7 @@ impl NativeHome {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let physical_key = event.keystroke.key.as_str();
-        let mut mods = event.keystroke.modifiers;
+        let mods = event.keystroke.modifiers;
         let command = if cfg!(target_os = "macos") {
             mods.platform
         } else {
@@ -681,11 +712,17 @@ impl NativeHome {
         } else {
             chord
         };
-        let key = if command {
-            mods.shift = translated.starts_with("shift+");
-            translated.strip_prefix("shift+").unwrap_or(&translated)
+        // `shifted` is what the *binding* says, not what the keyboard did: a translated
+        // chord carries its own Shift prefix. The event's modifiers stay untouched so the
+        // selection logic further down keeps reading the key the user actually pressed.
+        let (key, shifted) = if command {
+            let shifted = translated.starts_with("shift+");
+            (
+                translated.strip_prefix("shift+").unwrap_or(&translated),
+                shifted,
+            )
         } else {
-            physical_key
+            (physical_key, mods.shift)
         };
         if command && key == "," {
             if self.settings_page.is_some() {
@@ -697,14 +734,14 @@ impl NativeHome {
             cx.notify();
             return;
         }
-        if command && mods.shift && key == "t" {
+        if command && shifted && key == "t" {
             self.dark = !self.dark;
             self.save_preferences();
             cx.stop_propagation();
             cx.notify();
             return;
         }
-        if command && mods.shift && key == "escape" {
+        if command && shifted && key == "escape" {
             self.wipe(cx);
             cx.notify();
             return;
@@ -1201,6 +1238,10 @@ impl Render for NativeHome {
         } else {
             0.
         };
+        // A `nowrap` label clips instead of eliding in this GPUI build, so rail rows
+        // are elided here, where the rail width is known.
+        let rail_chars = chrome::rail_char_budget(sidebar_width);
+        let body_pad = if compact_header { 16. } else { 32. };
         let toolbar = self.session.as_ref().map(Session::toolbar);
         let mut body = div()
             .id("workspace")
@@ -1210,7 +1251,7 @@ impl Render for NativeHome {
             .flex()
             .flex_col()
             .gap_3()
-            .px(px(if compact_header { 16. } else { 32. }))
+            .px(px(body_pad))
             .py(px(20.));
         match self.screen {
             Screen::Home => {
@@ -1218,24 +1259,44 @@ impl Render for NativeHome {
             }
             Screen::Unlock => {
                 let busy = self.pending_unlock.is_some();
-                let form_hint = if busy {
-                    "Deriving your encryption key. Escape cancels.".to_string()
-                } else if self.status.is_empty() {
-                    "Tab to switch fields · Enter to continue".to_string()
+                // The footer carries the full event line; the form only says what to do
+                // about it, in the destructive ink, so one failure is not printed twice.
+                let refused = !busy && self.unlock_refused;
+                let (form_hint, hint_ink) = if busy {
+                    (
+                        "Deriving your encryption key. Escape cancels.".to_string(),
+                        muted,
+                    )
+                } else if refused {
+                    (
+                        "Wrong passphrase, or the file has been altered. Try again.".to_string(),
+                        palette.destructive,
+                    )
                 } else {
-                    self.status.clone()
+                    (
+                        "Tab to switch fields · Enter to continue".to_string(),
+                        muted,
+                    )
                 };
+                // A definite width: auto margins plus percentage fields resolved
+                // against the path text, so a long filename used to widen the whole
+                // form past the window edge.
+                let form_width = design::FORM_WIDTH
+                    .min(f32::from(viewport.width) - 2. * body_pad - 8.)
+                    .max(240.);
                 body = body
                     .w_full()
                     .min_w_0()
-                    .max_w(px(design::FORM_WIDTH + 48.))
-                    .mx_auto()
                     .justify_center()
                     .child(
+                        // A column container centres its children vertically, so the form
+                        // needs auto margins to be centred *horizontally* too: without them
+                        // it sat against the rail while its own heading text was centred.
                         div()
                             .flex()
                             .flex_col()
                             .items_center()
+                            .mx_auto()
                             .gap(px(12.))
                             .child(chrome::mark(44., ink))
                             .child(
@@ -1268,91 +1329,109 @@ impl Render for NativeHome {
                             .child(ui::badge("Encrypted · Local only", palette)),
                     )
                     .child(
+                        // One definite column for the fields and their actions: labels,
+                        // inputs, buttons and the hint all share the same left and right
+                        // edge, whatever the path text happens to be.
                         div()
-                            .mt(px(8.))
-                            .child(ui::label("Document location", palette)),
-                    )
-                    .child(
-                        field(
-                            "path",
-                            if self.path.is_empty() {
-                                "/home/you/Documents/notes.wavefunction".into()
-                            } else {
-                                self.path.clone()
-                            },
-                            self.path.is_empty(),
-                            self.editing_path && !busy,
-                            palette,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.composition_ready() {
-                                this.editing_path = true;
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .child(div().mt(px(8.)).child(ui::label(
-                        "Passphrase  ·  never leaves this device",
-                        palette,
-                    )))
-                    .child(
-                        field(
-                            "passphrase",
-                            if self.passphrase.is_empty() {
-                                "Enter your passphrase".into()
-                            } else {
-                                "•".repeat(self.passphrase.chars().count().min(64))
-                            },
-                            self.passphrase.is_empty(),
-                            !self.editing_path && !busy,
-                            palette,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.composition_ready() {
-                                this.editing_path = false;
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        div()
+                            .w(px(form_width))
+                            .min_w_0()
+                            .mx_auto()
                             .flex()
-                            .justify_between()
-                            .items_center()
-                            .mt_2()
-                            .child(ui::ghost("cancel", "Cancel", ui::Size::Default).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.cancel_unlock();
-                                    cx.notify();
-                                }),
-                            ))
+                            .flex_col()
                             .child(
-                                ui::primary(
-                                    "unlock",
-                                    if busy {
-                                        "Working securely…"
-                                    } else if self.create {
-                                        "Create document"
+                                div()
+                                    .mt(px(8.))
+                                    .child(ui::label("Document location", palette)),
+                            )
+                            .child(
+                                field(
+                                    "path",
+                                    if self.path.is_empty() {
+                                        "/home/you/Documents/notes.wavefunction".into()
                                     } else {
-                                        "Unlock document"
+                                        self.path.clone()
                                     },
+                                    self.path.is_empty(),
+                                    self.editing_path && !busy,
                                     palette,
                                 )
-                                .px(px(14.))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.unlock(cx);
+                                        if this.composition_ready() {
+                                            this.editing_path = true;
+                                        }
                                         cx.notify();
                                     },
                                 )),
+                            )
+                            .child(div().mt(px(8.)).child(ui::label(
+                                "Passphrase  ·  never leaves this device",
+                                palette,
+                            )))
+                            .child(
+                                field(
+                                    "passphrase",
+                                    if self.passphrase.is_empty() {
+                                        "Enter your passphrase".into()
+                                    } else {
+                                        "•".repeat(self.passphrase.chars().count().min(64))
+                                    },
+                                    self.passphrase.is_empty(),
+                                    !self.editing_path && !busy,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.composition_ready() {
+                                            this.editing_path = false;
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            // Both actions sit together on the right: `Cancel` is an
+                            // outline button at the primary's height, not a bare word
+                            // floating at the far left of the row.
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .items_center()
+                                    .gap_2()
+                                    .mt_2()
+                                    .child(ui::outline("cancel", "Cancel", palette).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.cancel_unlock();
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(
+                                        ui::primary(
+                                            "unlock",
+                                            if busy {
+                                                "Working securely…"
+                                            } else if self.create {
+                                                "Create document"
+                                            } else {
+                                                "Unlock document"
+                                            },
+                                            palette,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.unlock(cx);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(rgb(hint_ink))
+                                    .child(form_hint),
                             ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(rgb(muted))
-                            .child(form_hint),
                     );
             }
             Screen::Editor | Screen::Find | Screen::Bookmark | Screen::Link => {
@@ -1888,7 +1967,7 @@ impl Render for NativeHome {
                         },
                         if selected { palette.ink } else { muted },
                     ),
-                    label,
+                    chrome::elide(&label, rail_chars),
                     selected,
                     palette,
                 )
@@ -1921,53 +2000,32 @@ impl Render for NativeHome {
                     .px(px(10.))
                     .py(px(10.))
                     .gap(px(2.))
+                    // The rail header is the app lockup and nothing else. The rail
+                    // toggle belongs to the chrome band (one control, one place) and
+                    // `New document` to the action group beside it; repeating either
+                    // here is what made the top row read as two of everything.
                     .child(
                         div()
                             .h(px(32.))
                             .mb(px(8.))
+                            .px(px(2.))
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(chrome::brand(18., self.dark))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        ui::icon_button("rail-new", 28.)
-                                            .child(chrome::icon(chrome::icons::PLUS, palette.ink))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.home_menu = Some(home::Menu::New);
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        ui::icon_button("rail-collapse", 28.)
-                                            .child(chrome::icon(
-                                                chrome::icons::PANEL_LEFT,
-                                                palette.muted,
-                                            ))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.sidebar_hidden = true;
-                                                this.sidebar_forced = false;
-                                                this.save_preferences();
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
+                            .child(chrome::brand(18., self.dark)),
                     )
                     .child(
                         ui::nav_row(
                             "rail-home",
                             chrome::icon(chrome::icons::FOLDER, palette.ink),
-                            self.library
-                                .folder
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned(),
+                            chrome::elide(
+                                &self
+                                    .library
+                                    .folder
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy(),
+                                rail_chars,
+                            ),
                             true,
                             palette,
                         )
@@ -1994,18 +2052,24 @@ impl Render for NativeHome {
                                     .flex()
                                     .items_center()
                                     .gap(px(2.))
-                                    .child(ui::ghost("library-up", "Up", ui::Size::Xs).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            if let Some(parent) =
-                                                this.library.folder.parent().map(Path::to_path_buf)
-                                            {
-                                                this.library.navigate(&parent);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ))
                                     .child(
-                                        ui::ghost("library-refresh", "Refresh", ui::Size::Xs)
+                                        ui::icon_button("library-up", 24.)
+                                            .child(chrome::icon(chrome::icons::ARROW_UP, muted))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(parent) = this
+                                                    .library
+                                                    .folder
+                                                    .parent()
+                                                    .map(Path::to_path_buf)
+                                                {
+                                                    this.library.navigate(&parent);
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        ui::icon_button("library-refresh", 24.)
+                                            .child(chrome::icon(chrome::icons::REFRESH_CW, muted))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.library.refresh();
                                                 cx.notify();
@@ -2066,15 +2130,20 @@ impl Render for NativeHome {
                 .bg(rgb(palette.page))
                 .shadow(design::shadow::plane(palette.dark))
                 .child(
+                    // The chrome band carries controls only — the rail toggle, the
+                    // surface actions and the window trio. Whatever is on screen is
+                    // named once, by the page below: no breadcrumb, no second app
+                    // mark and no document title repeated inside one 40 pt row.
                     div()
                         .h(px(design::shell::HEADER_H))
-                        .gap_2()
-                        .when(compact_header, |header| header.gap_1())
                         .flex_shrink_0()
                         .px(px(if compact_header { 8. } else { 12. }))
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .gap_2()
+                        .when(compact_header, |header| header.gap_1())
+                        .border_b_1()
+                        .border_color(palette.hairline())
                         .child(
                             ui::icon_button("toggle-sidebar", 28.)
                                 .child(chrome::icon(chrome::icons::PANEL_LEFT, ink))
@@ -2094,56 +2163,18 @@ impl Render for NativeHome {
                                 })),
                         )
                         .child(
-                            ui::icon_button("header-brand", 28.)
-                                .child(chrome::mark(18., ink))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.session.is_some() {
-                                        this.home();
-                                    } else {
-                                        this.cancel_unlock();
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            button("workspace-home", "Holonomy  ›")
-                                .when(compact_header, |button| button.hidden())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.session.is_some() {
-                                        this.home();
-                                    } else {
-                                        this.cancel_unlock();
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
                             div()
                                 .flex_1()
-                                .when(compact_header, |title| title.opacity(0.))
+                                .min_w_0()
+                                .h_full()
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.start_window_move()
-                                })
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(
-                                    self.session
-                                        .as_ref()
-                                        .map(|s| {
-                                            s.path()
-                                                .file_name()
-                                                .unwrap_or_default()
-                                                .to_string_lossy()
-                                                .into_owned()
-                                        })
-                                        .unwrap_or_else(|| "Workspace".into()),
-                                ),
+                                }),
                         )
                         .child(
                             div()
                                 .flex()
+                                .items_center()
                                 .gap_2()
                                 .when(compact_header, |actions| actions.gap_1())
                                 .child(
@@ -2202,40 +2233,16 @@ impl Render for NativeHome {
                         .child(chrome::controls(ink, window, cx)),
                 )
                 .child(body)
-                .child(
-                    div()
-                        .h(px(design::shell::STATUS_H))
-                        .flex_shrink_0()
-                        .px(px(if compact_header { 12. } else { 16. }))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .border_t_1()
-                        .border_color(palette.hairline())
-                        .text_size(px(11.))
-                        .line_height(px(15.))
-                        .text_color(rgb(muted))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(if let Some(error) = &self.save_failure {
-                                    format!("SAVE FAILED: {error} · {}", self.status)
-                                } else {
-                                    self.status.clone()
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .child(format!("{:.2}× · Local workspace", window.scale_factor())),
-                        ),
-                ),
+                .child(chrome::status_bar(
+                    if let Some(error) = &self.save_failure {
+                        format!("SAVE FAILED: {error} · {}", self.status)
+                    } else {
+                        self.status.clone()
+                    },
+                    format!("{:.2}× · Local workspace", window.scale_factor()),
+                    compact_header,
+                    self.dark,
+                )),
         );
         div()
             .relative()

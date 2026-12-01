@@ -6,8 +6,8 @@
 //! App handlers own focus, input and persistence; these only paint.
 //! Geometry and semantic colours come from the parent design module, never screens.
 use super::{
-    shadow, Palette, CONTROL_HEIGHT, MENU_ROW_HEIGHT, MENU_WIDTH_MIN, R_CARD, R_CONTROL, R_ITEM,
-    R_PILL, TOOL_HEIGHT,
+    shadow, Palette, CONTROL_HEIGHT, CONTROL_HEIGHT_SM, MENU_ROW_HEIGHT, MENU_WIDTH_MIN, R_CARD,
+    R_CONTROL, R_ITEM, R_PILL, TOOL_HEIGHT,
 };
 use gpui::{div, prelude::*, px, rgb, rgba, Div, SharedString, Stateful};
 
@@ -460,7 +460,7 @@ pub fn field(id: &'static str, label: String, active: bool, palette: Palette) ->
 
 /// Compact 32pt field.
 pub fn field_sm(id: &'static str, label: String, active: bool, palette: Palette) -> Stateful<Div> {
-    field(id, label, active, palette).h(px(32.))
+    field(id, label, active, palette).h(px(CONTROL_HEIGHT_SM))
 }
 
 /// 12pt field label above a control.
@@ -503,7 +503,7 @@ pub fn segmented(palette: Palette) -> Div {
         .flex()
         .items_center()
         .gap(px(2.))
-        .h(px(36.))
+        .h(px(CONTROL_HEIGHT))
         .p(px(3.))
         .rounded(px(R_CONTROL))
         .bg(rgb(palette.muted_surface))

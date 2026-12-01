@@ -29,7 +29,9 @@ cleanup() {
   rmdir "$library_root/Folder" "$library_root/Created from UI" "$library_root" 2>/dev/null || true
 }
 trap cleanup EXIT
-trap 'xwininfo -root -tree || true; import -window root native-failure.png || true' ERR
+# A failed drill keeps the frame it died on, but both captures are bounded: `import` waits
+# forever when the id it was given no longer exists, which would hide the real failure.
+trap 'xwininfo -root -tree || true; timeout 10 import -window root native-failure.png || true; if [ -n "${window:-}" ] && xdotool getwindowname "$window" >/dev/null 2>&1; then timeout 10 import -window "$window" native-failure-window.png || true; fi' ERR
 # Select X11 explicitly; hosted CI may also advertise a nonfunctional Wayland display.
 unset WAYLAND_DISPLAY
 export GPUI_X11_SCALE_FACTOR="${GPUI_X11_SCALE_FACTOR:-1}"
@@ -115,6 +117,8 @@ printf %s 'native smoke passphrase' | xclip -selection clipboard
 xdotool key ctrl+v
 sleep 1
 shot native-unlock.png
+# Both inputs, their labels and the buttons below them must sit in one 448 pt column.
+python3 scripts/test-unlock-form.py native-unlock.png "$GPUI_X11_SCALE_FACTOR"
 xdotool key Return
 # The title changes only after the real encrypted session has opened.
 wait_title 'native-smoke.wavefunction' 45
@@ -309,6 +313,8 @@ shot native-settings-privacy.png
 xdotool key Down
 sleep 0.3
 shot native-settings-about.png
+# The About hero must show the product artwork, not the tinted chrome mark.
+python3 scripts/test-about-icon.py native-settings-about.png "$GPUI_X11_SCALE_FACTOR"
 xdotool key Escape
 wait_title '^Holonomy Native$' 15
 kill -0 "$app_pid"
@@ -336,11 +342,10 @@ xdotool type --clearmodifiers --delay 35 ' unsaved after reopen'
 # Require the editor to report pending edits before killing it; no save or close is requested.
 wait_title 'native-smoke.wavefunction.*unsaved' 45
 kill -KILL "$app_pid"
-# wait must observe SIGKILL, not an earlier exit or a clean shutdown.
-set +e
-wait "$app_pid"
-crash_status=$?
-set -e
+# wait must observe SIGKILL, not an earlier exit or a clean shutdown. The `||` keeps this
+# expected non-zero status out of the ERR trap: here the failure is the assertion.
+crash_status=0
+wait "$app_pid" || crash_status=$?
 [[ "$crash_status" -eq 137 ]]
 app_pid=''
 fixture verify

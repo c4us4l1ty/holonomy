@@ -21,6 +21,7 @@ from pathlib import Path
 RAIL = 208
 COLUMN = 640
 PAGE_INSET = 32
+STATUS_H = 30  # the window footer's rule is full-bleed, not a card edge
 
 
 def check(path, scale):
@@ -38,7 +39,9 @@ def check(path, scale):
     # A rule is one colour repeated for (almost) the whole column.
     pattern = re.compile(b'(.)(?:\\1){' + str(int(column - 4)).encode() + b',}')
     rules = []
-    for y in range(int(80 * scale), height):
+    # Stop above the footer: its one-pixel rule spans the whole content area by
+    # design, so it is chrome, not a card edge.
+    for y in range(int(80 * scale), height - int((STATUS_H + 1) * scale)):
         row = pixels[y * width * 3:(y + 1) * width * 3]
         for match in pattern.finditer(row):
             value = match.group(1)[0]

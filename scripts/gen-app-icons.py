@@ -10,6 +10,9 @@ window cannot rasterize SVG at run time and a desktop shell cannot read SVG for 
 * `packaging/linux/icons/hicolor/<n>x<n>/apps/holonomy.png` — the freedesktop icon theme
   tree that `scripts/install-desktop-entry.sh` installs and `Icon=holonomy` resolves.
 
+The 256 px theme icon is also copied to `crates/holonomy-native/assets/app-icon.png`,
+which the About page paints through `img()` — the same artwork the dock shows.
+
 Requirements: `pip install pillow`, plus one SVG rasterizer: `rsvg-convert` (librsvg),
 `cairosvg`, or ImageMagick with an SVG delegate. The committed rasters were rendered by
 librsvg; a different renderer shifts a few noise pixels, which is fine — the artwork is the
@@ -68,6 +71,11 @@ def main():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 image.save(target, format='PNG', optimize=True)
                 written.append(target)
+                if size == 256:
+                    # One artwork for the dock, the window and the About page.
+                    in_app = ROOT / 'crates/holonomy-native/assets/app-icon.png'
+                    in_app.write_bytes(target.read_bytes())
+                    written.append(in_app)
     for target in written:
         print(f'{target.relative_to(ROOT)}  {target.stat().st_size} bytes')
 
