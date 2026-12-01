@@ -2,14 +2,15 @@
 """Measure the first screen a new user sees: the empty Home.
 
 The empty state shipped with its buttons on top of the last line of the paragraph. Nothing
-in the layout tree says so — a wrapping row handed the text one width to measure and another
+in the layout tree said so — a wrapping row handed the text one width to measure and another
 to paint — so the gate measures the screenshot instead: the paragraph must finish above the
 action row with clear space between them, nothing else may be painted on the action row's
 rows, the stack must share one centre with the page column, and the selected rail row must
 sit the same distance from both rail edges.
 
 Every colour is derived from the screenshot, so the same code passes in light and dark
-themes: the page ground is the most common colour, the rail is the band beside it.
+themes: the page ground is the most common colour, and a control is a band of rows that is
+mostly one colour, which is why a label inside a button does not hide the button.
 """
 import collections
 import struct
@@ -21,21 +22,25 @@ from pathlib import Path
 INK_DELTA = 6
 # Different enough from the ground to be a surface rather than antialiasing.
 SURFACE_DELTA = 10
+# Share of a band its own colour must cover to be a control rather than text.
+CONTROL_SHARE = 0.45
 # Clear space between the paragraph and the buttons, in points. A button's border and a
 # line's descenders each cost a pixel, so this is a floor, not the design value.
 MIN_GAP = 8.0
 # Centring allowance, in points, for the stack and for the rail row.
 CENTRE_TOLERANCE = 3.0
-# A surface is at least this wide and this tall; a paragraph line is neither.
+# A control is at least this wide and this tall; a paragraph line is neither.
 MIN_SURFACE_W = 80.0
 MIN_SURFACE_H = 20.0
-# A button's border, its hover ring and its shadow sit outside the flat fill it paints.
+# A control's border, its hover ring and its shadow sit outside the fill it paints.
 RING_PT = 4.0
-# Outside that, a control still owns its border radius and its shadow: only this much ink
-# beside a button may belong to the button rather than to something painted behind it.
-HALO_PT = 16.0
-# A one-row band as wide as a control is a border, not a surface.
-BORDER_H = 4
+
+# The last capture's geometry, appended to a failing annotation so one run explains itself.
+LAST_GEOMETRY = ''
+
+
+class NotPainted(Exception):
+    """The capture is still a single flat frame: the window has not drawn yet."""
 
 
 def load(path):
@@ -56,14 +61,6 @@ def at(pixels, width, x, y):
 
 def alike(a, b, tolerance):
     return all(abs(a[i] - b[i]) <= tolerance for i in range(3))
-
-
-# The last capture's geometry, appended to a failing annotation so one run explains itself.
-LAST_GEOMETRY = ''
-
-
-class NotPainted(Exception):
-    """The capture is still a single flat frame: the window has not drawn yet."""
 
 
 def distinct_colours(pixels, width, height, step=7):
@@ -106,84 +103,133 @@ def bands(rows):
     return [tuple(band) for band in out]
 
 
-def flat_runs(pixels, width, height, x0, x1, background):
-    """Runs of one flat colour inside a region, as (y, left, right, colour)."""
-    runs = []
+def inked_rows(pixels, width, height, x0, x1, background):
+    """Every row that carries something, with the first and last inked column.
+
+    The scan runs in from both ends and stops at the first inked column on each side: at 200%
+    a capture is 3.5 million pixels, and most of every row is empty."""
+    inked = {}
     for y in range(int(height * 0.04), int(height * 0.96)):
-        start, colour = None, None
+        first = None
         for x in range(x0, x1):
-            here = at(pixels, width, x, y)
-            if colour is not None and alike(here, colour, 2):
-                continue
-            if start is not None:
-                runs.append((y, start, x - 1, colour))
-            if alike(here, background, SURFACE_DELTA):
-                start, colour = None, None
-            else:
-                start, colour = x, here
-        if start is not None:
-            runs.append((y, start, x1 - 1, colour))
-    return runs
+            if not alike(at(pixels, width, x, y), background, INK_DELTA):
+                first = x
+                break
+        if first is None:
+            continue
+        last = first
+        for x in range(x1 - 1, first, -1):
+            if not alike(at(pixels, width, x, y), background, INK_DELTA):
+                last = x
+                break
+        inked[y] = (first, last)
+    return inked
 
 
 def controls(pixels, width, height, x0, x1, background, scale):
-    """Every control on a page: a filled button, or the ring of an outlined one.
+    """Controls on a page or a rail, as (top, bottom, left, right, colour).
 
-    Rounded corners make the first and last rows of a control narrower, so a surface's
-    extents are the median across its rows rather than any single row's."""
-    rows_of = collections.defaultdict(list)
-    for y, left, right, colour in flat_runs(pixels, width, height, x0, x1, background):
-        if right - left + 1 >= MIN_SURFACE_W * scale:
-            rows_of[colour].append((y, left, right))
+    A control is the largest single colour in a band of rows, and it must be big enough to be
+    a control rather than a label: a filled button, a segmented track and a selected rail row
+    all read that way, while a line of text is too short and a row of chrome is several
+    colours with none of them large. Folding the fill's own bounding box out of the band is
+    what makes a label inside a button harmless."""
+    inked = inked_rows(pixels, width, height, x0, x1, background)
+    found = []
+    for top, bottom in bands(inked):
+        rows = range(top, bottom + 1)
+        left = min(inked[y][0] for y in rows)
+        right = max(inked[y][1] for y in rows)
+        positions = collections.defaultdict(list)
+        for y in rows:
+            for x in range(left, right + 1):
+                colour = at(pixels, width, x, y)
+                if not alike(colour, background, SURFACE_DELTA):
+                    positions[colour].append((x, y))
+        for colour, where in sorted(positions.items(), key=lambda item: -len(item[1])):
+            xs = [x for x, _ in where]
+            ys = [y for _, y in where]
+            wide = max(xs) - min(xs) + 1
+            tall = max(ys) - min(ys) + 1
+            if wide < MIN_SURFACE_W * scale or tall < MIN_SURFACE_H * scale:
+                continue
+            filled = len(where) >= MIN_SURFACE_W * MIN_SURFACE_H * scale * scale / 2
+            # An outlined button is a border and nothing else: its colour covers two long
+            # runs, the top and bottom edges, rather than the whole box.
+            per_row = collections.Counter(y for _, y in where)
+            wide_rows = [y for y, count in per_row.items() if count >= 0.7 * wide]
+            bordered = len(wide_rows) >= 2 and max(wide_rows) - min(wide_rows) >= 0.5 * tall
+            if not (filled or bordered):
+                continue
+            found.append((min(ys), max(ys), min(xs), max(xs), colour))
+            break
+    return found, inked
 
-    rects = []
-    edges = collections.defaultdict(list)
-    for colour, rows in rows_of.items():
-        for top, bottom in bands([row[0] for row in rows]):
-            inside = [(left, right) for y, left, right in rows if top <= y <= bottom]
-            lefts = sorted(left for left, _ in inside)
-            rights = sorted(right for _, right in inside)
-            rect = (top, bottom, lefts[len(lefts) // 2], rights[len(rights) // 2])
-            if bottom - top + 1 >= MIN_SURFACE_H * scale:
-                rects.append(rect)
-            elif bottom - top + 1 <= BORDER_H:
-                edges[colour].append(rect)
 
-    # An outlined button paints its top and bottom border and nothing in between: pair the
-    # two rows that share extents and span a control's height.
-    for colour, pair in edges.items():
-        for i, first in enumerate(pair):
-            for second in pair[i + 1:]:
-                if first[1] >= second[0]:
-                    continue
-                if second[0] - first[1] > 60 * scale:
-                    continue
-                if abs(first[2] - second[2]) <= 2 and abs(first[3] - second[3]) <= 2:
-                    rects.append((first[0], second[1], first[2], first[3]))
-    return rects
+def stray_ink(pixels, width, ground, band, extent, fills, scale):
+    """The first pixel of the action rows that cannot belong to a control, or None.
+
+    A control explains ink three ways: inside its fill (plus a ring for its border and
+    shadow), in a column that is inked through the whole band — a filled button and the two
+    sides of an outlined one are both that — and anywhere between two such columns, which is
+    the inside of the outlined control. Text painted behind the buttons explains none of them,
+    which is how the empty state's paragraph showed up around its action row."""
+    top, bottom = band
+    rows = list(range(top, bottom + 1))
+    left, right = extent
+    ring = int(RING_PT * scale)
+
+    acceptable = set()
+    for _, _, box_left, box_right, _ in fills:
+        acceptable.update(range(box_left - ring, box_right + ring + 1))
+
+    # Rounded corners leave a button's straight sides inked only between them, so the columns
+    # that count as structure are the ones inked across the band's middle.
+    middle = rows[len(rows) // 5: len(rows) - len(rows) // 5] or rows
+    tall = []
+    for x in range(left, right + 1):
+        if all(
+            not alike(at(pixels, width, x, y), ground, INK_DELTA)
+            for y in middle
+        ):
+            tall.append(x)
+    pad = int(2 * scale) + 1
+    for column in tall:
+        acceptable.update(range(column - pad, column + pad + 1))
+    for first, second in zip(tall, tall[1:]):
+        if 40 * scale <= second - first <= 400 * scale:
+            acceptable.update(range(first - pad, second + pad + 1))
+
+    for y in rows:
+        for x in range(left, right + 1):
+            if x in acceptable:
+                continue
+            if not alike(at(pixels, width, x, y), ground, INK_DELTA):
+                return y, x
+    return None
 
 
-def describe(left, width, height, ground, found, rects, inked, scale, rail_note):
+def describe(width, height, ground, found, rects, inked, scale, rail_note):
     """One line of geometry, small enough for an annotation, complete enough to debug by."""
-    def box(row):
-        return f'{row[0]}-{row[1]}:{row[2]}-{row[3]}'
-
     def band(bounds):
         rows = [y for y in range(bounds[0], bounds[1] + 1) if y in inked]
         if not rows:
             return f'{bounds[0]}-{bounds[1]}:-'
-        x0 = min(inked[y][0] for y in rows)
-        x1 = max(inked[y][1] for y in rows)
-        return f'{bounds[0]}-{bounds[1]}:{x0}-{x1}'
+        return (
+            f'{bounds[0]}-{bounds[1]}:'
+            f'{min(inked[y][0] for y in rows)}-{max(inked[y][1] for y in rows)}'
+        )
 
-    bands = ' '.join(band(bounds) for bounds in found[:10])
+    geometry = ' '.join(band(bounds) for bounds in found[:10])
+    boxes = ' '.join(f'{row[0]}-{row[1]}:{row[2]}-{row[3]}' for row in rects[:16])
     return (
         f'capture {width}x{height} scale {scale} ground {ground}; {rail_note}; '
-        f'ink {bands}; controls {" ".join(box(row) for row in rects[:16])}'
+        f'ink {geometry}; controls {boxes}'
     )
 
 
 def check(path, scale):
+    global LAST_GEOMETRY
     pixels, width, height = load(path)
     colours = distinct_colours(pixels, width, height)
     if colours < 4:
@@ -201,38 +247,22 @@ def check(path, scale):
 
     # The selected rail row, measured first so every failure can quote it.
     rail_bg = dominant(pixels, width, height, range(0, max(1, left - 1), 3), range(0, height, 3))
-    rail_rows = [
-        row for row in controls(pixels, width, height, 0, left, rail_bg, scale)
-        if row[3] - row[2] >= MIN_SURFACE_W * scale
-    ]
+    rail_rows, _ = controls(pixels, width, height, 0, left, rail_bg, scale)
     if rail_rows:
         extents = collections.Counter((row[2], row[3]) for row in rail_rows)
         (row_left, row_right), _ = extents.most_common(1)[0]
         rail_note = f'rail {left}pt wash {row_left}..{row_right}'
     else:
-        rail_note = f'rail {left}pt without a selected row'
+        rail_note = f'rail {left}pt without a control-sized row'
 
-    # Everything drawn on the page, banded by row, so text and controls can be separated.
-    global LAST_GEOMETRY
-    LAST_GEOMETRY = ''
-    inked = {}
-    for y in range(int(height * 0.04), int(height * 0.96)):
-        xs = [
-            x for x in range(left, width)
-            if not alike(at(pixels, width, x, y), ground, INK_DELTA)
-        ]
-        if xs:
-            inked[y] = (xs[0], xs[-1])
-    assert inked, 'nothing drawn on the page: wrong screenshot?'
+    rects, inked = controls(pixels, width, height, left, width, ground, scale)
     found = bands(inked)
+    LAST_GEOMETRY = describe(width, height, ground, found, rects, inked, scale, rail_note)
+    assert rects, 'no control on the page: the empty state did not paint'
 
     # The page also carries chrome: a search field, view segments, a primary action in the
-    # header. The empty state is the row of controls that sits on the page's centre line, a
-    # pair rather than a single button, so controls are grouped by the rows they share and
-    # the group's span is what must be centred.
-    rects = controls(pixels, width, height, left, width, ground, scale)
-    LAST_GEOMETRY = describe(left, width, height, ground, found, rects, inked, scale, rail_note)
-    assert rects, 'no button on the page: the empty state did not paint'
+    # header. Controls are grouped by the rows they share, and the action row is the group
+    # with a paragraph above it — chrome sits at the top of the page with nothing above it.
     groups = []
     for rect in sorted(rects):
         touching = [
@@ -247,18 +277,16 @@ def check(path, scale):
                 min(merged[2], group[2]), max(merged[3], group[3]),
             ]
         groups.append(merged)
-    # The action row is the group that has a paragraph above it. Chrome sits at the top of
-    # the page and has nothing above it, so it cannot be mistaken for the empty state even
-    # when the stack has drifted off the centre line (which the centring check reports).
-    def span_of(band):
-        rows_here = [y for y in range(band[0], band[1] + 1) if y in inked]
+
+    def span_of(bounds):
+        rows = [y for y in range(bounds[0], bounds[1] + 1) if y in inked]
         return (
-            min(inked[y][0] for y in rows_here),
-            max(inked[y][1] for y in rows_here),
+            min(inked[y][0] for y in rows),
+            max(inked[y][1] for y in rows),
         )
 
     def has_paragraph_above(group):
-        above = [band for band in found if band[1] <= group[0] - 2]
+        above = [bounds for bounds in found if bounds[1] <= group[0] - 2]
         if not above:
             return False
         band = above[-1]
@@ -266,7 +294,7 @@ def check(path, scale):
         return x1 - x0 >= 100 * scale and band[1] - band[0] + 1 >= 3
 
     candidates = [group for group in groups if has_paragraph_above(group)]
-    assert candidates, 'no action row under a paragraph'
+    assert candidates, 'no action row under a paragraph: the empty state is not on screen'
     centred = [
         group for group in candidates
         if abs((group[2] + group[3]) / 2.0 - content_centre) <= CENTRE_TOLERANCE + 5 * scale
@@ -279,31 +307,22 @@ def check(path, scale):
     action_bottom = action[1] + ring
     action_band = (action_top, action_bottom)
 
-    # Nothing but the controls may share their rows. Text painted behind a button is still
-    # visible around it — beside a button, past the end of the row — and that is what the
-    # empty state did. Each control owns its width plus a halo for its border and shadow.
-    halo = int(HALO_PT * scale)
-
-    def covered(x):
-        return any(
-            box_left - halo <= x <= box_right + halo
-            for _, _, box_left, box_right in rects
+    # Nothing but the controls may share their rows: text painted behind a button is still
+    # visible around it, and that is what the empty state did.
+    rows_here = [y for y in range(action[0], action[1] + 1) if y in inked]
+    extent = (
+        min(inked[y][0] for y in rows_here),
+        max(inked[y][1] for y in rows_here),
+    )
+    stray = stray_ink(pixels, width, ground, (action[0], action[1]), extent, rects, scale)
+    if stray is not None:
+        y, x = stray
+        raise AssertionError(
+            f'y={y} x={x}: something is painted on the action rows (y={action[0]}'
+            f'..{action[1]}) that no control explains: the stack overlaps'
         )
 
-    for y in range(action_top, action_bottom + 1):
-        if y not in inked:
-            continue
-        stray = [
-            x for x in range(inked[y][0], inked[y][1] + 1)
-            if not alike(at(pixels, width, x, y), ground, INK_DELTA) and not covered(x)
-        ]
-        if stray:
-            raise AssertionError(
-                f'y={y} x={stray[0]}..{stray[-1]}: something is painted on the action row '
-                f'beside the buttons (y={action[0]}..{action[1]}): the stack overlaps'
-            )
-
-    above = [band for band in found if band[1] < action_top]
+    above = [bounds for bounds in found if bounds[1] < action_top]
     assert above, 'no title or paragraph above the action row'
     paragraph = above[-1]
     if paragraph[1] + 1 >= action_top:
@@ -318,20 +337,13 @@ def check(path, scale):
             f'(text ends y={paragraph[1]}, buttons begin y={action_top}): cramped'
         )
 
-    def centre_of(band):
-        rows_here = [y for y in range(band[0], band[1] + 1) if y in inked]
-        assert rows_here, f'band {band} holds no ink'
-        x0 = min(inked[y][0] for y in rows_here)
-        x1 = max(inked[y][1] for y in rows_here)
-        return (x0 + x1) / 2.0, x0, x1
-
     for band, name in ((above[0], 'title'), (paragraph, 'paragraph'), (action_band, 'action row')):
-        centre, x0, x1 = centre_of(band)
-        offset = (centre - content_centre) / scale
+        x0, x1 = span_of(band)
+        offset = ((x0 + x1) / 2.0 - content_centre) / scale
         if abs(offset) > CENTRE_TOLERANCE:
             raise AssertionError(
-                f'{name} centre is {offset:+.1f}pt off the page column: '
-                f'{x0}..{x1} on rows {band[0]}..{band[1]} against centre {content_centre:.0f}px'
+                f'{name} centre is {offset:+.1f}pt off the page column: {x0}..{x1} on rows '
+                f'{band[0]}..{band[1]} against centre {content_centre:.0f}px'
             )
 
     assert rail_rows, 'no selected rail row: nothing control-sized in the sidebar'
@@ -339,7 +351,7 @@ def check(path, scale):
     inset_right = (left - 1 - row_right) / scale
     if abs(inset_left - inset_right) > CENTRE_TOLERANCE:
         raise AssertionError(
-            f'the rail row sits {inset_left:.1f}pt from the left edge and '
+            f'the rail row sits {inset_left:.1f}pt from the left edge of the rail and '
             f'{inset_right:.1f}pt from the right: its wash is not centred'
         )
 
@@ -357,7 +369,7 @@ if __name__ == '__main__':
     try:
         check(sys.argv[1], float(sys.argv[2]))
     except NotPainted as blank:
-        # Exit 3 is "capture again later": the drill retries this code only.
+        # Exit 3 is "capture again later": the drill retries only this status.
         print(f'HOLONOMY_HOME_EMPTY pending: {blank}')
         sys.exit(3)
     except AssertionError as failure:
