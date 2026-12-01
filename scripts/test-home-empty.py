@@ -9,8 +9,9 @@ rows, the stack must share one centre with the page column, and the selected rai
 sit the same distance from both rail edges.
 
 Every colour is derived from the screenshot, so the same code passes in light and dark
-themes: the page ground is the most common colour, and a control is a band of rows that is
-mostly one colour, which is why a label inside a button does not hide the button.
+themes: the page ground is the most common colour, and a control is the largest single colour
+in a band of rows, measured by its own bounding box, which is why a label inside a button
+does not hide the button.
 """
 import collections
 import struct
@@ -22,8 +23,6 @@ from pathlib import Path
 INK_DELTA = 6
 # Different enough from the ground to be a surface rather than antialiasing.
 SURFACE_DELTA = 10
-# Share of a band its own colour must cover to be a control rather than text.
-CONTROL_SHARE = 0.45
 # Clear space between the paragraph and the buttons, in points. A button's border and a
 # line's descenders each cost a pixel, so this is a floor, not the design value.
 MIN_GAP = 8.0
