@@ -213,10 +213,10 @@ pub fn page(owner: &NativeHome, width: f32, cx: &mut Context<NativeHome>) -> Div
                 .gap_2()
                 .child(layout_segments(owner, palette, cx)),
         )
-        .child(cards(owner, cx))
+        .child(cards(owner, width, cx))
 }
 
-pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
+pub fn cards(owner: &NativeHome, viewport_width: f32, cx: &mut Context<NativeHome>) -> gpui::Div {
     let palette = design::Palette::new(owner.dark);
     let entries = owner
         .library
@@ -328,10 +328,15 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
         }
     }
     if empty {
-        cards = cards.child(ui::empty_state(
+        // Not a child of the wrapping row above: a percentage-width item inside a wrap row
+        // measures against the space left on its line and paints against the full line, which
+        // is how the paragraph grew a third line under the buttons. The empty state is a
+        // single column of its own.
+        let state = ui::empty_state(
             chrome::mark(56., palette.ink),
             "No documents yet",
             "Encrypted .wavefunction documents live here. Create one, or open an existing file — nothing is decrypted until you unlock it.",
+            (viewport_width - 96.).clamp(240., 360.),
             Some(
                 div()
                     .flex()
@@ -355,7 +360,8 @@ pub fn cards(owner: &NativeHome, cx: &mut Context<NativeHome>) -> gpui::Div {
                     ),
             ),
             palette,
-        ));
+        );
+        return div().w_full().flex().flex_col().child(state);
     }
     cards
 }

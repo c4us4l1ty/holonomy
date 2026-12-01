@@ -2014,7 +2014,7 @@ impl Render for NativeHome {
                     .flex()
                     .flex_col()
                     .bg(rgb(palette.rail))
-                    .px(px(10.))
+                    .px(px(design::shell::RAIL_PAD))
                     .py(px(10.))
                     .gap(px(2.))
                     // The rail header is the app lockup and nothing else. The rail

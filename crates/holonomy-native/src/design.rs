@@ -158,6 +158,62 @@ impl Palette {
         }
     }
 
+    /// Primary action, hovered and pressed. A shade of the same colour, never an opacity
+    /// fade: fading the element also fades its label and lets the shadow underneath read
+    /// through the fill, which is what made a hovered button look lopsided.
+    pub fn primary_hover(&self) -> u32 {
+        if self.dark {
+            neutral::N300
+        } else {
+            neutral::N800
+        }
+    }
+
+    pub fn primary_active(&self) -> u32 {
+        if self.dark {
+            neutral::N400
+        } else {
+            neutral::N700
+        }
+    }
+
+    /// Outline control: page ground at rest, so its hover and pressed states step away from
+    /// the page. Opaque for the same reason as [`Palette::primary_hover`].
+    pub fn outline_hover(&self) -> u32 {
+        if self.dark {
+            neutral::N800
+        } else {
+            neutral::N100
+        }
+    }
+
+    pub fn outline_active(&self) -> u32 {
+        if self.dark {
+            neutral::N700
+        } else {
+            neutral::N200
+        }
+    }
+
+    /// Secondary control: one step above the page at rest, so its states step from there —
+    /// the same ramp as the outline control, shifted so every state stays visible against
+    /// both the page and the muted fill it starts from.
+    pub fn secondary_hover(&self) -> u32 {
+        if self.dark {
+            neutral::N700
+        } else {
+            neutral::N200
+        }
+    }
+
+    pub fn secondary_active(&self) -> u32 {
+        if self.dark {
+            neutral::N600
+        } else {
+            neutral::N300
+        }
+    }
+
     /// Soft hover wash for ghost buttons and inactive rows.
     pub fn subtle_hover(&self) -> gpui::Hsla {
         if self.dark {
@@ -554,6 +610,9 @@ pub fn clamp_sidebar_width(requested: f32, viewport: f32) -> f32 {
 /// top/right/bottom edges, no outer gutters, only a leftward plane shadow.
 pub mod shell {
     pub const HEADER_H: f32 = 40.;
+    /// Horizontal inset inside a rail. Both rails use it, so a row's hover wash is the
+    /// same distance from each rail edge.
+    pub const RAIL_PAD: f32 = 12.;
     pub const HEADER_ACTIONS_H: f32 = 28.;
     pub const PAGE_INSET: f32 = 6.; // (HEADER_H - HEADER_ACTIONS_H) / 2
     pub const SIDEBAR_GAP: f32 = 1.;
