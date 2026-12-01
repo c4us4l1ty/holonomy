@@ -151,6 +151,22 @@ wait_title 'native-smoke\.wavefunction$' 15
 # The sidebar is document-only even with an unrelated Folder in the fixture.
 # Its first row must open the saved encrypted document, not navigate into Folder.
 # Coordinates are logical GPUI units scaled to the actual X11 surface.
+# A rail row's spotlight is a still-life: if the capture does not show it yet, taking it again
+# is free, so only the last attempt's measurement can fail the drill.
+gate_rails() {
+  local name="$1" attempt status
+  for attempt in 1 2 3 4 5 6; do
+    set +e
+    python3 scripts/test-home-empty.py "$name" "$GPUI_X11_SCALE_FACTOR" --rail
+    status=$?
+    set -e
+    if [[ "$status" -eq 0 ]]; then return 0; fi
+    [[ "$attempt" -lt 6 ]] || return "$status"
+    sleep 1
+    shot "$name"
+  done
+  return 1
+}
 library_click() {
   local x y
   x=$(awk "BEGIN {printf \"%.0f\", $1 * $GPUI_X11_SCALE_FACTOR}")
@@ -252,6 +268,7 @@ wait_title '^Holonomy Settings' 15
 [[ $(xdotool search --onlyvisible --name '^Holonomy' | wc -l) -eq 1 ]]
 sleep 0.3
 shot native-settings.png
+gate_rails native-settings.png
 # Exercise the icon-led Appearance navigation row with a real pointer click.
 home_click 85 120
 sleep 0.3
@@ -316,6 +333,9 @@ sleep 0.3
 shot native-settings-about.png
 # The About hero must show the product artwork, not the tinted chrome mark.
 python3 scripts/test-about-icon.py native-settings-about.png "$GPUI_X11_SCALE_FACTOR"
+# The same row wash the empty Home measures, on the page where it was reported: a rail row's
+# highlight must be the same distance from both edges of the rail, in either rail.
+gate_rails native-settings-about.png
 xdotool key Escape
 wait_title '^Holonomy Native$' 15
 kill -0 "$app_pid"
@@ -359,23 +379,65 @@ echo "HOLONOMY_NATIVE_CRASH_RECOVERY committed_text=verified unsaved_suffix=abse
 repo_root=$(pwd)
 TMPDIR_SETTLED="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 mkdir -p "$library_root/Empty Library"
-( cd "$library_root/Empty Library" && exec "$repo_root/target/debug/holonomy-gui" ) &
-app_pid=$!
-window=$(timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native$' | head -1)
+launch_empty_state_app() {
+  ( cd "$library_root/Empty Library" && exec "$repo_root/target/debug/holonomy-gui" ) &
+  app_pid=$!
+  window=$(timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native$' | head -1)
+}
+# Another instance of the app holds the library lock, and a window can also freeze for good
+# when the display drops its present: both look like a page that never arrives. A screen with
+# no window on it at all is the only starting point whose measurement means anything.
+stop_empty_state_app() {
+  if [[ -n "$app_pid" ]]; then
+    kill "$app_pid" 2>/dev/null || true
+    wait "$app_pid" 2>/dev/null || true
+  fi
+  app_pid=''
+  pkill -f 'target/debug/holonomy-gui' 2>/dev/null || true
+  for _attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if ! xdotool search --onlyvisible --name '^Holonomy Native$' >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.1
+  done
+  return 0
+}
 # A window exists before it paints, and half a frame fails the measurement for the wrong
 # reason: the second capture of the same settled frame is byte-identical, the first one is
-# not. Wait for that, then measure — a real failure is reported at once, never retried.
-settled=false
-for _attempt in 1 2 3 4 5 6 7 8 9 10; do
-  shot native-home-empty.png
-  shot "$TMPDIR_SETTLED/native-home-empty-settled.png"
-  if cmp -s native-home-empty.png "$TMPDIR_SETTLED/native-home-empty-settled.png"; then
-    settled=true
-    break
-  fi
-done
-[[ "$settled" == true ]]
-python3 scripts/test-home-empty.py native-home-empty.png "$GPUI_X11_SCALE_FACTOR"
+# not. A window can also settle on a frame it has not painted at all, and two identical
+# unpainted captures look exactly like two identical painted ones, so the gate's "not
+# painted" verdict sends the drill back to waiting; when waiting changes nothing, the app is
+# started again on an empty screen. A measurement, once made, is never retried.
+gate_empty_state() {
+  local relaunch round attempt status info
+  for relaunch in 1 2; do
+    for round in 1 2 3; do
+      for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        shot native-home-empty.png
+        shot "$TMPDIR_SETTLED/native-home-empty-settled.png"
+        if cmp -s native-home-empty.png "$TMPDIR_SETTLED/native-home-empty-settled.png"; then
+          break
+        fi
+      done
+      set +e
+      python3 scripts/test-home-empty.py native-home-empty.png "$GPUI_X11_SCALE_FACTOR"
+      status=$?
+      set -e
+      if [[ "$status" -ne 3 ]]; then return "$status"; fi
+      echo "the empty state had not painted after settle round ${round}; waiting for it"
+      # A window that never paints is a question about the machine as much as about the app,
+      # and this log is only readable through the check run's annotations.
+      info=$(xwininfo -id "$window" 2>&1 || true)
+      echo "::warning::HOLONOMY_HOME_EMPTY diag relaunch=${relaunch} round=${round} ${info//$'\n'/ | }"
+      sleep 3
+    done
+    stop_empty_state_app
+    launch_empty_state_app
+  done
+  return 3
+}
+launch_empty_state_app
+gate_empty_state
 kill "$app_pid"
 wait "$app_pid" || true
 app_pid=''
