@@ -232,8 +232,13 @@ def check(path, scale, rail_only=False):
     pixels, width, height = load(path)
     colours = distinct_colours(pixels, width, height)
     if colours < 2:
+        flat = collections.Counter(
+            at(pixels, width, x, y)
+            for x in range(0, width, 7)
+            for y in range(0, height, 7)
+        ).most_common(1)[0][0]
         raise NotPainted(
-            f'{path} is a {width}x{height} frame of one colour ({colours}): '
+            f'{path} is a {width}x{height} frame of one colour rgb{flat}: '
             f'the window has not painted'
         )
     ground = dominant(pixels, width, height, range(0, width, 5), range(0, height, 5))
