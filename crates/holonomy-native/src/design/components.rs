@@ -620,19 +620,28 @@ pub fn nav_row(
 }
 
 /// Centered empty state: mark, headline, guidance and an optional action.
+///
+/// The paragraph takes a definite width. A percentage width with a max clamp measures against
+/// the space left on its line and paints against the whole line, so the block reserved two
+/// lines, painted three and the action row landed on top of the last one.
 pub fn empty_state(
     mark: impl IntoElement,
     title: &'static str,
     body: &'static str,
-    // Definite width for the paragraph. A percentage width with a max clamp measures at one
-    // width and paints at another, so the block reserved two lines, painted three and the
-    // action row landed on top of the last one.
     body_width: f32,
     action: Option<impl IntoElement>,
     palette: Palette,
 ) -> Div {
-    // Tight inside a block, loose between blocks: mark → title → body are one thought, the
+    // Tight inside a block, loose between blocks: mark, title and body are one thought, the
     // actions are the next.
+    let heading = div().mt(px(18.)).text_size(px(15.)).line_height(px(22.));
+    let paragraph = div()
+        .w(px(body_width))
+        .mt(px(6.))
+        .text_size(px(13.))
+        .line_height(px(19.))
+        .text_color(rgb(palette.muted))
+        .text_center();
     let mut column = div()
         .w_full()
         .py(px(48.))
@@ -640,23 +649,8 @@ pub fn empty_state(
         .flex_col()
         .items_center()
         .child(mark)
-        .child(
-            div()
-                .mt(px(18.))
-                .text_size(px(15.))
-                .line_height(px(22.))
-                .child(title),
-        )
-        .child(
-            div()
-                .w(px(body_width))
-                .mt(px(6.))
-                .text_size(px(13.))
-                .line_height(px(19.))
-                .text_color(rgb(palette.muted))
-                .text_center()
-                .child(body),
-        );
+        .child(heading.child(title))
+        .child(paragraph.child(body));
     if let Some(action) = action {
         column = column.child(div().mt(px(22.)).child(action));
     }
