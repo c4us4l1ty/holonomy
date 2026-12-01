@@ -162,6 +162,7 @@ gate_rails() {
     set -e
     if [[ "$status" -eq 0 ]]; then return 0; fi
     [[ "$attempt" -lt 6 ]] || return "$status"
+    sleep 1
     shot "$name"
   done
   return 1
@@ -383,18 +384,31 @@ app_pid=$!
 window=$(timeout 45 xdotool search --sync --onlyvisible --name '^Holonomy Native$' | head -1)
 # A window exists before it paints, and half a frame fails the measurement for the wrong
 # reason: the second capture of the same settled frame is byte-identical, the first one is
-# not. Wait for that, then measure — a real failure is reported at once, never retried.
-settled=false
-for _attempt in 1 2 3 4 5 6 7 8 9 10; do
-  shot native-home-empty.png
-  shot "$TMPDIR_SETTLED/native-home-empty-settled.png"
-  if cmp -s native-home-empty.png "$TMPDIR_SETTLED/native-home-empty-settled.png"; then
-    settled=true
-    break
-  fi
-done
-[[ "$settled" == true ]]
-python3 scripts/test-home-empty.py native-home-empty.png "$GPUI_X11_SCALE_FACTOR"
+# not. Under software Vulkan the window can also settle on a frame it has not painted at all,
+# and two identical blank captures look exactly like two identical painted ones, so the
+# gate's "not painted" status sends the drill back to waiting. A real failure is reported at
+# once, never retried.
+gate_empty_state() {
+  local round attempt status
+  for round in 1 2 3 4; do
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+      shot native-home-empty.png
+      shot "$TMPDIR_SETTLED/native-home-empty-settled.png"
+      if cmp -s native-home-empty.png "$TMPDIR_SETTLED/native-home-empty-settled.png"; then
+        break
+      fi
+    done
+    set +e
+    python3 scripts/test-home-empty.py native-home-empty.png "$GPUI_X11_SCALE_FACTOR"
+    status=$?
+    set -e
+    if [[ "$status" -ne 3 ]]; then return "$status"; fi
+    echo "the empty state had not painted after settle round ${round}; waiting for it"
+    sleep 2
+  done
+  return 3
+}
+gate_empty_state
 kill "$app_pid"
 wait "$app_pid" || true
 app_pid=''
