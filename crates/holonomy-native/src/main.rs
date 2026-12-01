@@ -1278,10 +1278,14 @@ impl Render for NativeHome {
                     .min_w_0()
                     .justify_center()
                     .child(
+                        // A column container centres its children vertically, so the form
+                        // needs auto margins to be centred *horizontally* too: without them
+                        // it sat against the rail while its own heading text was centred.
                         div()
                             .flex()
                             .flex_col()
                             .items_center()
+                            .mx_auto()
                             .gap(px(12.))
                             .child(chrome::mark(44., ink))
                             .child(
@@ -1320,6 +1324,7 @@ impl Render for NativeHome {
                         div()
                             .w(px(form_width))
                             .min_w_0()
+                            .mx_auto()
                             .flex()
                             .flex_col()
                             .child(
