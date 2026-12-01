@@ -117,6 +117,8 @@ printf %s 'native smoke passphrase' | xclip -selection clipboard
 xdotool key ctrl+v
 sleep 1
 shot native-unlock.png
+# Both inputs, their labels and the buttons below them must sit in one 448 pt column.
+python3 scripts/test-unlock-form.py native-unlock.png "$GPUI_X11_SCALE_FACTOR"
 xdotool key Return
 # The title changes only after the real encrypted session has opened.
 wait_title 'native-smoke.wavefunction' 45

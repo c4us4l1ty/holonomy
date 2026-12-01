@@ -154,8 +154,10 @@ wrapping a lone red chip onto a second line.
 Native CI exercises encrypted edit/save/reopen/crash recovery, same-window
 Settings and wipe, failed-save close, real menus and switch clicks, and screenshot
 card alignment at 1/1.25/1.5/1.75/2 scale on X11. It also measures the Settings
-cards against each other (`scripts/test-settings-layout.py`) and the About artwork
-against its expected size and column centre (`scripts/test-about-icon.py`), so a
-card that drifts out of the column or an icon that stops painting fails the run. Fedora 44/45 run the same shipped
+cards against each other (`scripts/test-settings-layout.py`), the unlock form's
+inputs against the 448 pt column they are supposed to share
+(`scripts/test-unlock-form.py`) and the About artwork against its expected size and
+column centre (`scripts/test-about-icon.py`), so a card that drifts out of the
+column, a field that quietly narrows or an icon that stops painting fails the run. Fedora 44/45 run the same shipped
 binaries at 1/2 scale without a compiler. Inspect actual native screenshots; passing
 behavioural tests is not a pixel-parity, Wayland or hardware-GPU certification.

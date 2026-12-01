@@ -2,7 +2,7 @@
 //! No storage, updater or network code is copied: rows only bind existing local state.
 use super::{chrome, design, NativeHome};
 use design::components as ui;
-use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, Stateful, Window};
+use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, MouseButton, Stateful, Window};
 
 const CATEGORIES: [(&str, u8); 6] = [
     ("General", chrome::icons::SLIDERS),
@@ -169,7 +169,11 @@ pub fn render(
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.settings_page = Some(index);
-                this.shortcut_capture = None;
+                // Leaving the page that was listening ends the capture out loud: the notice
+                // above the list must not keep asking for a chord nobody is collecting.
+                if this.shortcut_capture.take().is_some() {
+                    this.shortcut_notice = "Capture cancelled.".into();
+                }
                 cx.notify();
             })),
         );
@@ -265,7 +269,7 @@ pub fn render(
                         row(
                             "Home layout",
                             "Choose how encrypted document filenames are displayed.",
-                            ui::segmented(palette).h(px(32.)).p(px(2.))
+                            ui::segmented(palette).h(px(design::CONTROL_HEIGHT_SM)).p(px(2.))
                                 .child(
                                     ui::segment(
                                         "general-grid",
@@ -350,7 +354,7 @@ pub fn render(
                             "Sidebar width",
                             "Drag the sidebar edge to resize, or restore the responsive default.",
                             ui::outline("settings-reset-sidebar", "Reset width", palette)
-                                .h(px(32.))
+                                .h(px(design::CONTROL_HEIGHT_SM))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.sidebar_custom_width = None;
                                     this.save_preferences();
@@ -390,7 +394,7 @@ pub fn render(
                                 if owner.home_grid { "Grid" } else { "List" },
                                 palette,
                             )
-                            .h(px(32.))
+                            .h(px(design::CONTROL_HEIGHT_SM))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.home_grid = !this.home_grid;
                                 this.save_preferences();
@@ -402,7 +406,7 @@ pub fn render(
                             "Reset appearance",
                             "Restore light theme, responsive sidebar and the compact toolbar. Document formatting is unchanged.",
                             ui::secondary("appearance-reset", "Reset", palette)
-                                .h(px(32.))
+                                .h(px(design::CONTROL_HEIGHT_SM))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     // Appearance only: the Home layout and the library ordering are
                                     // separate preferences with their own rows.
@@ -479,7 +483,7 @@ pub fn render(
                             "Reset shortcuts",
                             "Restore every customizable action to its default binding.",
                             ui::secondary("reset-shortcuts", "Reset all", palette)
-                                .h(px(32.))
+                                .h(px(design::CONTROL_HEIGHT_SM))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.shortcuts = Default::default();
                                     this.shortcut_capture = None;
@@ -509,7 +513,7 @@ pub fn render(
                             "Workspace folder",
                             &owner.library.folder.to_string_lossy(),
                             ui::outline("settings-refresh", "Refresh", palette)
-                                .h(px(32.))
+                                .h(px(design::CONTROL_HEIGHT_SM))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.library.refresh();
                                     cx.notify();
@@ -535,7 +539,7 @@ pub fn render(
                                 if owner.sort_descending { "Title Z–A" } else { "Title A–Z" },
                                 palette,
                             )
-                            .h(px(32.))
+                            .h(px(design::CONTROL_HEIGHT_SM))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sort_descending = !this.sort_descending;
                                 this.save_preferences();
@@ -597,7 +601,7 @@ pub fn render(
                         "Emergency wipe",
                         "Clears resident text and keys, closes the document and the clipboard. Also on Ctrl/Cmd+Shift+Esc.",
                         ui::destructive("settings-wipe", "Wipe now", palette)
-                            .h(px(32.))
+                            .h(px(design::CONTROL_HEIGHT_SM))
                             .on_click(cx.listener(|this, _, _, cx| this.wipe(cx))),
                         palette,
                     ),
@@ -641,7 +645,7 @@ pub fn render(
                             "Project page",
                             "github.com/c4us4l1ty/holonomy",
                             ui::outline("about-project", "Open", palette)
-                                .h(px(32.))
+                                .h(px(design::CONTROL_HEIGHT_SM))
                                 .on_click(|_, _, cx| {
                                     cx.open_url("https://github.com/c4us4l1ty/holonomy");
                                 }),
@@ -676,7 +680,7 @@ pub fn render(
             div()
                 .flex_1()
                 .h_full()
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.start_window_move()
                 }),
         )
@@ -697,6 +701,18 @@ pub fn render(
         .text_color(rgb(palette.ink))
         .text_size(px(14.))
         .track_focus(&owner.focus)
+        // An armed capture swallows the next chord wherever it is typed. Any click that is
+        // not the binding itself therefore ends it — and says so — instead of leaving the
+        // page claiming to listen while the keyboard belongs to the document again.
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                if this.shortcut_capture.take().is_some() {
+                    this.shortcut_notice = "Capture cancelled.".into();
+                    cx.notify();
+                }
+            }),
+        )
         .on_key_down(cx.listener(NativeHome::key));
     if compact {
         // The rail is a strip here, so the window controls stay on the top edge.

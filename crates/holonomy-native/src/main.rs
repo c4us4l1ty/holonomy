@@ -267,6 +267,10 @@ impl NativeHome {
         self.search_open = false;
         self.folder_create = false;
         self.settings_page = Some(0);
+        // A page opened fresh collects nothing yet, so neither an old capture nor the
+        // notice that described it may survive the trip.
+        self.shortcut_capture = None;
+        self.shortcut_notice.clear();
         cx.notify();
     }
 
@@ -274,6 +278,7 @@ impl NativeHome {
         self.save_preferences();
         self.settings_page = None;
         self.shortcut_capture = None;
+        self.shortcut_notice.clear();
         cx.notify();
     }
 
@@ -696,11 +701,14 @@ impl NativeHome {
         } else {
             chord
         };
-        let key = if command {
-            mods.shift = translated.starts_with("shift+");
-            translated.strip_prefix("shift+").unwrap_or(&translated)
+        // `shifted` is what the *binding* says, not what the keyboard did: a translated
+        // chord carries its own Shift prefix. The event's modifiers stay untouched so the
+        // selection logic further down keeps reading the key the user actually pressed.
+        let (key, shifted) = if command {
+            let shifted = translated.starts_with("shift+");
+            (translated.strip_prefix("shift+").unwrap_or(&translated), shifted)
         } else {
-            physical_key
+            (physical_key, mods.shift)
         };
         if command && key == "," {
             if self.settings_page.is_some() {
@@ -712,14 +720,14 @@ impl NativeHome {
             cx.notify();
             return;
         }
-        if command && mods.shift && key == "t" {
+        if command && shifted && key == "t" {
             self.dark = !self.dark;
             self.save_preferences();
             cx.stop_propagation();
             cx.notify();
             return;
         }
-        if command && mods.shift && key == "escape" {
+        if command && shifted && key == "escape" {
             self.wipe(cx);
             cx.notify();
             return;
