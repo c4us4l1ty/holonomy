@@ -369,7 +369,7 @@ impl NativeHome {
         }
     }
 
-    fn save_preferences(&mut self) {
+    fn save_preferences(&mut self) -> bool {
         let preferences = preferences::Preferences {
             dark: self.dark,
             sidebar_width: self.sidebar_custom_width,
@@ -380,13 +380,19 @@ impl NativeHome {
             sort_descending: self.sort_descending,
             hide_hidden: self.hide_hidden,
         };
-        if let Err(error) = preferences.save() {
-            self.status = format!("Could not save interface preferences: {error}");
+        match preferences.save() {
+            Ok(()) => true,
+            Err(error) => {
+                self.status = format!("Could not save interface preferences: {error}");
+                false
+            }
         }
     }
 
     fn save(&mut self) -> bool {
-        self.save_preferences();
+        // A preferences write that failed must stay visible: the document commit below replaces
+        // the status line, and "Saved" over a lost toggle is the wrong thing to leave on screen.
+        let preferences_saved = self.save_preferences();
         if self.pending_unlock.is_some() {
             self.status = "Cancel the in-progress unlock before closing.".into();
             return false;
@@ -403,7 +409,11 @@ impl NativeHome {
         match session.prepare_close() {
             Ok(()) => {
                 self.save_failure = None;
-                self.status = "Saved to an authenticated witness.".into();
+                self.status = if preferences_saved {
+                    "Saved to an authenticated witness.".into()
+                } else {
+                    "Document saved, but interface preferences could not be written.".into()
+                };
                 true
             }
             Err(error) => {
