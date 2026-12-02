@@ -142,6 +142,32 @@ paragraph='A quiet workspace should answer every keystroke without a pause, beca
 xdotool type --clearmodifiers --delay 12 "$paragraph$paragraph"
 xdotool key ctrl+s
 sleep 1
+# A document longer than the screen must keep scrolling past the first leaf the window measured.
+# The window measures lazily: the height index holds a height only for the leaves a frame has laid
+# out, so a scroll past them was refused, no frame moved, and nothing ever laid out the leaf below
+# — the text stood still one screen into any document longer than the screen. Paged from the
+# keyboard, because one press is exactly one screen and it is the same `ScrollBy` the wheel sends;
+# measured on pixels, because the model was right and the screen was wrong.
+scroll_body="$library_root/scroll-body.txt"
+python3 - "$scroll_body" <<'PYTHON'
+import sys
+lines = [
+    f"Line {number:04d} of a document long enough that one screen is not the whole of it.\n"
+    for number in range(1, 1_201)
+]
+with open(sys.argv[1], "w") as body:
+    body.write("".join(lines))
+PYTHON
+xclip -selection clipboard < "$scroll_body"
+rm -f "$scroll_body"
+xdotool key ctrl+a
+xdotool key ctrl+v
+sleep 3
+xdotool key Page_Down Page_Down Page_Down Page_Down Page_Down Page_Down Page_Down Page_Down
+shot native-scroll-first.png
+xdotool key Page_Down Page_Down Page_Down Page_Down
+shot native-scroll-second.png
+python3 scripts/test-editor-scroll.py native-scroll-first.png native-scroll-second.png
 xdotool key ctrl+a
 xdotool type --clearmodifiers --delay 12 'Saved by native UI smoke test'
 xdotool key ctrl+s

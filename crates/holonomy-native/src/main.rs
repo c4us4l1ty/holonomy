@@ -1038,11 +1038,26 @@ impl NativeHome {
                     "end" => Some(Move::LineEnd),
                     _ => None,
                 };
-                if let Some(to) = movement {
+                // gpui names these `pageup`/`pagedown` on some backends and `page_up`/
+                // `page_down` on others, so both spellings reach the one binding. A page is a
+                // scroll, not a caret move: the caret stays where it is and the view moves, which
+                // is what Page Up/Down mean everywhere else and the only way to read a document
+                // without a pointing device. It goes through the same `ScrollBy` the wheel sends,
+                // so there is one scroll path, not two.
+                let page = match key {
+                    "page_up" | "pageup" => Some(-1.),
+                    "page_down" | "pagedown" => Some(1.),
+                    _ => None,
+                };
+                if let Some(direction) = page {
+                    let height = (f32::from(self.bounds.size.height) - 48.).max(160.);
+                    self.apply(Intent::ScrollBy(holonomy_native::fixed(direction * height)));
+                } else if let Some(to) = movement {
                     self.apply(Intent::Move {
                         to,
                         extend: mods.shift,
                     });
+                    self.apply(Intent::RevealCaret);
                 } else {
                     match key {
                         "backspace" => self.apply(Intent::Backspace),
@@ -1051,8 +1066,8 @@ impl NativeHome {
                         "tab" => self.apply(Intent::Type("\t".into())),
                         _ => {}
                     }
+                    self.apply(Intent::RevealCaret);
                 }
-                self.apply(Intent::RevealCaret);
             }
         }
         if command
@@ -1069,6 +1084,10 @@ impl NativeHome {
                     | "down"
                     | "home"
                     | "end"
+                    | "page_up"
+                    | "pageup"
+                    | "page_down"
+                    | "pagedown"
             )
         {
             cx.stop_propagation();
