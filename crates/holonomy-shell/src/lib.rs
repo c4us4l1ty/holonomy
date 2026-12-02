@@ -691,10 +691,71 @@ impl<S: SegmentSink, R: SegmentSource, H: Shaper> Editor<S, R, H> {
     /// nothing on a document several screens long. A tail that cannot be read is not a reason to
     /// refuse the scroll: the clamp then uses the sealed height alone, which is what it used to do
     /// always, and the frame that follows reports the refusal.
+    ///
+    /// The clamp has a second way to be short, and it is the one a long document hits: the index
+    /// holds heights only for the leaves a frame has **laid out**, which is the screen it drew, so
+    /// on a document longer than that the measured total is the height of what has been seen. A
+    /// scroll past it was refused, so no frame moved, so no frame laid the leaf below out, so the
+    /// total never grew — the document stopped at its first screen and every further scroll was a
+    /// no-op. The GUI never showed this because it calls `reflow` when it opens a document; the
+    /// native window measures lazily and has no `reflow`, so it scrolled nowhere at all.
+    ///
+    /// The leaves the request needs are measured here, one screen ahead of it so a single page of
+    /// scroll is always reachable, and bounded so one wheel event can never shape a whole
+    /// document (see [`Self::measure_ahead`]).
     pub fn scroll_to(&mut self, top: Fixed) {
+        if top > Fixed::ZERO {
+            // Best effort: a leaf that cannot be read is the frame's to report, and refusing the
+            // scroll would strand the user at the top of a document they can see continues.
+            let _ = self.measure_ahead(top + self.viewport + self.viewport);
+        }
         let sealed = self.measured.total();
         let tail = self.tail_height().unwrap_or(Fixed::ZERO);
         self.scroll_to_within(top, sealed + tail);
+    }
+
+    /// Measures leaves forward until the index reaches `extent`, a bounded walk per call.
+    ///
+    /// The walk begins at the first leaf nothing has measured and carries the line the way
+    /// [`Self::reflow`] does, writing each height back as it goes. `MAX_SCROLL_MEASURE_LEAVES`
+    /// bounds one request: a scroll that arrives with a document of tiny leaves — a page of a
+    /// four-thousand-leaf file — measures the leaves it needs and leaves the rest to the next
+    /// event rather than stalling the one it arrived on.
+    ///
+    /// A hole in the middle of the index (a leaf revealed after a jump, with the leaves between it
+    /// and the scroll never framed) is filled from its own first leaf, because the carry each leaf
+    /// hands on is only recoverable by walking forward from one that is measured.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::measure_leaf`]: a leaf the document could not read. What was measured before the
+    /// refusal stays measured, since each height written back is complete on its own.
+    fn measure_ahead(&mut self, extent: Fixed) -> Result<(), ShellError> {
+        const MAX_SCROLL_MEASURE_LEAVES: usize = 16;
+        let leaves = self.measured.len();
+        let Some(mut gap) = (0..leaves).find(|&leaf| !self.measured.is_measured(leaf)) else {
+            return Ok(());
+        };
+        let mut carried = if gap == 0 {
+            Carry::default()
+        } else {
+            // The index stores the carry a leaf is measured **with**, not the one it hands on —
+            // the difference is the cluster tail it looked past its own end to place (AUDIT D-25)
+            // — so the leaf before the hole is measured again to recover it, as `measure_through`
+            // does.
+            let inherited = self.measured.carry(gap - 1);
+            self.measure_leaf((gap - 1) as u32, inherited)?.1
+        };
+        let mut measured = 0;
+        while gap < leaves && self.measured.total() < extent && measured < MAX_SCROLL_MEASURE_LEAVES
+        {
+            let (height, next) = self.measure_leaf(gap as u32, carried)?;
+            self.measured.set(gap, height, carried);
+            carried = next;
+            gap += 1;
+            measured += 1;
+        }
+        Ok(())
     }
 
     /// Sets the scroll position, clamped so `top` can be reached even when the index is short.
