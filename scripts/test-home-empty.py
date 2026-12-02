@@ -28,6 +28,9 @@ SURFACE_DELTA = 10
 MIN_GAP = 8.0
 # Centring allowance, in points, for the stack and for the rail row.
 CENTRE_TOLERANCE = 3.0
+# A rail row is inset from the rail's own edges; a wash that reaches one of them is a full-width
+# block, and "centred" would then be satisfied by zero on both sides.
+MIN_RAIL_INSET = 4.0
 # A control is at least this wide and this tall; a paragraph line is neither.
 MIN_SURFACE_W = 80.0
 MIN_SURFACE_H = 20.0
@@ -367,17 +370,35 @@ def check(path, scale, rail_only=False):
     )
 
 
-def rail_check(rail_rows, left, scale, report=False):
-    """Insets of the selected row's wash, from the two edges of the rail."""
+def rail_insets(rail_rows, left, scale):
+    """Every control-sized row's insets from the two edges of the rail.
+
+    Not only the most common one: with that, the same frame passes or fails depending on the
+    order its rows happen to be scanned in, and one off-centre row is what this measures for.
+    """
+    for row_left, row_right in sorted({(row[2], row[3]) for row in rail_rows}):
+        inset_left = row_left / scale
+        inset_right = (left - 1 - row_right) / scale
+        if abs(inset_left - inset_right) > CENTRE_TOLERANCE:
+            raise AssertionError(
+                f'the rail row at x={row_left}..{row_right} sits {inset_left:.1f}pt from the '
+                f'left edge of the rail and {inset_right:.1f}pt from the right: its wash is '
+                f'not centred'
+            )
+        if min(inset_left, inset_right) < MIN_RAIL_INSET:
+            raise AssertionError(
+                f'the rail row at x={row_left}..{row_right} reaches '
+                f'{min(inset_left, inset_right):.1f}pt from a rail edge: a row sits inside the '
+                f'rail, not across it'
+            )
     extents = collections.Counter((row[2], row[3]) for row in rail_rows)
     (row_left, row_right), _ = extents.most_common(1)[0]
-    inset_left = row_left / scale
-    inset_right = (left - 1 - row_right) / scale
-    if abs(inset_left - inset_right) > CENTRE_TOLERANCE:
-        raise AssertionError(
-            f'the rail row sits {inset_left:.1f}pt from the left edge of the rail and '
-            f'{inset_right:.1f}pt from the right: its wash is not centred'
-        )
+    return row_left / scale, (left - 1 - row_right) / scale
+
+
+def rail_check(rail_rows, left, scale, report=False):
+    """The selected row's wash, measured from the two edges of the rail."""
+    inset_left, inset_right = rail_insets(rail_rows, left, scale)
     if report:
         print(
             f'HOLONOMY_HOME_EMPTY rail ok: inset={inset_left:.1f}/{inset_right:.1f}pt '
