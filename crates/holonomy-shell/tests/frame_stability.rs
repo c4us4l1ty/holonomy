@@ -228,6 +228,53 @@ fn scrolling_away_and_back_returns_the_same_frame() {
     );
 }
 
+/// **The native window's scroll, which nothing had ever tested.** A document longer than the
+/// screen could not be scrolled at all until something had measured all of it.
+///
+/// `scroll_to` clamps against `measured.total()`, and the index holds a height only for a leaf a
+/// frame has laid out — the screen it drew. On a long document the clamp therefore sat exactly
+/// where the scroll already was: every wheel event was refused, no frame moved, and no frame laid
+/// out the leaf below, so the total never grew. The GUI reflows when it opens a document and never
+/// met this; the native window measures lazily and stopped at its first screen. Every test above
+/// starts from `measured()`, which is why none of them could catch it.
+#[test]
+fn a_document_scrolls_before_anything_has_measured_all_of_it() {
+    let mut shell = editor();
+    shell
+        .type_text(&"a".repeat(64).repeat(LEAVES))
+        .expect("typed");
+    shell.flush().expect("sealed");
+    // No `reflow`: the index knows no leaf, exactly as it does when a file is opened.
+
+    let top = snapshot(&mut shell);
+    assert_eq!(top.origin, 0, "a fresh document starts at the top");
+    assert!(
+        shell.heights().total() < Fixed::units(1_000),
+        "the first frame measured the whole document, which is the case this is not about"
+    );
+
+    let mut positions = Vec::new();
+    let mut screens = Vec::new();
+    for page in 0..8 {
+        shell.scroll_by(VIEWPORT);
+        let frame = snapshot(&mut shell);
+        positions.push(shell.scroll().sixtyfourths());
+        screens.push(frame.text);
+        assert!(
+            shell.scroll() > Fixed::ZERO,
+            "page {page} did not move the scroll at all"
+        );
+    }
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "the scroll stopped advancing after the first page: {positions:?}"
+    );
+    assert!(
+        screens.windows(2).all(|pair| pair[0] != pair[1]),
+        "the screen never changed, so the frame is not following the scroll"
+    );
+}
+
 #[test]
 fn resizing_away_and_back_returns_the_same_frame_at_the_top() {
     let mut shell = measured();
