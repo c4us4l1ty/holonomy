@@ -67,7 +67,7 @@ impl Preferences {
                 result.sidebar_width = value
                     .parse::<f32>()
                     .ok()
-                    .filter(|v| v.is_finite() && (160.0..=400.0).contains(v));
+                    .filter(|v| v.is_finite() && sidebar_bounds().contains(v));
             }
         }
         // Drop only the rows that no longer describe a usable binding. One stale or colliding line
@@ -191,6 +191,12 @@ impl Preferences {
     }
 }
 
+/// The rail widths a user can actually produce; a stored value outside this did not come from
+/// the splitter, so it is dropped instead of being snapped to some other width.
+fn sidebar_bounds() -> std::ops::RangeInclusive<f32> {
+    crate::design::SIDEBAR_MIN..=crate::design::SIDEBAR_MAX
+}
+
 fn parse_flag(value: &str) -> Option<bool> {
     match value {
         "true" => Some(true),
@@ -264,7 +270,27 @@ mod tests {
     #[test]
     fn preferences_are_bounded_and_versioned() {
         assert!(Preferences::parse("version=1\ndark=true\nsidebar_width=250\n").dark);
-        for value in ["NaN", "inf", "159", "401", "invalid"] {
+        // The splitter and this parser must agree on the range: a width the drag can reach in
+        // one session is the width the next session opens with. Both ends are named through
+        // the constants the drag clamps to, so the two rules cannot drift apart again.
+        for width in [crate::design::SIDEBAR_MIN, crate::design::SIDEBAR_MAX] {
+            assert!(
+                Preferences::parse(&format!("version=1\nsidebar_width={width}\n"))
+                    .sidebar_width
+                    .is_some()
+            );
+        }
+        for width in [
+            crate::design::SIDEBAR_MIN - 1.,
+            crate::design::SIDEBAR_MAX + 1.,
+        ] {
+            assert!(
+                Preferences::parse(&format!("version=1\nsidebar_width={width}\n"))
+                    .sidebar_width
+                    .is_none()
+            );
+        }
+        for value in ["NaN", "inf", "invalid"] {
             assert!(
                 Preferences::parse(&format!("version=1\nsidebar_width={value}\n"))
                     .sidebar_width

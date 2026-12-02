@@ -42,8 +42,10 @@ Quiet MD's Nucleo assets require separate commercial licensing and are not copie
 Rust/UI's Dioxus components are visual references, not another renderer dependency.
 
 ## Convenience convergence
-The sidebar supports bounded drag resizing (160–400pt with document-space
-reservation), and window chrome reads actual maximize state for restore glyphs.
+The sidebar supports bounded drag resizing (168–420pt, the range in
+`design::SIDEBAR_MIN..=SIDEBAR_MAX`, which both the drag and the persisted
+preference use, with document-space reservation), and window chrome reads actual
+maximize state for restore glyphs.
 Theme, preferred rail width, rail visibility, formatting-toolbar visibility,
 Home layout, filename order, hidden-document preference and customized shortcuts
 use a bounded versioned local shell-preferences file. Files contain no document

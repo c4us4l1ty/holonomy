@@ -606,9 +606,21 @@ pub fn visible_sidebar_width(width: f32, hidden: bool, forced: bool) -> f32 {
     }
 }
 
+/// Narrowest rail the splitter can produce.
+pub const SIDEBAR_MIN: f32 = 168.;
+/// Widest rail the splitter can produce.
+pub const SIDEBAR_MAX: f32 = 420.;
+
 /// Keep a usable document pane, including an explicitly opened compact rail.
+///
+/// These are the only rail bounds: the drag, and the persisted value it writes, both come
+/// from [`SIDEBAR_MIN`]/[`SIDEBAR_MAX`]. A narrower parse window used to drop the widest
+/// rails a drag could produce, so a split the user had just made came back at its default.
 pub fn clamp_sidebar_width(requested: f32, viewport: f32) -> f32 {
-    requested.clamp(168., (viewport - 360.).clamp(168., 420.))
+    requested.clamp(
+        SIDEBAR_MIN,
+        (viewport - 360.).clamp(SIDEBAR_MIN, SIDEBAR_MAX),
+    )
 }
 
 // ── Window shell metrics (Quiet.md) ─────────────────────────────────────────────
