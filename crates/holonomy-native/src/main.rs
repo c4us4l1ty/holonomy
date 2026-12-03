@@ -16,7 +16,7 @@ use gpui::{
     FocusHandle, KeyDownEvent, MouseButton, PathBuilder, Pixels, Window, WindowBounds,
     WindowOptions,
 };
-use holonomy_native::{BoxRect, SecretInput, Session, VectorFrame};
+use holonomy_native::{BoxRect, Ink, SecretInput, Session, VectorFrame};
 use holonomy_shell::{Intent, Move};
 use holonomy_text::{Alignment, FontFamily, Heading, ListKind, StylePatch, TriState};
 use std::path::Path;
@@ -1173,9 +1173,49 @@ fn paint_rect(bounds: Bounds<Pixels>, rect: BoxRect, color: u32, window: &mut Wi
     ));
 }
 
-fn paint_frame(bounds: Bounds<Pixels>, frame: VectorFrame, ink: u32, window: &mut Window) {
+/// The inks a document frame is painted in.
+///
+/// The frame says which role each glyph has; the window owns the palette. Keeping the mapping here
+/// means a theme change (or a future syntax-aware theme) is one table, not a change to the core.
+#[derive(Clone, Copy)]
+struct Inks {
+    body: u32,
+    link: u32,
+    code: u32,
+    marker: u32,
+    bar: u32,
+    tint: u32,
+}
+
+impl Inks {
+    fn new(palette: design::Palette) -> Self {
+        Self {
+            body: palette.ink,
+            link: palette.primary,
+            code: palette.muted,
+            marker: palette.muted,
+            bar: palette.border,
+            tint: palette.muted_surface,
+        }
+    }
+
+    fn of(self, ink: Ink) -> u32 {
+        match ink {
+            Ink::Body => self.body,
+            Ink::Link => self.link,
+            Ink::Code => self.code,
+            Ink::Marker => self.marker,
+        }
+    }
+}
+
+fn paint_frame(bounds: Bounds<Pixels>, frame: VectorFrame, inks: Inks, window: &mut Window) {
     let started = timing_enabled().then(std::time::Instant::now);
     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        // Backgrounds first: a code tint must not cover the selection or the glyphs above it.
+        for rect in &frame.tints {
+            paint_rect(bounds, *rect, inks.tint, window);
+        }
         for rect in &frame.selection {
             paint_rect(bounds, *rect, 0x719bb8, window);
         }
@@ -1200,15 +1240,19 @@ fn paint_frame(bounds: Bounds<Pixels>, frame: VectorFrame, ink: u32, window: &mu
                 }
             }
             if let Ok(path) = builder.build() {
-                window.paint_path(path, rgb(ink));
+                window.paint_path(path, rgb(inks.of(glyph.ink)));
             }
         }
+        // Quote bars and rules are structure, drawn behind nothing: no glyph overlaps them.
+        for rect in &frame.bars {
+            paint_rect(bounds, *rect, inks.bar, window);
+        }
         for rect in &frame.decorations {
-            paint_rect(bounds, *rect, ink, window);
+            paint_rect(bounds, *rect, inks.body, window);
         }
         if let Some(mut caret) = frame.caret {
             caret.width = 1. / window.scale_factor();
-            paint_rect(bounds, caret, ink, window);
+            paint_rect(bounds, caret, inks.body, window);
         }
     });
     if let Some(started) = started {
@@ -1270,6 +1314,7 @@ impl Render for NativeHome {
         }
         let palette = design::Palette::new(self.dark);
         let (bg, panel, ink, muted) = (palette.page, palette.page, palette.ink, palette.muted);
+        let inks = Inks::new(palette);
         let viewport = window.viewport_size();
         let compact_header = f32::from(viewport.width) < 640.;
         let sidebar_width = design::visible_sidebar_width(
@@ -1768,7 +1813,9 @@ impl Render for NativeHome {
                                     .unwrap_or_default()
                                 })
                             },
-                            move |bounds, frame, window, _| paint_frame(bounds, frame, ink, window),
+                            move |bounds, frame, window, _| {
+                                paint_frame(bounds, frame, inks, window)
+                            },
                         )
                         .w_full()
                         .h(px(72.)),
@@ -1840,7 +1887,7 @@ impl Render for NativeHome {
                             frame
                         })
                     },
-                    move |bounds, frame, window, _| paint_frame(bounds, frame, ink, window),
+                    move |bounds, frame, window, _| paint_frame(bounds, frame, inks, window),
                 )
                 .size_full();
                 body = body.child(
@@ -1908,7 +1955,7 @@ impl Render for NativeHome {
                             .unwrap_or_default()
                         })
                     },
-                    move |bounds, frame, window, _| paint_frame(bounds, frame, ink, window),
+                    move |bounds, frame, window, _| paint_frame(bounds, frame, inks, window),
                 )
                 .h(px(64.))
                 .w_full(),

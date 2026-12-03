@@ -432,13 +432,24 @@ pub fn layout_styled_continuing<'a, S: Shaper + ?Sized>(
     )
 }
 
+/// Logical pixels per structural indent unit.
+///
+/// [`Style::indent_units`] charges two indent *units* per list or blockquote level. At one pixel
+/// per unit a nested list stepped by two pixels: a bullet at depth two sat in the same gutter as
+/// the bullet at depth one, a quote bar had nowhere to stand, and neither read as structure at
+/// all. Twelve pixels per unit makes a level twenty-four — the gutter a list marker is painted
+/// into, so the marker never sits on the text it opens.
+const INDENT_PX_PER_UNIT: i64 = 12;
+
 fn indent_for(style: Style, width: Fixed) -> Fixed {
     let units = style.indent_units();
     if units <= 0 || width <= Fixed::ZERO {
         return Fixed::ZERO;
     }
     let half = Fixed::from_64ths(width.sixtyfourths() / 2);
-    Fixed::units(units).min(half).max(Fixed::ZERO)
+    Fixed::units(units.saturating_mul(INDENT_PX_PER_UNIT))
+        .min(half)
+        .max(Fixed::ZERO)
 }
 
 /// Lays styled text out as the continuation of a line, a grapheme cluster, and a UAX #9
@@ -1195,16 +1206,16 @@ mod tests {
         let laid = layout_styled(
             StyledText::new(text, &runs),
             0,
-            Fixed::units(40),
+            Fixed::units(400),
             &Fake::new(),
         );
         assert_eq!(laid.lines().len(), 3);
         // Fake gives the i and l half-unit advances, so "title" is four units wide.
-        assert_eq!(laid.lines()[0].clusters()[0].x, Fixed::units(18));
-        // Bullet depth 2 + blockquote 1 = 2*(2+1) = 6 units indent.
-        assert_eq!(laid.lines()[1].clusters()[0].x, Fixed::units(6));
-        // End-aligned line ends flush at 40 units.
-        assert_eq!(laid.lines()[2].end_x(), Fixed::units(40));
+        assert_eq!(laid.lines()[0].clusters()[0].x, Fixed::units(198));
+        // Bullet depth 2 + blockquote 1 = 2*(2+1) = 6 indent units at 12 px each.
+        assert_eq!(laid.lines()[1].clusters()[0].x, Fixed::units(72));
+        // End-aligned line ends flush at the right edge.
+        assert_eq!(laid.lines()[2].end_x(), Fixed::units(400));
 
         for line in laid.lines() {
             for (_, byte) in line.boundaries() {
@@ -1215,5 +1226,45 @@ mod tests {
                 assert_eq!(back.byte, byte);
             }
         }
+    }
+
+    #[test]
+    fn each_list_level_steps_a_gutter_wide_enough_for_its_marker() {
+        use crate::style::StyledRun;
+        use holonomy_text::ListKind;
+
+        // A marker is painted in the indent its paragraph was charged, so the step between levels
+        // must be wider than the marker itself — otherwise nested bullets stack on one another and
+        // the text is not indented at all.
+        let text = "one\ntwo\nthree";
+        let runs = [
+            StyledRun {
+                start: 0,
+                style: Style::DEFAULT.with_list(ListKind::Bullet { depth: 1 }),
+            },
+            StyledRun {
+                start: 4,
+                style: Style::DEFAULT.with_list(ListKind::Bullet { depth: 2 }),
+            },
+            StyledRun {
+                start: 8,
+                style: Style::DEFAULT.with_list(ListKind::Bullet { depth: 3 }),
+            },
+        ];
+        let laid = layout_styled(
+            StyledText::new(text, &runs),
+            0,
+            Fixed::units(400),
+            &Fake::new(),
+        );
+        let xs: Vec<Fixed> = laid
+            .lines()
+            .iter()
+            .map(|line| line.clusters()[0].x)
+            .collect();
+        assert_eq!(
+            xs,
+            vec![Fixed::units(24), Fixed::units(48), Fixed::units(72)]
+        );
     }
 }

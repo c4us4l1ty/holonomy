@@ -19,6 +19,11 @@ The Native UI preview workflow publishes platform binaries as run artifacts.
 
 - Encrypted create/open using the existing store, bounded residency and document engine.
 - Native vector document rendering; logical paint/hit-test geometry is shared with the core.
+- Rich text is painted as rich text: headings at their own sizes and weights, bold/italic from the
+  shaped outlines, underline/strikethrough as decoration lines, inline code spans on a tinted
+  ground, links in the accent ink, list markers (`•`/`◦`/`▪` and `N.`) in the paragraph's gutter,
+  blockquote bars and horizontal rules as vertical furniture. A frame names the *role* of each
+  glyph (`Ink`) and the window paints it from its own palette, so themes never reach the core.
 - Native text-input callbacks and bounded, zeroizing IME preedit. Document composition is
   committed as one text insertion rather than persisting each intermediate candidate.
 - Keyboard editing, mouse selection, drag, scroll, undo/redo, select-all and basic formatting.
@@ -48,7 +53,10 @@ Linux/macOS exercise real encrypted round trips in session tests. Linux addition
 runs Xvfb smoke tests at 1x, 1.25x, 1.5x, 1.75x and 2x: wrong-passphrase refusal,
 unlock, native input, editing, undo/redo, find, formatting, refused close with pending
 text, continued refusal of a poisoned handle, explicit wipe/quit, and independent
-encrypted reopen verification of the last committed version. The same drill types a
+encrypted reopen verification of the last committed version. Session tests pin the frame
+geometry for rich text: one marker per list paragraph (not per wrapped line), markers left of the
+text they open, ordered labels that count across items, one quote bar per quoted line, a
+full-width rule for a horizontal rule, and code/link runs told apart from body ink. The same drill types a
 paragraph and reports the per-frame layout distribution (`HOLONOMY_NATIVE_TIMING`), so a
 document frame that stops keeping up with the caret fails the job instead of only
 feeling slow. Frames reuse cached glyph outlines, the window applies a window title only
@@ -63,8 +71,12 @@ Still outstanding before production qualification:
   failure handling. Manual/dead-man CPU/key wipe is not a full lifecycle qualification.
 - Full IME reconversion/selection and accessibility qualification. The input context
   deliberately does not expose surrounding document/passphrase text to the framework.
-- Full toolbar/chrome parity (including all rich formatting, links, folders/recent-file
-  navigation, import/export UI, complete history navigation and document zoom).
+- Full toolbar/chrome parity (including links, folders/recent-file navigation, import/export UI,
+  complete history navigation and document zoom). Formatting is painted, but the toolbar does not
+  yet light up the attributes in force at the caret, and a collapsed-caret toggle (Ctrl+B then
+  type) is a no-op: `apply_style` refuses an empty range, so formatting must be applied to a
+  selection. Both need core work, not paint work. Tables and link-preview cards, which the Quiet MD
+  reference shows, are not in the document model at all and are not claimed.
 - Native-platform runtime qualification, mixed-monitor DPI, fractional-scale visual
   checks and user confirmation at 200%.
 
