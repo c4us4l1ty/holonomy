@@ -679,15 +679,13 @@ impl Surface for PixelSurface {
         let ascent_px = self.to_px(self.fonts.ascent(style));
         let baseline_y = dy + ascent_px;
 
-        if style.blockquote() > 0 && x <= Fixed::units(24) {
+        // The bar hugs the indent the quote was charged. It used to sit in a fixed page margin
+        // behind an indent guard, which held only while one nest level was two pixels wide: with a
+        // real step the guard dropped every quote deeper than the first and left the bar adrift.
+        if style.blockquote() > 0 {
             for level in 0..i32::from(style.blockquote().min(4)) {
                 self.fb.fill_rect_clipped(
-                    Rect::new(
-                        self.page_origin_x - 14 - level * 8,
-                        dy + 2,
-                        3,
-                        (line_h_px - 4).max(4),
-                    ),
+                    Rect::new(dx - 10 - level * 8, dy + 2, 3, (line_h_px - 4).max(4)),
                     self.theme.quote_bar,
                     self.canvas_clip,
                 );
@@ -695,18 +693,13 @@ impl Surface for PixelSurface {
         }
 
         if style.is_horizontal_rule() {
-            if x <= Fixed::units(16) {
-                self.fb.fill_rect_clipped(
-                    Rect::new(
-                        self.page_origin_x,
-                        dy + line_h_px / 2,
-                        self.page_measure_px,
-                        1,
-                    ),
-                    self.theme.line_divider,
-                    self.canvas_clip,
-                );
-            }
+            let rule_x = dx - self.page_origin_x;
+            let rule_w = (self.page_measure_px - rule_x).max(0);
+            self.fb.fill_rect_clipped(
+                Rect::new(dx, dy + line_h_px / 2, rule_w, 1),
+                self.theme.line_divider,
+                self.canvas_clip,
+            );
             return;
         }
 
@@ -866,11 +859,12 @@ impl Surface for PixelSurface {
             }
             self.painted_clusters += run.len();
 
-            if style.blockquote() > 0 && run[0].x <= Fixed::units(24) {
+            let furniture_x = self.page_origin_x + self.to_px(run[0].x);
+            if style.blockquote() > 0 {
                 for level in 0..i32::from(style.blockquote().min(4)) {
                     self.fb.fill_rect_clipped(
                         Rect::new(
-                            self.page_origin_x - 14 - level * 8,
+                            furniture_x - 10 - level * 8,
                             dy + 2,
                             3,
                             (line_h_px - 4).max(4),
@@ -882,18 +876,12 @@ impl Surface for PixelSurface {
             }
 
             if style.is_horizontal_rule() {
-                if run[0].x <= Fixed::units(16) {
-                    self.fb.fill_rect_clipped(
-                        Rect::new(
-                            self.page_origin_x,
-                            dy + line_h_px / 2,
-                            self.page_measure_px,
-                            1,
-                        ),
-                        self.theme.line_divider,
-                        self.canvas_clip,
-                    );
-                }
+                let rule_w = (self.page_measure_px - (furniture_x - self.page_origin_x)).max(0);
+                self.fb.fill_rect_clipped(
+                    Rect::new(furniture_x, dy + line_h_px / 2, rule_w, 1),
+                    self.theme.line_divider,
+                    self.canvas_clip,
+                );
                 run_start = run_end;
                 continue;
             }
@@ -7531,5 +7519,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_nested_quote_and_a_rule_paint_at_the_indent_they_were_charged() {
+        // The quote bar is 82% over the paper, so colour alone cannot tell it from the page. The
+        // drill paints it opaque red instead: the question is whether the rect is drawn at all,
+        // because a fixed page margin behind an indent guard stopped drawing anything past the
+        // first nest level once a level became twenty-four pixels wide.
+        let mut app = open_mem_app(View::IDENTITY, 1_120, 760);
+        let mut theme = QUIET_MD_THEME;
+        theme.quote_bar = Rgba8::rgba_pct(0xff, 0x00, 0x00, 100);
+        theme.line_divider = Rgba8::rgba_pct(0x00, 0xff, 0x00, 100);
+        app.surface_mut().set_theme(theme);
+        for ch in "quoted".chars() {
+            app.press(Key::Character(ch), Modifiers::none())
+                .expect("type");
+        }
+        app.editor()
+            .select_range(0, 6)
+            .expect("select the paragraph");
+        // `CycleQuote` only walks 0 -> 1 -> 0, so a nested quote comes from an imported document;
+        // set the depth the way an import would and let the painter face it.
+        app.editor()
+            .apply(Intent::Format(StylePatch {
+                blockquote: Some(2),
+                ..StylePatch::default()
+            }))
+            .expect("nested quote");
+        assert_eq!(
+            app.editor().toolbar_state().blockquote,
+            TriState::Uniform(2),
+            "the paragraph carries the depth the painter is being asked to draw"
+        );
+        app.mark_dirty();
+        assert!(app.draw().expect("draw"));
+        let bars = app
+            .surface()
+            .pixels()
+            .iter()
+            .filter(|&&pixel| pixel == 0x00ff_0000)
+            .count();
+        assert!(
+            bars > 32,
+            "a depth-two quote paints its bars, got {bars} bar pixels"
+        );
+
+        apply_toolbar_action(&mut app, ToolbarAction::ToggleHr).expect("rule");
+        assert!(app.draw().expect("draw"));
+        let rule = app
+            .surface()
+            .pixels()
+            .iter()
+            .filter(|&&pixel| pixel == 0x0000_ff00)
+            .count();
+        assert!(
+            rule > 200,
+            "the rule follows the indent instead of vanishing, got {rule} rule pixels"
+        );
     }
 }

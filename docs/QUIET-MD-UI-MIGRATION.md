@@ -144,6 +144,11 @@ twenty-four pixels — exactly the gutter a marker is painted into (`anchor - 16
 old pixel frontend assumed when it placed its markers. Paint and hit testing share the one layout,
 so the caret moves with the text.
 
+The legacy pixel frontend had the same defect from the other side: it drew quote bars and rules at
+a fixed page margin behind an `x <= 24` indent guard, which held only while a level was two pixels
+wide. Both now follow the text's own indent, so a nested quote keeps its bars and a rule inside a
+quote starts where the quote starts.
+
 Remaining, and deliberately not claimed: the toolbar does not light up the attributes in force at
 the caret, and a collapsed-caret toggle is a no-op because `apply_style` refuses an empty byte
 range — formatting must currently be applied to a selection before typing continues in it. Both are
