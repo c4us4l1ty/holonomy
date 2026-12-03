@@ -75,7 +75,8 @@ Still outstanding before production qualification:
   complete history navigation and document zoom). Formatting is painted, but the toolbar does not
   yet light up the attributes in force at the caret, and a collapsed-caret toggle (Ctrl+B then
   type) is a no-op: `apply_style` refuses an empty range, so formatting must be applied to a
-  selection. Both need core work, not paint work.
+  selection. Both need core work, not paint work. Tables and link-preview cards, which the Quiet MD
+  reference shows, are not in the document model at all and are not claimed.
 - Native-platform runtime qualification, mixed-monitor DPI, fractional-scale visual
   checks and user confirmation at 200%.
 

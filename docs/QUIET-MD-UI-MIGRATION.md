@@ -147,7 +147,8 @@ so the caret moves with the text.
 Remaining, and deliberately not claimed: the toolbar does not light up the attributes in force at
 the caret, and a collapsed-caret toggle is a no-op because `apply_style` refuses an empty byte
 range — formatting must currently be applied to a selection before typing continues in it. Both are
-core/shell work; the paint layer cannot fix them.
+core/shell work; the paint layer cannot fix them. Tables and link-preview cards are absent from the
+document model, not merely unpainted, so they need a model change as well.
 
 ## Visual acceptance
 
