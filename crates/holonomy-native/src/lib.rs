@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use holonomy_eye::{raster::FontSet, Fixed, Point, Shaper};
+use holonomy_eye::{raster::FontSet, Fixed, Line, Point, Shaper, Style};
 use holonomy_gui::store::{self, Document, DocumentSink, DocumentSource};
 use holonomy_shell::{Editor, Intent};
-use holonomy_text::{ResidentSet, Typing};
+use holonomy_text::{ListKind, ResidentSet, Typing};
 use zeroize::Zeroize;
 
 pub mod window_icon;
@@ -35,6 +35,23 @@ pub fn prepare_document(
     .map_err(|error| error.to_string())
 }
 
+/// Which role a piece of frame furniture plays, so the window can paint it from its own palette.
+///
+/// The frame carries document *structure*, never colours: a theme change must not touch the core,
+/// and this boundary is where "this run is a link" becomes "this run is the accent ink".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ink {
+    /// Body text, including headings, bold, italic, underline and strikethrough runs.
+    #[default]
+    Body,
+    /// The text of a run that carries a link.
+    Link,
+    /// An inline code span: same geometry, tinted like code.
+    Code,
+    /// A list marker in the gutter beside the paragraph it opens.
+    Marker,
+}
+
 /// A glyph's closed contours, already positioned in logical viewport coordinates.
 ///
 /// There are no document strings in this representation. It is not a claim that GPU-visible
@@ -42,6 +59,8 @@ pub fn prepare_document(
 pub struct VectorGlyph {
     /// Closed contours with downward-positive screen coordinates.
     pub contours: Vec<Vec<(f32, f32)>>,
+    /// The role this glyph is painted in.
+    pub ink: Ink,
 }
 
 impl Drop for VectorGlyph {
@@ -65,6 +84,41 @@ pub struct BoxRect {
     pub height: f32,
 }
 
+/// The window's own text and the document offset it starts at.
+///
+/// A line's clusters answer what each run *is*, but not whether the line **opens** a paragraph —
+/// and a list marker belongs to the paragraph, not to each line it wraps onto. The window is the
+/// only place that knows the byte before a line, so it is passed in rather than assumed.
+#[derive(Clone, Copy)]
+pub struct FrameText<'a> {
+    /// The window's text, in document order.
+    pub text: &'a str,
+    /// The document offset of `text`'s first byte.
+    pub origin: u64,
+}
+
+impl FrameText<'_> {
+    /// Whether `byte` opens a paragraph: the document's first byte, or one after a break.
+    ///
+    /// A byte whose predecessor lies outside this window is *not* known to open anything, and a
+    /// marker is only drawn on evidence — a spurious one would sit beside mid-paragraph text.
+    fn opens_paragraph(self, byte: u64) -> bool {
+        if byte == 0 {
+            return true;
+        }
+        let Some(offset) = byte
+            .checked_sub(self.origin.saturating_add(1))
+            .map(|offset| offset as usize)
+        else {
+            return false;
+        };
+        self.text
+            .as_bytes()
+            .get(offset)
+            .is_some_and(|byte| *byte == b'\n' || *byte == b'\r')
+    }
+}
+
 /// A bounded frame without plaintext copies in GPUI text elements or layout caches.
 #[derive(Default)]
 pub struct VectorFrame {
@@ -76,6 +130,10 @@ pub struct VectorFrame {
     pub decorations: Vec<BoxRect>,
     /// Visible caret, if any.
     pub caret: Option<BoxRect>,
+    /// Vertical furniture: blockquote bars and horizontal rules, painted in the muted ink.
+    pub bars: Vec<BoxRect>,
+    /// Inline code-span backgrounds, painted behind the glyphs in the muted surface tint.
+    pub tints: Vec<BoxRect>,
 }
 
 /// One open encrypted document. A failed save never replaces or closes this object.
@@ -442,6 +500,11 @@ impl Session {
             &self.fonts,
             device_scale,
             self.height.to_f32(),
+            FrameText {
+                text: frame.text(),
+                origin: frame.origin(),
+            },
+            self.width,
         )?;
         Ok(output)
     }
@@ -492,7 +555,18 @@ pub fn vector_text(
 ) -> Result<VectorFrame> {
     let layout = holonomy_eye::layout_window(text, 0, fixed(width.max(40.)), fonts);
     let mut output = VectorFrame::default();
-    append_layout(&mut output, &layout, fonts, device_scale, 80.)?;
+    append_layout(
+        &mut output,
+        &layout,
+        fonts,
+        device_scale,
+        80.,
+        FrameText {
+            text: "",
+            origin: 0,
+        },
+        fixed(width.max(40.)),
+    )?;
     if let Some(caret) = layout.paint_point(text.len() as u64) {
         output.caret = Some(BoxRect {
             x: caret.x.to_f32(),
@@ -504,18 +578,96 @@ pub fn vector_text(
     Ok(output)
 }
 
+/// Appends one layout window's glyphs, list markers and vertical furniture to `output`.
+///
+/// The styles that used to be carried but never shown — list kind, blockquote depth, code spans,
+/// links and horizontal rules — become geometry here. Text attributes that the shaper already
+/// honours (size, family, bold, italic) stay in the glyph outlines themselves.
 fn append_layout(
     output: &mut VectorFrame,
     layout: &holonomy_eye::Layout<'_>,
     fonts: &FontSet,
     device_scale: f32,
     visible_height: f32,
+    window: FrameText<'_>,
+    content_width: Fixed,
 ) -> Result<()> {
+    // Ordinal state: a list counts from its own `start` and keeps counting while consecutive
+    // paragraphs stay ordered, so `3.` after a one-item list means what the document says.
+    let mut last_list = ListKind::None;
+    let mut ordinal = 0u32;
     for line in layout.lines() {
         if line.top().to_f32() >= visible_height || (line.top() + line.height()).to_f32() <= 0. {
             continue;
         }
         let clusters = line.clusters();
+        let Some(opening) = clusters.first() else {
+            continue;
+        };
+        let opening_style = opening.style;
+        let list = opening_style.list();
+        let opens = window.opens_paragraph(opening.byte);
+        if list == ListKind::None {
+            ordinal = 0;
+        } else if opens {
+            // The indent the style charged for a list item is where its marker lives; the marker
+            // is right-aligned against the text so `10.` and `9.` share an edge.
+            let anchor = opening.x.to_f32();
+            match list {
+                ListKind::Bullet { depth } => {
+                    ordinal = 0;
+                    let glyph = match depth {
+                        0 | 1 => "\u{2022}",
+                        2 => "\u{25e6}",
+                        _ => "\u{25aa}",
+                    };
+                    append_marker(
+                        output,
+                        fonts,
+                        glyph,
+                        opening_style,
+                        anchor - 16.,
+                        line,
+                        device_scale,
+                    )?;
+                }
+                ListKind::Ordered { start, .. } => {
+                    ordinal = if matches!(last_list, ListKind::Ordered { .. }) {
+                        ordinal.saturating_add(1)
+                    } else {
+                        start
+                    };
+                    let label = format!("{ordinal}.");
+                    append_marker(
+                        output,
+                        fonts,
+                        &label,
+                        opening_style,
+                        anchor - 6.,
+                        line,
+                        device_scale,
+                    )?;
+                }
+                ListKind::None => {}
+            }
+        }
+        last_list = list;
+        if opening_style.blockquote() > 0 {
+            output.bars.push(BoxRect {
+                x: (opening.x.to_f32() - 7.).max(0.),
+                y: line.top().to_f32(),
+                width: 2.,
+                height: line.height().to_f32(),
+            });
+        }
+        if opening_style.is_horizontal_rule() {
+            output.bars.push(BoxRect {
+                x: 0.,
+                y: line.top().to_f32() + line.height().to_f32() / 2.,
+                width: content_width.to_f32(),
+                height: 1.,
+            });
+        }
         let mut start = 0;
         while start < clusters.len() {
             let style = clusters[start].style;
@@ -562,11 +714,28 @@ fn append_layout(
                     }
                     output.glyphs.push(VectorGlyph {
                         contours: outline.contours,
+                        ink: if style.link_id().is_some() {
+                            Ink::Link
+                        } else if style.is_code_span() {
+                            Ink::Code
+                        } else {
+                            Ink::Body
+                        },
                     });
                 }
                 pen += fonts.scale_units(variant, glyph.x_advance, style).to_f32();
             }
             let width = (run.last().unwrap().end() - run[0].x).to_f32();
+            if style.is_code_span() {
+                // Code reads as code from the ground up: a tint behind the run, not a change of
+                // metrics, so the column still lines up with the prose around it.
+                output.tints.push(BoxRect {
+                    x: run[0].x.to_f32() - 2.,
+                    y: line.top().to_f32(),
+                    width: width + 4.,
+                    height: line.height().to_f32(),
+                });
+            }
             if style.is_underline() {
                 output.decorations.push(BoxRect {
                     x: run[0].x.to_f32(),
@@ -585,6 +754,53 @@ fn append_layout(
             }
             start = end;
         }
+    }
+    Ok(())
+}
+
+/// Appends `text` shaped at `style` with its baseline on `line` and its **right** edge at `anchor`.
+///
+/// Markers are gutter furniture, not document text: they are shaped from the paragraph's own style
+/// so they line up with the body, and they are never part of selection, hit testing or copy.
+fn append_marker(
+    output: &mut VectorFrame,
+    fonts: &FontSet,
+    text: &str,
+    style: Style,
+    anchor: f32,
+    line: &Line<'_>,
+    device_scale: f32,
+) -> Result<()> {
+    let clusters: Vec<&str> = text
+        .char_indices()
+        .map(|(offset, character)| &text[offset..offset + character.len_utf8()])
+        .collect();
+    let shaped = fonts.shape_run(&clusters, style);
+    let advance: f32 = shaped
+        .iter()
+        .map(|(variant, glyph)| fonts.scale_units(*variant, glyph.x_advance, style).to_f32())
+        .sum();
+    let baseline = line.top().to_f32() + fonts.ascent(style).to_f32();
+    // A marker never leaves the page: the clamp only matters for a shallow indent the style
+    // forgot to charge for.
+    let mut pen = (anchor - advance).max(2.);
+    for (variant, glyph) in shaped {
+        let x = pen + fonts.scale_units(variant, glyph.x_offset, style).to_f32();
+        if let Some(mut outline) =
+            fonts.vector_glyph(variant, glyph.glyph_id, style, device_scale)?
+        {
+            for contour in &mut outline.contours {
+                for point in contour {
+                    point.0 += x;
+                    point.1 = baseline - point.1;
+                }
+            }
+            output.glyphs.push(VectorGlyph {
+                contours: outline.contours,
+                ink: Ink::Marker,
+            });
+        }
+        pen += fonts.scale_units(variant, glyph.x_advance, style).to_f32();
     }
     Ok(())
 }
@@ -991,6 +1207,147 @@ mod tests {
         assert_eq!(fixed(f32::INFINITY), Fixed::ZERO);
         assert_eq!(fixed(1.5), Fixed::from_64ths(96));
         assert_eq!(fixed(-1.5), Fixed::from_64ths(-96));
+    }
+
+    #[test]
+    fn a_paragraph_break_is_only_known_inside_the_window() {
+        // A marker belongs to the paragraph a line opens. Inside a window the byte before a line
+        // answers that; at the window's edge the predecessor is unknown, and a wrong guess would
+        // put a marker beside mid-paragraph text.
+        let window = FrameText {
+            text: "abc\ndef",
+            origin: 10,
+        };
+        assert!(
+            !window.opens_paragraph(10),
+            "the predecessor is outside the window"
+        );
+        assert!(!window.opens_paragraph(12));
+        assert!(window.opens_paragraph(14), "this byte follows the newline");
+        let start = FrameText {
+            text: "x",
+            origin: 0,
+        };
+        assert!(start.opens_paragraph(0));
+        assert!(!start.opens_paragraph(1));
+    }
+
+    #[test]
+    fn list_markers_and_quote_bars_reach_the_frame_geometry() {
+        use holonomy_text::{ListKind, StylePatch};
+        let markers = |frame: &VectorFrame| {
+            frame
+                .glyphs
+                .iter()
+                .filter(|glyph| glyph.ink == Ink::Marker)
+                .count()
+        };
+        let fixture = Fixture::new();
+        let mut session = fixture.session();
+        session
+            .apply(Intent::Type("alpha\nbeta\ngamma".into()))
+            .unwrap();
+        session.apply(Intent::SelectAll).unwrap();
+        let mut patch = StylePatch::new();
+        patch.list = Some(ListKind::Bullet { depth: 1 });
+        session.apply(Intent::Format(patch)).unwrap();
+        let bullets = session.frame(1.).unwrap();
+        // One glyph per bullet: three paragraphs, three markers, however many lines they wrap onto.
+        assert_eq!(
+            markers(&bullets),
+            3,
+            "one marker per paragraph, drawn for the paragraph rather than for each line"
+        );
+        assert!(
+            bullets.glyphs.iter().any(|g| g.ink == Ink::Body),
+            "the paragraph text is still painted"
+        );
+        let leftmost = |ink: Ink| {
+            bullets
+                .glyphs
+                .iter()
+                .filter(move |g| g.ink == ink)
+                .flat_map(|g| g.contours.iter().flatten().map(|point| point.0))
+                .fold(f32::INFINITY, f32::min)
+        };
+        assert!(
+            leftmost(Ink::Marker) < leftmost(Ink::Body),
+            "the marker sits in the gutter, left of the text it opens"
+        );
+        assert!(bullets.bars.is_empty(), "a list alone has no bar or rule");
+
+        // An ordered list keeps counting across items even when each item carries the same patch,
+        // and it restarts after the list ends.
+        let mut patch = StylePatch::new();
+        patch.list = Some(ListKind::Ordered { depth: 1, start: 4 });
+        session.apply(Intent::Format(patch)).unwrap();
+        let ordered = session.frame(1.).unwrap();
+        // Each label is its digits and its period, so three labels of one digit are six glyphs.
+        assert_eq!(
+            markers(&ordered),
+            6,
+            "an ordered label is shaped, not a drawn tick"
+        );
+
+        let mut patch = StylePatch::new();
+        patch.list = Some(ListKind::None);
+        session.apply(Intent::Format(patch)).unwrap();
+        assert!(session.frame(1.).unwrap().bars.is_empty());
+
+        let mut patch = StylePatch::new();
+        patch.blockquote = Some(1);
+        session.apply(Intent::Format(patch)).unwrap();
+        let quoted = session.frame(1.).unwrap();
+        assert_eq!(quoted.bars.len(), 3, "one bar per quoted line");
+        assert!(
+            quoted.bars.iter().all(|bar| bar.x < 32. && bar.height > 8.),
+            "the bar is a thin line in the indent the quote was charged"
+        );
+    }
+
+    #[test]
+    fn code_spans_links_and_rules_are_told_apart_from_body_ink() {
+        use holonomy_text::StylePatch;
+        let fixture = Fixture::new();
+        let mut session = fixture.session();
+        session
+            .apply(Intent::Type("code and link and rule".into()))
+            .unwrap();
+        session.apply(Intent::SelectAll).unwrap();
+        let mut patch = StylePatch::new();
+        patch.code_span = Some(true);
+        session.apply(Intent::Format(patch)).unwrap();
+        let code = session.frame(1.).unwrap();
+        assert!(
+            code.glyphs.iter().all(|g| g.ink == Ink::Code),
+            "a code span paints in its own tint, not the body ink"
+        );
+        assert!(
+            !code.tints.is_empty(),
+            "and carries a background to set it apart"
+        );
+
+        let mut patch = StylePatch::new();
+        patch.code_span = Some(false);
+        session.apply(Intent::Format(patch)).unwrap();
+        session
+            .apply(Intent::SetLink(Some("https://example.invalid".into())))
+            .unwrap();
+        let linked = session.frame(1.).unwrap();
+        assert!(linked.glyphs.iter().all(|g| g.ink == Ink::Link));
+
+        let mut patch = StylePatch::new();
+        patch.horizontal_rule = Some(true);
+        session.apply(Intent::Format(patch)).unwrap();
+        let ruled = session.frame(1.).unwrap();
+        assert_eq!(ruled.bars.len(), 1, "a rule is one bar, not one per glyph");
+        let bar = ruled.bars[0];
+        assert!(
+            bar.width > 300.,
+            "the rule spans the content width, got {}",
+            bar.width
+        );
+        assert!((bar.height - 1.).abs() < f32::EPSILON);
     }
 }
 

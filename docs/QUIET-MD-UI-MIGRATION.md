@@ -113,6 +113,42 @@ Holonomy's encrypted document model.
 5. Qualify Windows, macOS and Linux builds and real display behaviour. Do not
    change the default until these pass.
 
+## Rich text presentation
+
+The core has carried a full rich-text model since the Spine's `StyleMap`: bold, italic,
+underline, strikethrough, code spans, three families, title/H1–H3, alignment, list kind and depth,
+blockquote depth, link targets and horizontal rules. The native frame exported glyph outlines for
+all of it and then painted every glyph in one ink, so a bold heading differed from body text only
+by its outline and a list, a quote, a code span and a rule looked like plain paragraphs. That is
+the reported defect: the model was rich, the window was not.
+
+The presentation layer now names roles instead of colours:
+
+- `VectorGlyph.ink` is `Body`, `Link`, `Code` or `Marker`. `VectorFrame.bars` carries blockquote
+  bars and horizontal rules; `VectorFrame.tints` carries inline code grounds.
+- `paint_frame` maps those roles through the window's `Palette` (`ink`, `primary`, `muted`,
+  `border`, `muted_surface`). A theme change is one table in `Inks`, not a change to the core, and
+  the frame still carries no strings.
+- List markers are shaped from the paragraph's own style and right-aligned against the indent the
+  layout charged for the item, so `9.` and `10.` share an edge. A marker belongs to the paragraph,
+  so it is drawn once for the paragraph's first line and not for the lines it wraps onto. Knowing
+  that a line opens a paragraph needs the byte before it, which only the window has: `FrameText`
+  passes the window's text and origin, and a byte whose predecessor lies outside the window is not
+  treated as a paragraph start rather than guessed.
+
+Structural indent was also broken in the shared layout: `Style::indent_units` charges two indent
+units per level and `indent_for` spent one logical pixel per unit, so a nested list stepped two
+pixels, a depth-two bullet sat in the same gutter as a depth-one bullet, and quote text was not
+indented at all. Each unit now costs twelve logical pixels (`INDENT_PX_PER_UNIT`), so a level is
+twenty-four pixels — exactly the gutter a marker is painted into (`anchor - 16`), which is what the
+old pixel frontend assumed when it placed its markers. Paint and hit testing share the one layout,
+so the caret moves with the text.
+
+Remaining, and deliberately not claimed: the toolbar does not light up the attributes in force at
+the caret, and a collapsed-caret toggle is a no-op because `apply_style` refuses an empty byte
+range — formatting must currently be applied to a selection before typing continues in it. Both are
+core/shell work; the paint layer cannot fix them.
+
 ## Visual acceptance
 
 Capture native-resolution screenshots (no image-viewer scaling) at 100%, 125%,
