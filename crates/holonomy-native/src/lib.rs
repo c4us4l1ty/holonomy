@@ -592,10 +592,7 @@ fn append_layout(
     window: FrameText<'_>,
     content_width: Fixed,
 ) -> Result<()> {
-    // Ordinal state: a list counts from its own `start` and keeps counting while consecutive
-    // paragraphs stay ordered, so `3.` after a one-item list means what the document says.
-    let mut last_list = ListKind::None;
-    let mut ordinal = 0u32;
+    let mut lists = ListCursor::default();
     for line in layout.lines() {
         if line.top().to_f32() >= visible_height || (line.top() + line.height()).to_f32() <= 0. {
             continue;
@@ -606,52 +603,30 @@ fn append_layout(
         };
         let opening_style = opening.style;
         let list = opening_style.list();
-        let opens = window.opens_paragraph(opening.byte);
-        if list == ListKind::None {
-            ordinal = 0;
-        } else if opens {
-            // The indent the style charged for a list item is where its marker lives; the marker
-            // is right-aligned against the text so `10.` and `9.` share an edge.
-            let anchor = opening.x.to_f32();
-            match list {
-                ListKind::Bullet { depth } => {
-                    ordinal = 0;
-                    let glyph = match depth {
-                        0 | 1 => "\u{2022}",
-                        2 => "\u{25e6}",
-                        _ => "\u{25aa}",
-                    };
-                    append_marker(
-                        output,
-                        fonts,
-                        glyph,
-                        opening_style,
-                        anchor - 16.,
-                        line,
-                        device_scale,
-                    )?;
-                }
-                ListKind::Ordered { start, .. } => {
-                    ordinal = if matches!(last_list, ListKind::Ordered { .. }) {
-                        ordinal.saturating_add(1)
-                    } else {
-                        start
-                    };
-                    let label = format!("{ordinal}.");
-                    append_marker(
-                        output,
-                        fonts,
-                        &label,
-                        opening_style,
-                        anchor - 6.,
-                        line,
-                        device_scale,
-                    )?;
-                }
-                ListKind::None => {}
+        // Only a paragraph's first line opens it, so a wrapped item is not counted twice and does
+        // not draw a second marker. A plain paragraph still has to reach the cursor: it is what
+        // ends a list.
+        if window.opens_paragraph(opening.byte) {
+            if let Some(label) = lists.label(list) {
+                // The indent the style charged for a list item is where its marker lives; the
+                // marker is right-aligned against the text so `10.` and `9.` share an edge.
+                let anchor = opening.x.to_f32();
+                let gutter = if matches!(list, ListKind::Ordered { .. }) {
+                    6.
+                } else {
+                    16.
+                };
+                append_marker(
+                    output,
+                    fonts,
+                    &label,
+                    opening_style,
+                    anchor - gutter,
+                    line,
+                    device_scale,
+                )?;
             }
         }
-        last_list = list;
         if opening_style.blockquote() > 0 {
             output.bars.push(BoxRect {
                 x: (opening.x.to_f32() - 7.).max(0.),
@@ -661,10 +636,13 @@ fn append_layout(
             });
         }
         if opening_style.is_horizontal_rule() {
+            // The rule starts where the paragraph does: a rule inside a quote must not run back
+            // across the bar that marks the quote.
+            let left = opening.x.to_f32();
             output.bars.push(BoxRect {
-                x: 0.,
+                x: left,
                 y: line.top().to_f32() + line.height().to_f32() / 2.,
-                width: content_width.to_f32(),
+                width: (content_width.to_f32() - left).max(0.),
                 height: 1.,
             });
         }
@@ -756,6 +734,73 @@ fn append_layout(
         }
     }
     Ok(())
+}
+
+/// Gutter labels for list items: a bullet per depth, and an ordinal that counts siblings.
+///
+/// Each depth counts on its own. A nested list therefore restarts at what its own items say while
+/// the list it sits in continues where it left off once the nesting ends — a single shared counter
+/// numbered the first nested item `3.` when the outer list was at `2.`.
+///
+/// A paragraph that is not a list item ends every count, so a list that restarts later starts from
+/// the `start` its items carry rather than from a number left over from before.
+#[derive(Default)]
+struct ListCursor {
+    /// Last ordinal shown at each depth.
+    ordered: [u32; DEPTHS],
+    /// Whether the last item seen at that depth was an ordered one.
+    counted: [bool; DEPTHS],
+}
+
+/// Depth slots: [`ListKind`] depths are `1..=8`, plus a slot zero never used.
+const DEPTHS: usize = 9;
+
+impl ListCursor {
+    /// The label a list item opens with, or `None` when the paragraph is not a list item.
+    fn label(&mut self, list: ListKind) -> Option<String> {
+        let depth = usize::from(list.depth()).min(DEPTHS - 1);
+        match list {
+            ListKind::None => {
+                self.ordered = [0; DEPTHS];
+                self.counted = [false; DEPTHS];
+                None
+            }
+            ListKind::Bullet { depth } => {
+                // A bullet ends the ordered run at its own depth and in everything nested under it:
+                // the next ordered item there is a new list, not a continuation.
+                self.counted[depth_index(depth)] = false;
+                self.reset_below(depth_index(depth));
+                let glyph = match depth {
+                    0 | 1 => "\u{2022}",
+                    2 => "\u{25e6}",
+                    _ => "\u{25aa}",
+                };
+                Some(glyph.to_owned())
+            }
+            ListKind::Ordered { start, .. } => {
+                let ordinal = if self.counted[depth] {
+                    self.ordered[depth].saturating_add(1)
+                } else {
+                    start
+                };
+                self.ordered[depth] = ordinal;
+                self.counted[depth] = true;
+                self.reset_below(depth);
+                Some(format!("{ordinal}."))
+            }
+        }
+    }
+
+    /// Ends the ordered runs nested under `depth`: a new item above them starts new lists below.
+    fn reset_below(&mut self, depth: usize) {
+        for deeper in &mut self.counted[depth + 1..] {
+            *deeper = false;
+        }
+    }
+}
+
+fn depth_index(depth: u8) -> usize {
+    usize::from(depth).min(DEPTHS - 1)
 }
 
 /// Appends `text` shaped at `style` with its baseline on `line` and its **right** edge at `anchor`.
@@ -1233,6 +1278,56 @@ mod tests {
     }
 
     #[test]
+    fn ordered_labels_count_siblings_and_restart_where_a_level_restarts() {
+        let mut lists = ListCursor::default();
+        let outer = |start| ListKind::Ordered { depth: 1, start };
+        let inner = |start| ListKind::Ordered { depth: 2, start };
+        assert_eq!(lists.label(outer(1)).as_deref(), Some("1."));
+        assert_eq!(lists.label(outer(1)).as_deref(), Some("2."));
+        assert_eq!(
+            lists.label(inner(1)).as_deref(),
+            Some("1."),
+            "a nested list counts on its own, not as the next item of the list it sits in"
+        );
+        assert_eq!(lists.label(inner(1)).as_deref(), Some("2."));
+        assert_eq!(
+            lists.label(outer(1)).as_deref(),
+            Some("3."),
+            "the outer list continues where it left off"
+        );
+        assert_eq!(
+            lists.label(inner(1)).as_deref(),
+            Some("1."),
+            "a new outer item starts a new list below it"
+        );
+        assert_eq!(
+            lists.label(ListKind::Bullet { depth: 1 }).as_deref(),
+            Some("\u{2022}"),
+            "a bullet ends the ordered run at its depth"
+        );
+        assert_eq!(
+            lists.label(outer(7)).as_deref(),
+            Some("7."),
+            "a list that starts again starts where its items say"
+        );
+        assert_eq!(lists.label(ListKind::None), None);
+        assert_eq!(lists.label(outer(4)).as_deref(), Some("4."));
+        assert_eq!(
+            lists.label(ListKind::Bullet { depth: 0 }).as_deref(),
+            Some("\u{2022}"),
+            "depth zero is the first level"
+        );
+        assert_eq!(
+            lists.label(ListKind::Bullet { depth: 2 }).as_deref(),
+            Some("\u{25e6}")
+        );
+        assert_eq!(
+            lists.label(ListKind::Bullet { depth: 3 }).as_deref(),
+            Some("\u{25aa}")
+        );
+    }
+
+    #[test]
     fn list_markers_and_quote_bars_reach_the_frame_geometry() {
         use holonomy_text::{ListKind, StylePatch};
         let markers = |frame: &VectorFrame| {
@@ -1302,6 +1397,27 @@ mod tests {
         assert!(
             quoted.bars.iter().all(|bar| bar.x < 32. && bar.height > 8.),
             "the bar is a thin line in the indent the quote was charged"
+        );
+
+        // A rule inside the quote starts at the quote's indent instead of running back across it.
+        let mut patch = StylePatch::new();
+        patch.horizontal_rule = Some(true);
+        session.apply(Intent::Format(patch)).unwrap();
+        let ruled = session.frame(1.).unwrap();
+        let rule = ruled
+            .bars
+            .iter()
+            .find(|bar| (bar.height - 1.).abs() < f32::EPSILON)
+            .expect("a rule bar");
+        assert!(
+            (rule.x - 24.).abs() < 0.5,
+            "the rule starts at the quote indent, got {}",
+            rule.x
+        );
+        assert!(
+            rule.width > 200.,
+            "and still spans the page, got {}",
+            rule.width
         );
     }
 
