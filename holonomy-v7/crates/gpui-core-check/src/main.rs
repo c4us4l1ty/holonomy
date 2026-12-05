@@ -1,5 +1,5 @@
-use gpui::{App, Application, Context, IntoElement, Render, Window, WindowOptions, div};
 use gpui::prelude::*;
+use gpui::{App, Application, Context, IntoElement, Render, Window, WindowOptions, div};
 
 struct OfflineShell;
 
