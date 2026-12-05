@@ -169,18 +169,9 @@ index af14b63..b0f4a2d 100644
  //!         &mut self,
  //!         _prepaint: &mut Self::PrepaintState,
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 12e4690..936a659 100644
+index 12e4690..3eb8f43 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
-@@ -14,7 +14,7 @@ use std::{
- 
- use anyhow::{Context as _, Result, anyhow};
- use derive_more::{Deref, DerefMut};
--use futures::{Future, FutureExt, channel::oneshot, future::LocalBoxFuture};
-+use futures::{Future, channel::oneshot, future::LocalBoxFuture};
- use itertools::Itertools;
- use parking_lot::RwLock;
- use slotmap::SlotMap;
 @@ -31,7 +31,6 @@ pub use entity_map::*;
  use gpui_util::{ResultExt, debug_panic};
  #[cfg(any(test, feature = "test-support"))]
