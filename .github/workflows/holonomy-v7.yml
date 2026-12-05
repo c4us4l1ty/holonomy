@@ -92,7 +92,19 @@ jobs:
         run: cargo build --locked --target x86_64-unknown-linux-gnu -p holonomy-v7-gpui-core-check
       - name: Launch Linux GPUI shell and audit network syscalls
         run: |
-          xvfb-run -a strace -f -e trace=network -o /tmp/holonomy-network.trace env HOLONOMY_SMOKE_TEST=1 target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check
+          set +e
+          xvfb-run -a strace -f -e trace=network -o /tmp/holonomy-network.trace env HOLONOMY_SMOKE_TEST=1 target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check > /tmp/holonomy-smoke.log 2>&1
+          status=$?
+          tail -n 80 /tmp/holonomy-smoke.log
+          if [ "$status" -ne 0 ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path('/tmp/holonomy-smoke.log').read_text(errors='replace')[-7000:]
+          escaped = text.replace('%', '%25').replace('\\r', '%0D').replace('\\n', '%0A')
+          print(f'::error title=GPUI shell launch failed::{escaped}')
+          PY
+            exit "$status"
+          fi
           if grep -E 'AF_INET6?' /tmp/holonomy-network.trace; then
             echo 'unexpected Internet-domain socket activity during shell smoke test' >&2
             exit 1
@@ -104,7 +116,7 @@ jobs:
       - name: Audit resolved packages after Cargo resolution
         run: python3 scripts/check_offline.py
       - name: Export generated lockfile for check-run retrieval
-        if: github.event_name == 'workflow_dispatch'
+        if: always() && github.event_name == 'workflow_dispatch' && hashFiles('holonomy-v7/Cargo.lock') != ''
         run: |
           python3 - <<'PY'
           import base64
