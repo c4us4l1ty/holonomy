@@ -9,6 +9,7 @@ mod img;
 mod list;
 mod surface;
 mod text;
+mod timed_transformation;
 mod uniform_list;
 
 pub use anchored::*;
@@ -22,4 +23,5 @@ pub use img::*;
 pub use list::*;
 pub use surface::*;
 pub use text::*;
+pub use timed_transformation::*;
 pub use uniform_list::*;
