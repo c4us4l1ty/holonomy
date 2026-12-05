@@ -8,6 +8,7 @@ runtime inspection as specified by PRD.md.
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 import tomllib
@@ -78,7 +79,15 @@ def dependency_issues(value: Any, path: Path, table_path: tuple[str, ...] = ()) 
     return issues
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--cargo-tree",
+        type=Path,
+        help="also audit an active Cargo dependency tree (for example, Linux normal dependencies)",
+    )
+    args = parser.parse_args(argv)
+
     issues: list[str] = []
     for manifest in workspace_files("Cargo.toml"):
         try:
@@ -110,6 +119,19 @@ def main() -> int:
             else:
                 if "android.permission.INTERNET" in manifest_text:
                     issues.append(f"{asset}: declares forbidden INTERNET permission")
+
+    if args.cargo_tree is not None:
+        try:
+            tree_text = args.cargo_tree.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            issues.append(f"{args.cargo_tree}: cannot inspect Cargo dependency tree: {error}")
+        else:
+            for match in re.finditer(r"(?m)^[\s├└│─]*([A-Za-z0-9_-]+) v\d", tree_text):
+                package = normalize(match.group(1))
+                if package in FORBIDDEN_PACKAGES:
+                    issues.append(
+                        f"{args.cargo_tree}: forbidden resolved Linux dependency {match.group(1)!r}"
+                    )
 
     for source in workspace_files("*.rs"):
         try:

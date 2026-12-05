@@ -16,12 +16,13 @@ SPEC.loader.exec_module(check_offline)
 
 
 class OfflinePreflightTests(unittest.TestCase):
-    def run_guard(self, root: Path) -> tuple[int, str, str]:
+    def run_guard(self, root: Path, cargo_tree: Path | None = None) -> tuple[int, str, str]:
         check_offline.ROOT = root
         stdout = io.StringIO()
         stderr = io.StringIO()
+        argv = ["--cargo-tree", str(cargo_tree)] if cargo_tree is not None else []
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            result = check_offline.main()
+            result = check_offline.main(argv)
         return result, stdout.getvalue(), stderr.getvalue()
 
     def test_clean_workspace_passes(self) -> None:
@@ -37,6 +38,22 @@ class OfflinePreflightTests(unittest.TestCase):
 
         self.assertEqual(result, 0, stderr)
         self.assertIn("LIMIT:", stdout)
+
+    def test_active_cargo_tree_network_dependency_is_flagged(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "sample"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            (root / "src").mkdir()
+            (root / "src/lib.rs").write_text("pub fn offline() {}\n", encoding="utf-8")
+            tree = root / "linux-dependencies.txt"
+            tree.write_text("sample v0.1.0\n└── reqwest v0.12.0\n", encoding="utf-8")
+
+            result, _, stderr = self.run_guard(root, tree)
+
+        self.assertEqual(result, 1)
+        self.assertIn("forbidden resolved Linux dependency 'reqwest'", stderr)
 
     def test_network_svg_and_android_permission_are_flagged(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
