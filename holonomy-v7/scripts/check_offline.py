@@ -24,6 +24,7 @@ FORBIDDEN_PACKAGES = {
     "http-client",
     "hyper",
     "isahc",
+    "open",
     "reqwest",
     "surf",
     "tokio-tungstenite",
@@ -44,6 +45,9 @@ FORBIDDEN_RUST = (
     re.compile(r"\b(?:SvgRenderer|RenderSvgParams|svg_renderer)\b"),
     re.compile(r"\bImageFormat\s*::\s*Svg\b"),
     re.compile(r"\.\s*send_uri\s*\("),
+    re.compile(r"\bopen\s*::\s*commands\b"),
+    re.compile(r"\bxdg-open\b"),
+    re.compile(r"\bashpd\s*::\s*desktop\s*::\s*open_uri\b"),
     re.compile(r"\bgpui\s*::\s*svg\b"),
 )
 

@@ -945,27 +945,12 @@ impl Platform for LinuxPlatform {
         false
     }
 
-    fn reveal_path(&self, path: &Path) {
-        self.connection.borrow().reveal_path(path.to_owned());
+    fn reveal_path(&self, _path: &Path) {
+        // The offline build does not delegate document paths to external applications.
     }
 
-    fn open_with_system(&self, path: &Path) {
-        let path = path.to_owned();
-        let environment = self.connection.borrow().graphical_environment();
-        self.background_executor()
-            .spawn(async move {
-                let mut command = new_std_command("xdg-open");
-                command.arg(path);
-                if let Some(environment) = environment {
-                    environment.apply_to(&mut command);
-                }
-                #[allow(
-                    clippy::disallowed_methods,
-                    reason = "running on a background thread, so blocking is fine"
-                )]
-                command.status().context("invoking xdg-open").log_err();
-            })
-            .detach();
+    fn open_with_system(&self, _path: &Path) {
+        // External application launching is unavailable in the offline build.
     }
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>) {
@@ -1178,32 +1163,6 @@ impl Platform for LinuxPlatform {
     fn add_recent_document(&self, _path: &Path) {}
 }
 
-/// Opens `target` with the first of the desktop's launchers that succeeds. Returns whether one
-/// did.
-#[cfg(any(feature = "wayland", feature = "x11"))]
-async fn run_open_commands(
-    target: &std::ffi::OsStr,
-    activation_token: Option<&str>,
-    environment: &GraphicalEnvironment,
-) -> bool {
-    for mut command in open::commands(target) {
-        environment.apply_to(&mut command);
-        if let Some(token) = activation_token {
-            command.env("XDG_ACTIVATION_TOKEN", token);
-        }
-        let program = format!("{:?}", command.get_program());
-        match smol::process::Command::from(command).spawn() {
-            Ok(mut child) => match child.status().await {
-                Ok(status) if status.success() => return true,
-                Ok(status) => log::error!("Command {} exited with status: {}", program, status),
-                Err(error) => log::error!("Failed to get status from {}: {}", program, error),
-            },
-            Err(error) => log::error!("Failed to open with {}: {}", program, error),
-        }
-    }
-    false
-}
-
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn open_uri_internal(
     _executor: BackgroundExecutor,
@@ -1216,36 +1175,12 @@ pub(super) fn open_uri_internal(
 
 #[cfg(any(feature = "x11", feature = "wayland"))]
 pub(super) fn reveal_path_internal(
-    executor: BackgroundExecutor,
-    path: PathBuf,
-    activation_token: Option<String>,
-    environment: GraphicalEnvironment,
+    _executor: BackgroundExecutor,
+    _path: PathBuf,
+    _activation_token: Option<String>,
+    _environment: GraphicalEnvironment,
 ) {
-    executor
-        .spawn(async move {
-            if let Some(dir) = File::open(path.clone()).log_err() {
-                match ashpd::desktop::open_uri::OpenDirectoryRequest::default()
-                    .activation_token(activation_token.clone().map(ashpd::ActivationToken::from))
-                    .send(&dir.as_fd())
-                    .await
-                {
-                    Ok(_) => return,
-                    Err(e) => log::error!("Failed to open with dbus: {}", e),
-                }
-                let directory = if path.is_dir() {
-                    path.as_path()
-                } else {
-                    path.parent().unwrap_or(Path::new(""))
-                };
-                run_open_commands(
-                    directory.as_os_str(),
-                    activation_token.as_deref(),
-                    &environment,
-                )
-                .await;
-            }
-        })
-        .detach();
+    // Do not hand user-selected paths to an external application.
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
