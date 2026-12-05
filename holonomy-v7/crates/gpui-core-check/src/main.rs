@@ -15,9 +15,12 @@ fn main() {
         cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| OfflineShell))
             .expect("failed to open the Holonomy shell window");
 
-        // CI smoke runs exit after GPUI has created and drawn the initial window.
+        // CI only needs to verify that GPUI can create its first native window and renderer.
+        // Exit directly in this opt-in smoke process: GPUI's Linux shutdown path can wait for
+        // external clipboard-manager handoff, which is irrelevant in an isolated Xvfb run.
         if std::env::var_os("HOLONOMY_SMOKE_TEST").is_some() {
-            cx.quit();
+            println!("HOLONOMY_WINDOW_OPENED");
+            std::process::exit(0);
         }
     });
 }

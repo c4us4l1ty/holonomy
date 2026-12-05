@@ -93,7 +93,7 @@ jobs:
       - name: Launch Linux GPUI shell under Xvfb
         run: |
           set +e
-          xvfb-run -a strace -f -e trace=network -o /tmp/holonomy-network.trace env RUST_BACKTRACE=1 HOLONOMY_SMOKE_TEST=1 target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check > /tmp/holonomy-smoke.log 2>&1
+          timeout --signal=TERM 120s xvfb-run -a strace -f -e trace=network -o /tmp/holonomy-network.trace env RUST_BACKTRACE=1 HOLONOMY_SMOKE_TEST=1 target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check > /tmp/holonomy-smoke.log 2>&1
           status=$?
           echo "$status" > /tmp/holonomy-smoke.status
           tail -n 80 /tmp/holonomy-smoke.log
