@@ -67,7 +67,8 @@ class OfflinePreflightTests(unittest.TestCase):
             (root / "src").mkdir()
             (root / "src/lib.rs").write_text(
                 "use std::net::TcpStream;\nuse gpui::svg;\n"
-                "use gpui::SvgRenderer;\n"
+                "use gpui::SvgRenderer;\nuse open::commands;\n"
+                "const OPENER: &str = \"xdg-open\";\n"
                 "fn launch(uri: &str) { request.send_uri(uri); }\n",
                 encoding="utf-8",
             )
@@ -85,6 +86,8 @@ class OfflinePreflightTests(unittest.TestCase):
         self.assertIn("gpui::svg", stderr)
         self.assertIn("SvgRenderer", stderr)
         self.assertIn("send_uri", stderr)
+        self.assertIn("open::commands", stderr)
+        self.assertIn("xdg-open", stderr)
         self.assertIn("forbidden SVG asset", stderr)
         self.assertIn("forbidden INTERNET permission", stderr)
         self.assertEqual(stdout, "")
