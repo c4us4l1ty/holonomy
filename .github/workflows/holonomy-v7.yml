@@ -52,12 +52,30 @@ jobs:
             exit 1
           fi
       - name: Compile and test workspace, including the patched GPUI core
-        run: cargo test --workspace
+        run: |
+          set +e
+          cargo test --workspace > /tmp/cargo-test.log 2>&1
+          status=$?
+          tail -n 120 /tmp/cargo-test.log
+          if [ "$status" -ne 0 ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path('/tmp/cargo-test.log').read_text(errors='replace')[-8000:]
+          escaped = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f'::error title=cargo test failure::{escaped}')
+          with open('/tmp/cargo-summary.md', 'w') as summary:
+              summary.write('### Cargo workspace compile/test failure\n\n```text\n')
+              summary.write(text)
+              summary.write('\n```\n')
+          PY
+            cat /tmp/cargo-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
       - name: Audit resolved packages after Cargo resolution
         run: python3 scripts/check_offline.py
       - name: Save generated lockfile for review
         if: always() && hashFiles('holonomy-v7/Cargo.lock') != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: holonomy-v7-cargo-lock
           path: holonomy-v7/Cargo.lock
