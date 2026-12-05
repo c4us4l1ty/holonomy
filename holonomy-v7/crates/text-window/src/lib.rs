@@ -51,7 +51,10 @@ where
         ));
     }
     let buffer_limit = max_window_bytes.checked_add(4).ok_or_else(|| {
-        Error::new(ErrorKind::InvalidInput, "window limit overflows address space")
+        Error::new(
+            ErrorKind::InvalidInput,
+            "window limit overflows address space",
+        )
     })?;
 
     let mut pending = Vec::with_capacity(buffer_limit.min(128 * 1024));
@@ -81,7 +84,10 @@ where
             std::str::from_utf8(&pending).map_err(|error| {
                 Error::new(
                     ErrorKind::InvalidData,
-                    format!("invalid UTF-8 at byte {}", stats.bytes + error.valid_up_to()),
+                    format!(
+                        "invalid UTF-8 at byte {}",
+                        stats.bytes + error.valid_up_to()
+                    ),
                 )
             })?;
             pending.len()
@@ -92,7 +98,10 @@ where
                 Err(error) => {
                     return Err(Error::new(
                         ErrorKind::InvalidData,
-                        format!("invalid UTF-8 at byte {}", stats.bytes + error.valid_up_to()),
+                        format!(
+                            "invalid UTF-8 at byte {}",
+                            stats.bytes + error.valid_up_to()
+                        ),
                     ));
                 }
             }
@@ -111,7 +120,10 @@ where
             let text = std::str::from_utf8(&pending[..split_at]).map_err(|error| {
                 Error::new(
                     ErrorKind::InvalidData,
-                    format!("invalid UTF-8 at byte {}", stats.bytes + error.valid_up_to()),
+                    format!(
+                        "invalid UTF-8 at byte {}",
+                        stats.bytes + error.valid_up_to()
+                    ),
                 )
             })?;
             visit(text)
@@ -166,7 +178,13 @@ mod tests {
         .unwrap();
 
         assert_eq!(windows.concat(), source);
-        assert_eq!(result, ControlFlow::Continue(WindowStats { windows: 4, bytes: 13 }));
+        assert_eq!(
+            result,
+            ControlFlow::Continue(WindowStats {
+                windows: 4,
+                bytes: 13
+            })
+        );
     }
 
     #[test]
@@ -211,10 +229,8 @@ mod tests {
     fn rejects_limits_outside_the_hard_bound() {
         let mut input = Cursor::new(b"text".to_vec());
         for limit in [3, TARGET_WINDOW_BYTES + 1] {
-            let error = visit_utf8_windows(&mut input, limit, |_| {
-                ControlFlow::<()>::Continue(())
-            })
-            .unwrap_err();
+            let error = visit_utf8_windows(&mut input, limit, |_| ControlFlow::<()>::Continue(()))
+                .unwrap_err();
             assert_eq!(error.kind(), ErrorKind::InvalidInput);
         }
     }
