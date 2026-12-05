@@ -97,12 +97,8 @@ jobs:
           status=$?
           tail -n 80 /tmp/holonomy-smoke.log
           if [ "$status" -ne 0 ]; then
-            python3 - <<'PY'
-          from pathlib import Path
-          text = Path('/tmp/holonomy-smoke.log').read_text(errors='replace')[-7000:]
-          escaped = text.replace('%', '%25').replace('\\r', '%0D').replace('\\n', '%0A')
-          print(f'::error title=GPUI shell launch failed::{escaped}')
-          PY
+            printf '::error title=GPUI shell launch failed::exit status %s\n' "$status"
+            python3 -c 'from pathlib import Path; text = Path("/tmp/holonomy-smoke.log").read_text(errors="replace")[-6000:]; escaped = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"); print("::error title=GPUI shell output::" + (escaped if escaped else "(no output captured)"))'
             exit "$status"
           fi
           if grep -E 'AF_INET6?' /tmp/holonomy-network.trace; then
@@ -116,7 +112,7 @@ jobs:
       - name: Audit resolved packages after Cargo resolution
         run: python3 scripts/check_offline.py
       - name: Export generated lockfile for check-run retrieval
-        if: always() && github.event_name == 'workflow_dispatch' && hashFiles('holonomy-v7/Cargo.lock') != ''
+        if: always() && github.event_name == 'workflow_dispatch'
         run: |
           python3 - <<'PY'
           import base64
