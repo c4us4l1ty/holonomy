@@ -19,8 +19,8 @@ permissions:
   contents: read
 
 jobs:
-  block-1:
-    name: Format and test bounded text window
+  v7-preflight:
+    name: Block 1 and offline-policy preflight
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -31,6 +31,10 @@ jobs:
         with:
           toolchain: 1.85.0
           components: rustfmt
+      - name: Test offline preflight
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Enforce offline and no-SVG preflight
+        run: python3 scripts/check_offline.py
       - name: Check formatting
         run: |
           if cargo fmt --all -- --check > /tmp/rustfmt.out 2>&1; then
