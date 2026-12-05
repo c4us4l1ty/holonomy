@@ -92,7 +92,7 @@ jobs:
           from pathlib import Path
           data = gzip.compress(Path('Cargo.lock').read_bytes(), mtime=0)
           encoded = base64.b64encode(data).decode('ascii')
-          chunks = [encoded[i:i + 2000] for i in range(0, len(encoded), 2000)]
+          chunks = [encoded[i:i + 4000] for i in range(0, len(encoded), 4000)]
           for number, chunk in enumerate(chunks, start=1):
               print(f'::notice title=cargo-lock-{number:02d}::{number}/{len(chunks)}:{chunk}')
           PY
