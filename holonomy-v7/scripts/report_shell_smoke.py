@@ -27,7 +27,8 @@ def main() -> int:
 
     internet_sockets = [line for line in trace.splitlines() if re.search(r"AF_INET6?", line)]
     if status or internet_sockets:
-        details = f"exit status={status}; internet sockets={len(internet_sockets)}\n{log[-2800:]}"
+        excerpt = log if len(log) <= 3000 else log[:1500] + "\n... log excerpt ...\n" + log[-1450:]
+        details = f"exit status={status}; internet sockets={len(internet_sockets)}\n{excerpt}"
         if internet_sockets:
             details += "\n" + "\n".join(internet_sockets[-10:])
         escaped = details.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")

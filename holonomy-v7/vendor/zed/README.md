@@ -1,6 +1,6 @@
 # GPUI source snapshot for Holonomy v7 (pre-integration)
 
-This directory is a deliberately modified, Linux-first GPUI source snapshot. Its `gpui` core and `gpui_linux` platform are now live dependencies of `crates/gpui-core-check`; the target is being extended to create a minimal window and display a static welcome view. The prior hosted CI only verified the core-only target. The new platform build and Xvfb launch audit are pending, and no editor UI is integrated. `patches/0001-offline-no-svg.patch` records the hardening delta against the exact checked-in Quiet MD vendor tree used as input.
+This directory is a deliberately modified, Linux-first GPUI source snapshot. Its `gpui` core and `gpui_linux` platform are now live dependencies of `crates/gpui-core-check`; the target is being extended to create a minimal window and display a static welcome view. The prior hosted CI only verified the core-only target. Hosted Linux compile/tests and the actual executable build passed, but the first Xvfb window launch currently panics inside `App::open_window`; no editor UI is integrated. `patches/0001-offline-no-svg.patch` records the hardening delta against the exact checked-in Quiet MD vendor tree used as input.
 
 ## Provenance and licenses
 
@@ -11,6 +11,6 @@ This directory is a deliberately modified, Linux-first GPUI source snapshot. Its
 
 ## Local delta
 
-`patches/0001-offline-no-svg.patch` removes GPUI HTTP-client injection and web/hot-reload support, removes SVG parsing/rendering and image clipboard formats, rejects filesystem/URI image resources in the generic image loader, and disables external URL launching. It keeps Linux `file://` drag-and-drop parsing; this parses local paths and is not an HTTP fetcher. Raster clipboard formats remain. The Linux backend patch also removes external URL/system-app/reveal-path delegation and its `open` launcher dependency. The patched `gpui` core compiled and tested in hosted CI; the new Linux platform build and window smoke test are pending. The static no-op changes do not alone prove runtime network denial.
+`patches/0001-offline-no-svg.patch` removes GPUI HTTP-client injection and web/hot-reload support, removes SVG parsing/rendering and image clipboard formats, rejects filesystem/URI image resources in the generic image loader, and disables external URL launching. It keeps Linux `file://` drag-and-drop parsing; this parses local paths and is not an HTTP fetcher. Raster clipboard formats remain. The Linux backend patch also removes external URL/system-app/reveal-path delegation and its `open` launcher dependency. The patched core and Linux platform executable compile in hosted CI. The initial Xvfb launch still fails during window creation, and the static no-op changes do not prove runtime network denial.
 
 A production audit must still inspect the complete resolved graph and final binary, verify sandbox behavior, and confirm no active shell/portal/process route can create network access. The static tripwire is not binary proof. Android support is not established by this Linux snapshot.
