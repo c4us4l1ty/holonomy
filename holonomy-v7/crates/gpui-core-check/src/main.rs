@@ -22,13 +22,7 @@ impl Render for OfflineShell {
             .bg(rgb(CANVAS))
             .text_color(rgb(TEXT))
             .child(title_bar())
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .child(sidebar())
-                    .child(workspace()),
-            )
+            .child(div().flex_1().flex().child(sidebar()).child(workspace()))
             .child(status_bar())
     }
 }
