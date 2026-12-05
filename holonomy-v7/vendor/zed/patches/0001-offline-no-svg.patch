@@ -443,7 +443,7 @@ index 23fedc4..301c117 100644
  
          Self {
 diff --git a/crates/gpui/src/elements/img.rs b/crates/gpui/src/elements/img.rs
-index 612d8e7..a85719f 100644
+index 612d8e7..59a064d 100644
 --- a/crates/gpui/src/elements/img.rs
 +++ b/crates/gpui/src/elements/img.rs
 @@ -12,7 +12,6 @@ use gpui_util::ResultExt;
@@ -551,7 +551,7 @@ index 612d8e7..a85719f 100644
          }
      }
  }
-@@ -701,25 +676,13 @@ pub enum ImageCacheError {
+@@ -701,25 +676,16 @@ pub enum ImageCacheError {
      /// An error that occurred while reading the image from disk.
      #[error("IO error: {0}")]
      Io(Arc<std::io::Error>),
@@ -566,11 +566,12 @@ index 612d8e7..a85719f 100644
 -        body: String,
 -    },
 -    /// An error that occurred while processing an asset.
--    #[error("asset error: {0}")]
--    Asset(SharedString),
 +    /// An image resource was denied by the offline, capability-limited loader.
 +    #[error("image resource denied: {0}")]
 +    ResourceDenied(SharedString),
++    /// An error that occurred while loading an embedded asset.
+     #[error("asset error: {0}")]
+     Asset(SharedString),
      /// An error that occurred while processing an image.
      #[error("image error: {0}")]
      Image(Arc<ImageError>),
@@ -581,7 +582,7 @@ index 612d8e7..a85719f 100644
  }
  
  impl From<anyhow::Error> for ImageCacheError {
-@@ -734,12 +697,6 @@ impl From<io::Error> for ImageCacheError {
+@@ -734,12 +700,6 @@ impl From<io::Error> for ImageCacheError {
      }
  }
  

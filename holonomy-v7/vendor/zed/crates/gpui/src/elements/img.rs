@@ -679,6 +679,9 @@ pub enum ImageCacheError {
     /// An image resource was denied by the offline, capability-limited loader.
     #[error("image resource denied: {0}")]
     ResourceDenied(SharedString),
+    /// An error that occurred while loading an embedded asset.
+    #[error("asset error: {0}")]
+    Asset(SharedString),
     /// An error that occurred while processing an image.
     #[error("image error: {0}")]
     Image(Arc<ImageError>),
