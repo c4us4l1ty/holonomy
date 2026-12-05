@@ -1,0 +1,27 @@
+# Source pin for the checked-in GPUI subset. This is provenance metadata, not
+# a cargo source override. See README.md for the precise baseline limitation.
+repo = "https://github.com/zed-industries/zed"
+rev = "e2f00a41ac6789f0ae52b229567ad5715266e400"
+
+# Selected GPUI and platform support crates retained in this snapshot. The
+# generated tree is from Quiet MD's vendor snapshot and includes its patches.
+crates = [
+    "crates/gpui",
+    "crates/gpui_platform",
+    "crates/gpui_macos",
+    "crates/gpui_apple",
+    "crates/gpui_macros",
+    "crates/gpui_util",
+    "crates/gpui_shared_string",
+    "crates/collections",
+    "crates/refineable",
+    "crates/refineable/derive_refineable",
+    "crates/sum_tree",
+    "crates/scheduler",
+    "crates/ztracing",
+    "crates/ztracing_macro",
+    "crates/gpui_windows",
+    "crates/gpui_linux",
+    "crates/gpui_wgpu",
+    "crates/gpui_ios",
+]

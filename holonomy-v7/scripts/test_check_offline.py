@@ -49,7 +49,10 @@ class OfflinePreflightTests(unittest.TestCase):
             )
             (root / "src").mkdir()
             (root / "src/lib.rs").write_text(
-                "use std::net::TcpStream;\nuse gpui::svg;\n", encoding="utf-8"
+                "use std::net::TcpStream;\nuse gpui::svg;\n"
+                "use gpui::SvgRenderer;\n"
+                "fn launch(uri: &str) { request.send_uri(uri); }\n",
+                encoding="utf-8",
             )
             (root / "icon.svg").write_text("<svg/>", encoding="utf-8")
             (root / "AndroidManifest.xml").write_text(
@@ -63,6 +66,8 @@ class OfflinePreflightTests(unittest.TestCase):
         self.assertIn("forbidden dependency 'ureq'", stderr)
         self.assertIn("std::net::", stderr)
         self.assertIn("gpui::svg", stderr)
+        self.assertIn("SvgRenderer", stderr)
+        self.assertIn("send_uri", stderr)
         self.assertIn("forbidden SVG asset", stderr)
         self.assertIn("forbidden INTERNET permission", stderr)
         self.assertEqual(stdout, "")

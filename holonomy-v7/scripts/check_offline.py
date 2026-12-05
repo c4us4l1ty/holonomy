@@ -39,6 +39,10 @@ FORBIDDEN_RUST = (
     re.compile(r"\bstd\s*::\s*net\s*::"),
     re.compile(r"\b(?:TcpStream|TcpListener|UdpSocket)\b"),
     re.compile(r"\b(?:async_tungstenite|http_client|reqwest|resvg|svg|svgtypes|tungstenite|ureq|usvg)\s*::"),
+    re.compile(r"\b(?:gpui_web|gpui_hot_reload|subsecond)\b"),
+    re.compile(r"\b(?:SvgRenderer|RenderSvgParams|svg_renderer)\b"),
+    re.compile(r"\bImageFormat\s*::\s*Svg\b"),
+    re.compile(r"\.\s*send_uri\s*\("),
     re.compile(r"\bgpui\s*::\s*svg\b"),
 )
 
