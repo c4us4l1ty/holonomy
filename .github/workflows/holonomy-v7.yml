@@ -54,18 +54,28 @@ jobs:
       - name: Compile and test workspace, including the patched GPUI core
         run: |
           set +e
-          cargo test --workspace > /tmp/cargo-test.log 2>&1
+          CARGO_BUILD_JOBS=2 cargo test --workspace -vv > /tmp/cargo-test.log 2>&1
           status=$?
           tail -n 120 /tmp/cargo-test.log
           if [ "$status" -ne 0 ]; then
             python3 - <<'PY'
+          import re
           from pathlib import Path
-          text = Path('/tmp/cargo-test.log').read_text(errors='replace')[-8000:]
-          escaped = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          text = Path('/tmp/cargo-test.log').read_text(errors='replace')
+          text = re.sub(r'\x1b\[[0-9;]*m', '', text)
+          lines = text.splitlines()
+          errors = [i for i, line in enumerate(lines) if re.search(r'error|failed|could not|panicked|signal:', line, re.I)]
+          if errors:
+              selected = sorted({j for i in errors[-20:] for j in range(max(0, i - 1), min(len(lines), i + 3))})
+              report = '\n'.join(lines[i] for i in selected)
+          else:
+              report = '\n'.join(lines[-100:])
+          report = report[-7000:]
+          escaped = report.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
           print(f'::error title=cargo test failure::{escaped}')
           with open('/tmp/cargo-summary.md', 'w') as summary:
               summary.write('### Cargo workspace compile/test failure\n\n```text\n')
-              summary.write(text)
+              summary.write(text[-30000:])
               summary.write('\n```\n')
           PY
             cat /tmp/cargo-summary.md >> "$GITHUB_STEP_SUMMARY"
