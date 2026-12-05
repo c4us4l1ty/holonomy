@@ -30,7 +30,7 @@ jobs:
       - name: Install Linux shell build and smoke-test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-dri3-dev libvulkan-dev xvfb xauth strace
+          sudo apt-get install --yes pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-xkb-dev libvulkan-dev xvfb xauth strace
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.99.1
@@ -69,7 +69,10 @@ jobs:
           text = re.sub(r'\x1b\[[0-9;]*m', '', text)
           lines = text.splitlines()
           errors = [i for i, line in enumerate(lines) if re.search(r'^\s*(?:error(?:\[[^]]+\])?:|could not compile|failed to run|Caused by:|signal:)', line, re.I)]
-          if errors:
+          linker_errors = [line for line in lines if re.search(r'(?:ld:|cannot find -l|undefined reference|collect2: error|linker .* failed)', line, re.I)]
+          if linker_errors:
+              report = '\n'.join(line[:500] for line in linker_errors[-50:])
+          elif errors:
               selected = sorted({j for i in errors[-30:] for j in range(max(0, i - 1), min(len(lines), i + 3))})
               report = '\n'.join(lines[i][:500] for i in selected)
           else:
