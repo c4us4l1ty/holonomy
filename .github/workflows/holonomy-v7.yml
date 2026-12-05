@@ -31,6 +31,18 @@ jobs:
         with:
           components: rustfmt
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        run: |
+          if cargo fmt --all -- --check > /tmp/rustfmt.out 2>&1; then
+            cat /tmp/rustfmt.out
+          else
+            cat /tmp/rustfmt.out
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path('/tmp/rustfmt.out').read_text()
+          escaped = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f'::error title=rustfmt output::{escaped}')
+          PY
+            exit 1
+          fi
       - name: Run workspace tests
         run: cargo test --workspace
