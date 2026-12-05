@@ -90,40 +90,40 @@ jobs:
           exit "$status"
       - name: Build Linux GPUI shell executable
         run: cargo build --locked --target x86_64-unknown-linux-gnu -p holonomy-v7-gpui-core-check
-      - name: Launch Linux GPUI shell and audit network syscalls
+      - name: Launch Linux GPUI shell under Xvfb
         run: |
           set +e
-          xvfb-run -a strace -f -e trace=network -o /tmp/holonomy-network.trace env HOLONOMY_SMOKE_TEST=1 target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check > /tmp/holonomy-smoke.log 2>&1
+          xvfb-run -a strace -f -e trace=network -o /tmp/holonomy-network.trace env RUST_BACKTRACE=1 HOLONOMY_SMOKE_TEST=1 target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check > /tmp/holonomy-smoke.log 2>&1
           status=$?
+          echo "$status" > /tmp/holonomy-smoke.status
           tail -n 80 /tmp/holonomy-smoke.log
-          if [ "$status" -ne 0 ]; then
-            printf '::error title=GPUI shell launch failed::exit status %s\n' "$status"
-            python3 -c 'from pathlib import Path; text = Path("/tmp/holonomy-smoke.log").read_text(errors="replace")[-6000:]; escaped = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"); print("::error title=GPUI shell output::" + (escaped if escaped else "(no output captured)"))'
-            exit "$status"
-          fi
-          if grep -E 'AF_INET6?' /tmp/holonomy-network.trace; then
-            echo 'unexpected Internet-domain socket activity during shell smoke test' >&2
-            exit 1
-          fi
+          exit 0
+      - name: Report Linux shell launch and syscall audit
+        if: always()
+        run: python3 scripts/report_shell_smoke.py /tmp/holonomy-smoke.log /tmp/holonomy-smoke.status /tmp/holonomy-network.trace
       - name: Audit active Linux dependency graph
+        if: always()
         run: |
           cargo tree --locked --target x86_64-unknown-linux-gnu -p holonomy-v7-gpui-core-check --edges normal > /tmp/linux-dependency-tree.txt
           python3 scripts/check_offline.py --cargo-tree /tmp/linux-dependency-tree.txt
       - name: Audit resolved packages after Cargo resolution
+        if: always()
         run: python3 scripts/check_offline.py
-      - name: Export generated lockfile for check-run retrieval
+      - name: Export Cargo.lock annotations, batch 1
         if: always() && github.event_name == 'workflow_dispatch'
-        run: |
-          python3 - <<'PY'
-          import base64
-          import gzip
-          from pathlib import Path
-          data = gzip.compress(Path('Cargo.lock').read_bytes(), mtime=0)
-          encoded = base64.b64encode(data).decode('ascii')
-          chunks = [encoded[i:i + 15000] for i in range(0, len(encoded), 15000)]
-          for number, chunk in enumerate(chunks, start=1):
-              print(f'::notice title=cargo-lock-{number:02d}::{number}/{len(chunks)}:{chunk}')
-          PY
+        run: python3 scripts/export_lock_annotations.py 0
+      - name: Export Cargo.lock annotations, batch 2
+        if: always() && github.event_name == 'workflow_dispatch'
+        run: python3 scripts/export_lock_annotations.py 1
+      - name: Export Cargo.lock annotations, batch 3
+        if: always() && github.event_name == 'workflow_dispatch'
+        run: python3 scripts/export_lock_annotations.py 2
+      - name: Export Cargo.lock annotations, batch 4
+        if: always() && github.event_name == 'workflow_dispatch'
+        run: python3 scripts/export_lock_annotations.py 3
+      - name: Export Cargo.lock annotations, batch 5
+        if: always() && github.event_name == 'workflow_dispatch'
+        run: python3 scripts/export_lock_annotations.py 4
       - name: Save generated lockfile for review
         if: always() && hashFiles('holonomy-v7/Cargo.lock') != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
