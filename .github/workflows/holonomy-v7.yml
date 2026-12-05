@@ -14,12 +14,6 @@ on:
       - 'BUILD-PLAN.md'
       - 'holonomy-v7/**'
   workflow_dispatch:
-    inputs:
-      export-lock:
-        description: Export the generated Cargo.lock as check-run annotations for review
-        type: boolean
-        required: false
-        default: false
 
 permissions:
   contents: read
@@ -90,7 +84,7 @@ jobs:
       - name: Audit resolved packages after Cargo resolution
         run: python3 scripts/check_offline.py
       - name: Export generated lockfile for check-run retrieval
-        if: github.event_name == 'workflow_dispatch' && inputs.export_lock
+        if: github.event_name == 'workflow_dispatch'
         run: |
           python3 - <<'PY'
           import base64
