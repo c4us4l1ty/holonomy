@@ -1,5 +1,7 @@
 use gpui::prelude::*;
-use gpui::{App, Application, Context, FontWeight, IntoElement, Render, Window, WindowOptions, div, px, rgb};
+use gpui::{
+    App, Application, Context, FontWeight, IntoElement, Render, Window, WindowOptions, div, px, rgb,
+};
 
 const CANVAS: u32 = 0x11141b;
 const SURFACE: u32 = 0x181c25;
@@ -71,7 +73,12 @@ fn title_bar() -> impl IntoElement {
                 .items_center()
                 .child(div().text_color(rgb(ACCENT)).child("●"))
                 .child(div().w(px(8.)))
-                .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child("Offline shell preview")),
+                .child(
+                    div()
+                        .text_color(rgb(MUTED))
+                        .text_size(px(12.))
+                        .child("Offline shell preview"),
+                ),
         )
 }
 
@@ -124,7 +131,12 @@ fn sidebar() -> impl IntoElement {
             div()
                 .p_3()
                 .bg(rgb(SURFACE_HIGHLIGHT))
-                .child(div().text_size(px(11.)).font_weight(FontWeight(600.)).child("LOCAL WORKSPACE"))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight(600.))
+                        .child("LOCAL WORKSPACE"),
+                )
                 .child(div().h(px(5.)))
                 .child(
                     div()
