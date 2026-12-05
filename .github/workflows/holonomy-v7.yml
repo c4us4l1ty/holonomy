@@ -1,0 +1,36 @@
+name: Holonomy v7 bootstrap
+
+on:
+  push:
+    branches:
+      - arena/dd4aafab-holonomy
+    paths:
+      - '.github/workflows/holonomy-v7.yml'
+      - 'BUILD-PLAN.md'
+      - 'holonomy-v7/**'
+  pull_request:
+    paths:
+      - '.github/workflows/holonomy-v7.yml'
+      - 'BUILD-PLAN.md'
+      - 'holonomy-v7/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  block-1:
+    name: Format and test bounded text window
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: holonomy-v7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run workspace tests
+        run: cargo test --workspace
