@@ -1,7 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/text-window"]
+members = ["crates/text-window", "crates/gpui-core-check"]
 default-members = ["crates/text-window"]
+exclude = ["vendor/zed/crates"]
 
 [workspace.package]
 version = "0.1.0"

@@ -33,6 +33,8 @@ jobs:
           components: rustfmt
       - name: Test offline preflight
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Verify pinned GPUI patch replay
+        run: python3 scripts/verify_gpui_patch.py
       - name: Enforce offline and no-SVG preflight
         run: python3 scripts/check_offline.py
       - name: Check formatting
@@ -49,5 +51,15 @@ jobs:
           PY
             exit 1
           fi
-      - name: Run workspace tests
+      - name: Compile and test workspace, including the patched GPUI core
         run: cargo test --workspace
+      - name: Audit resolved packages after Cargo resolution
+        run: python3 scripts/check_offline.py
+      - name: Save generated lockfile for review
+        if: always() && hashFiles('holonomy-v7/Cargo.lock') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: holonomy-v7-cargo-lock
+          path: holonomy-v7/Cargo.lock
+          if-no-files-found: error
+          retention-days: 3
