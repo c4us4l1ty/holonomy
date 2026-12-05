@@ -14,6 +14,12 @@ on:
       - 'BUILD-PLAN.md'
       - 'holonomy-v7/**'
   workflow_dispatch:
+    inputs:
+      export-lock:
+        description: Export the generated Cargo.lock as check-run annotations for review
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -83,6 +89,19 @@ jobs:
           exit "$status"
       - name: Audit resolved packages after Cargo resolution
         run: python3 scripts/check_offline.py
+      - name: Export generated lockfile for check-run retrieval
+        if: github.event_name == 'workflow_dispatch' && inputs.export_lock
+        run: |
+          python3 - <<'PY'
+          import base64
+          import gzip
+          from pathlib import Path
+          data = gzip.compress(Path('Cargo.lock').read_bytes(), mtime=0)
+          encoded = base64.b64encode(data).decode('ascii')
+          chunks = [encoded[i:i + 2000] for i in range(0, len(encoded), 2000)]
+          for number, chunk in enumerate(chunks, start=1):
+              print(f'::notice title=cargo-lock-{number:02d}::{number}/{len(chunks)}:{chunk}')
+          PY
       - name: Save generated lockfile for review
         if: always() && hashFiles('holonomy-v7/Cargo.lock') != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
