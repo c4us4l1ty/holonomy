@@ -934,6 +934,40 @@ mod tests {
     }
 
     #[test]
+    fn layout_geometry_maps_rtl_carets_and_selection_fragments() {
+        let mut cx = TestAppContext::single();
+        let text = "אבג";
+        let layout = laid_out_text(&mut cx, text.to_owned(), px(240.));
+        let draft = MarkdownDraft::from_markdown(text).unwrap();
+        let caret_x = (0..=3)
+            .map(|offset| {
+                let byte = draft.utf16_range_to_bytes(offset..offset).unwrap().start;
+                layout.position_for_index(byte).unwrap().x
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            caret_x.windows(2).all(|pair| pair[0] > pair[1]),
+            "logical caret progression in an RTL run must move left: {caret_x:?}"
+        );
+
+        for range in [0..1, 1..2, 2..3, 0..3] {
+            let fragments = preview_bounds_for_range(&draft, &layout, range).unwrap();
+            assert_eq!(fragments.len(), 1);
+            assert!(fragments[0].size.width > px(0.));
+            assert!(fragments[0].size.height > px(0.));
+        }
+
+        let mixed = "אבג abc";
+        let mixed_layout = laid_out_text(&mut cx, mixed.to_owned(), px(300.));
+        let mixed_draft = MarkdownDraft::from_markdown(mixed).unwrap();
+        let mixed_range = 0..mixed.encode_utf16().count();
+        let mixed_bounds =
+            preview_bounds_for_range(&mixed_draft, &mixed_layout, mixed_range).unwrap();
+        assert!(!mixed_bounds.is_empty());
+        assert!(mixed_bounds.iter().all(|bounds| bounds.size.height > px(0.)));
+    }
+
+    #[test]
     fn layout_geometry_rejects_ranges_beyond_the_shaped_preview() {
         let mut cx = TestAppContext::single();
         let full = format!("{}outside", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES));

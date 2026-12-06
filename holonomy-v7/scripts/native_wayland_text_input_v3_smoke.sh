@@ -132,6 +132,42 @@ wait_for_app_marker_count() {
     return 1
 }
 
+last_cursor_rectangle() {
+    grep -E 'zwp_text_input_v3[#@][0-9]+\.set_cursor_rectangle\([[:space:]]*-?[0-9]+,[[:space:]]*-?[0-9]+,[[:space:]]*[1-9][0-9]*,[[:space:]]*[1-9][0-9]*\)' "$app_log" \
+        | sed -E 's/.*set_cursor_rectangle\(([^)]*)\).*/\1/' | tail -n 1 || true
+}
+
+wait_for_cursor_rectangle() {
+    for _ in {1..100}; do
+        local current
+        current=$(last_cursor_rectangle)
+        if [[ -n "$current" ]]; then
+            printf '%s\n' "$current"
+            return 0
+        fi
+        kill -0 "$app_pid" 2>/dev/null || { tail -n 80 "$app_log" >&2; return 1; }
+        sleep 0.1
+    done
+    echo "Wayland text-input client never received a non-empty cursor rectangle" >&2
+    return 1
+}
+
+wait_for_cursor_rectangle_change() {
+    local previous=$1
+    for _ in {1..100}; do
+        local current
+        current=$(last_cursor_rectangle)
+        if [[ -n "$current" && "$current" != "$previous" ]]; then
+            printf '%s\n' "$current"
+            return 0
+        fi
+        kill -0 "$app_pid" 2>/dev/null || { tail -n 80 "$app_log" >&2; return 1; }
+        sleep 0.1
+    done
+    echo "Wayland cursor rectangle did not change from '$previous'" >&2
+    return 1
+}
+
 send_ime_command() {
     local command=$1
     printf '%s\n' "$command" >&3
@@ -184,14 +220,17 @@ wait_for_app_marker_count 'HOLONOMY_NATIVE_MARKED=A🙂éΩZ' 2
 send_ime_command commit
 wait_for_app_marker 'HOLONOMY_NATIVE_TEXT=A🙂ééZ'
 
-stage="checking Wayland caret rectangle updates"
-cursor_rectangles=$(grep -E 'zwp_text_input_v3[#@][0-9]+\.set_cursor_rectangle\([[:space:]]*-?[0-9]+,[[:space:]]*-?[0-9]+,[[:space:]]*[1-9][0-9]*,[[:space:]]*[1-9][0-9]*\)' "$app_log" \
-    | sed -E 's/.*set_cursor_rectangle\(([^)]*)\).*/\1/' | sort -u)
-rectangle_count=$(printf '%s\n' "$cursor_rectangles" | grep -c . || true)
-if [[ "$rectangle_count" -lt 2 ]]; then
-    echo "GPUI did not send distinct non-empty text-input-v3 caret rectangles as the marked range changed" >&2
-    printf 'Observed rectangles: %s\n' "$cursor_rectangles" >&2
-    exit 1
-fi
+stage="checking candidate rectangle after caret movement"
+initial_rectangle=$(wait_for_cursor_rectangle)
+send_ime_command left
+wait_for_app_marker 'HOLONOMY_NATIVE_SELECTION=5..5 reversed=false bounds=1'
+left_rectangle=$(wait_for_cursor_rectangle_change "$initial_rectangle")
+stage="checking candidate rectangle for reversed selection head"
+send_ime_command shift-left
+wait_for_app_marker 'HOLONOMY_NATIVE_SELECTION=3..5 reversed=true bounds=1'
+reversed_rectangle=$(wait_for_cursor_rectangle_change "$left_rectangle")
+stage="deleting the native reversed selection"
+send_ime_command backspace
+wait_for_app_marker 'HOLONOMY_NATIVE_TEXT=A🙂éZ'
 
-echo "PASS: real Wayland text-input-v3 preedit, cancellation/unmark, commit, and caret rectangle"
+echo "PASS: Wayland text-input-v3 preedit/cancel/commit, caret movement, reversed selection, candidate rectangles ($initial_rectangle -> $left_rectangle -> $reversed_rectangle), and deletion"

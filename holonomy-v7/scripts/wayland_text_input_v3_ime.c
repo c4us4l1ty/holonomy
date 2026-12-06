@@ -18,8 +18,13 @@ struct ime_state {
     struct zwp_virtual_keyboard_v1 *virtual_keyboard;
     struct zwp_input_method_v2 *input_method;
     uint32_t serial;
+    uint32_t keyboard_time;
     int have_serial;
 };
+
+static void virtual_key(struct ime_state *state, uint32_t key, uint32_t key_state) {
+    zwp_virtual_keyboard_v1_key(state->virtual_keyboard, state->keyboard_time++, key, key_state);
+}
 
 static void input_method_activate(void *data, struct zwp_input_method_v2 *method) {
     (void)data;
@@ -169,8 +174,25 @@ static int set_virtual_keyboard_keymap(struct ime_state *state) {
 
 static int send_command(struct ime_state *state, const char *command) {
     if (strcmp(command, "focus") == 0) {
-        zwp_virtual_keyboard_v1_key(state->virtual_keyboard, 0, 42, 1);
-        zwp_virtual_keyboard_v1_key(state->virtual_keyboard, 1, 42, 0);
+        virtual_key(state, 42, 1);
+        virtual_key(state, 42, 0);
+        return wl_display_flush(state->display) < 0 ? -1 : 0;
+    }
+    if (strcmp(command, "left") == 0) {
+        virtual_key(state, 105, 1);
+        virtual_key(state, 105, 0);
+        return wl_display_flush(state->display) < 0 ? -1 : 0;
+    }
+    if (strcmp(command, "shift-left") == 0) {
+        virtual_key(state, 42, 1);
+        virtual_key(state, 105, 1);
+        virtual_key(state, 105, 0);
+        virtual_key(state, 42, 0);
+        return wl_display_flush(state->display) < 0 ? -1 : 0;
+    }
+    if (strcmp(command, "backspace") == 0) {
+        virtual_key(state, 14, 1);
+        virtual_key(state, 14, 0);
         return wl_display_flush(state->display) < 0 ? -1 : 0;
     }
     if (!state->input_method || !state->have_serial) {
