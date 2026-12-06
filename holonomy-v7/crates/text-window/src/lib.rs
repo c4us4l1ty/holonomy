@@ -1,16 +1,119 @@
-//! Bounded, UTF-8-safe streaming windows for Markdown source.
+//! Bounded, UTF-8-safe Markdown text primitives.
 //!
-//! This is only a low-level input primitive. It does not parse Markdown, enforce
-//! a process-wide plaintext budget, or prevent a callback from retaining/copying
-//! the borrowed text. The caller must keep callbacks short and account for every
-//! copy it creates.
+//! The streaming helper below is only a low-level input primitive. It does not
+//! parse Markdown, enforce a process-wide plaintext budget, or prevent a
+//! callback from retaining/copying the borrowed text. The caller must keep
+//! callbacks short and account for every copy it creates.
 
 use std::io::{self, Error, ErrorKind, Read};
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 
 /// Maximum bytes in an ordinary active text window used by the v7 design.
 /// This is a target for future integration, not a measured memory guarantee.
 pub const TARGET_WINDOW_BYTES: usize = 64 * 1024;
+
+/// Hard logical byte limit for the temporary, in-memory Markdown edit model.
+///
+/// This model is deliberately limited to one small draft. It is not the final
+/// long-document editor or secure scroll lease. The input widget, renderer,
+/// caller-owned buffers, and allocator behavior are outside this model's bound.
+pub const MAX_MARKDOWN_DRAFT_BYTES: usize = TARGET_WINDOW_BYTES;
+
+/// A small UTF-8 Markdown draft with a fixed-capacity text buffer.
+///
+/// It preserves Markdown as source text and performs byte-range edits only at
+/// UTF-8 character boundaries. It has no parser, file I/O, undo history, or
+/// claim that copies made elsewhere in the application are erased. The backing
+/// allocation is reserved once to the draft limit, so accepted edits do not
+/// need to grow the buffer.
+#[derive(Debug, Eq, PartialEq)]
+pub struct MarkdownDraft {
+    source: String,
+}
+
+impl Default for MarkdownDraft {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// An edit rejected by [`MarkdownDraft`]. Rejections leave the draft unchanged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DraftError {
+    /// The requested range extends beyond the current document or is reversed.
+    RangeOutOfBounds,
+    /// A range endpoint falls inside a UTF-8 code point.
+    NotCharBoundary,
+    /// The replacement would exceed [`MAX_MARKDOWN_DRAFT_BYTES`].
+    ExceedsLimit,
+}
+
+impl MarkdownDraft {
+    /// Create an empty draft with storage reserved up to its hard byte limit.
+    pub fn new() -> Self {
+        Self {
+            source: String::with_capacity(MAX_MARKDOWN_DRAFT_BYTES),
+        }
+    }
+
+    /// Create a draft from Markdown source if it fits the byte limit.
+    pub fn from_markdown(source: &str) -> Result<Self, DraftError> {
+        if source.len() > MAX_MARKDOWN_DRAFT_BYTES {
+            return Err(DraftError::ExceedsLimit);
+        }
+        let mut draft = Self::new();
+        draft.source.push_str(source);
+        Ok(draft)
+    }
+
+    /// Borrow the current Markdown source without making a copy.
+    pub fn as_markdown(&self) -> &str {
+        &self.source
+    }
+
+    /// Current source size in bytes.
+    pub fn len_bytes(&self) -> usize {
+        self.source.len()
+    }
+
+    /// Whether the draft contains no source text.
+    pub fn is_empty(&self) -> bool {
+        self.source.is_empty()
+    }
+
+    /// Replace a UTF-8-aligned byte range with borrowed Markdown source.
+    ///
+    /// The method checks the final byte length before mutation. It never parses
+    /// or normalizes Markdown, so unrecognized constructs are preserved. The
+    /// caller's input buffer is borrowed and is not retained by the draft.
+    pub fn replace_range(
+        &mut self,
+        range: Range<usize>,
+        replacement: &str,
+    ) -> Result<(), DraftError> {
+        if range.start > range.end || range.end > self.source.len() {
+            return Err(DraftError::RangeOutOfBounds);
+        }
+        if !self.source.is_char_boundary(range.start) || !self.source.is_char_boundary(range.end) {
+            return Err(DraftError::NotCharBoundary);
+        }
+
+        let replaced_bytes = range.end - range.start;
+        let final_bytes = self
+            .source
+            .len()
+            .checked_sub(replaced_bytes)
+            .and_then(|remaining| remaining.checked_add(replacement.len()))
+            .ok_or(DraftError::ExceedsLimit)?;
+        if final_bytes > MAX_MARKDOWN_DRAFT_BYTES {
+            return Err(DraftError::ExceedsLimit);
+        }
+
+        self.source.replace_range(range, replacement);
+        debug_assert!(self.source.len() <= MAX_MARKDOWN_DRAFT_BYTES);
+        Ok(())
+    }
+}
 
 /// Aggregate byte/window counters for the part of a stream visited so far.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -150,6 +253,69 @@ where
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn markdown_draft_preserves_source_and_applies_utf8_aligned_edits() {
+        let mut draft = MarkdownDraft::from_markdown("# Café\n\nKeep **source**.").unwrap();
+        draft.replace_range(2..7, "Notes").unwrap();
+        assert_eq!(draft.as_markdown(), "# Notes\n\nKeep **source**.");
+        draft.replace_range(2..7, "📝").unwrap();
+        assert_eq!(draft.as_markdown(), "# 📝\n\nKeep **source**.");
+    }
+
+    #[test]
+    fn markdown_draft_rejects_non_character_boundaries_without_mutation() {
+        let mut draft = MarkdownDraft::from_markdown("a📝b").unwrap();
+        assert_eq!(
+            draft.replace_range(2..3, "x"),
+            Err(DraftError::NotCharBoundary)
+        );
+        assert_eq!(draft.as_markdown(), "a📝b");
+    }
+
+    #[test]
+    fn markdown_draft_rejects_bad_ranges_without_mutation() {
+        let mut draft = MarkdownDraft::from_markdown("text").unwrap();
+        assert_eq!(
+            draft.replace_range(3..2, "x"),
+            Err(DraftError::RangeOutOfBounds)
+        );
+        assert_eq!(
+            draft.replace_range(0..5, "x"),
+            Err(DraftError::RangeOutOfBounds)
+        );
+        assert_eq!(draft.as_markdown(), "text");
+    }
+
+    #[test]
+    fn markdown_draft_enforces_hard_byte_limit_atomically() {
+        let mut draft = MarkdownDraft::new();
+        let input = "x".repeat(MAX_MARKDOWN_DRAFT_BYTES);
+        draft.replace_range(0..0, &input).unwrap();
+        assert_eq!(draft.len_bytes(), MAX_MARKDOWN_DRAFT_BYTES);
+        assert_eq!(
+            draft.replace_range(MAX_MARKDOWN_DRAFT_BYTES..MAX_MARKDOWN_DRAFT_BYTES, "y"),
+            Err(DraftError::ExceedsLimit)
+        );
+        assert_eq!(draft.len_bytes(), MAX_MARKDOWN_DRAFT_BYTES);
+        assert!(MarkdownDraft::from_markdown(&format!("{input}z")).is_err());
+    }
+
+    #[test]
+    fn markdown_draft_can_delete_and_replace_without_rewriting_other_source() {
+        let mut draft = MarkdownDraft::from_markdown("one\n> keep this\nthree").unwrap();
+        let capacity = draft.source.capacity();
+        draft.replace_range(0..4, "").unwrap();
+        assert_eq!(draft.as_markdown(), "> keep this\nthree");
+        assert_eq!(draft.source.capacity(), capacity);
+    }
+
+    #[test]
+    fn default_draft_reserves_the_same_bounded_capacity() {
+        let draft = MarkdownDraft::default();
+        assert!(draft.source.capacity() >= MAX_MARKDOWN_DRAFT_BYTES);
+        assert!(draft.is_empty());
+    }
 
     #[test]
     fn empty_input_has_no_windows() {
