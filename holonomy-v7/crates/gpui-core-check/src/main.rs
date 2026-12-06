@@ -583,7 +583,10 @@ mod tests {
     fn native_adapter_rejects_edits_past_the_rendered_preview_limit() {
         let full = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
         let mut draft = MarkdownDraft::from_markdown(&full).unwrap();
-        draft.set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
+        draft
+            .set_selection_utf16(
+                MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES,
+            )
             .unwrap();
         assert_eq!(
             replace_native_text(&mut draft, None, "y"),
