@@ -67,18 +67,25 @@ cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -I"$work_dir" \
 cat > "$work_dir/sway.conf" <<'EOF'
 output * mode 800x600
 EOF
-WLR_BACKENDS=headless WLR_RENDERER=pixman sway --unsupported-gpu \
-    --config "$work_dir/sway.conf" >"$compositor_log" 2>&1 &
+# The headless backend has no physical devices. Create a stable seat explicitly
+# so Sway always advertises wl_seat and wlroots' input-method/virtual-keyboard
+# managers before the test client connects.
+WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 WLR_HEADLESS_INPUTS=1 \
+    sway --unsupported-gpu --config "$work_dir/sway.conf" >"$compositor_log" 2>&1 &
 compositor_pid=$!
 compositor_socket=
-for _ in {1..100}; do
-    compositor_socket=$(find "$XDG_RUNTIME_DIR" -mindepth 1 -maxdepth 1 -type s -print -quit)
+for _ in {1..150}; do
+    # Sway also creates a sway-ipc control socket in XDG_RUNTIME_DIR. Select
+    # only the Wayland display socket; relying on find's first socket is racy.
+    compositor_socket=$(find "$XDG_RUNTIME_DIR" -mindepth 1 -maxdepth 1 -type s \
+        -name 'wayland-*' -print -quit)
     [[ -n "$compositor_socket" ]] && break
     kill -0 "$compositor_pid" 2>/dev/null || { cat "$compositor_log" >&2; exit 1; }
     sleep 0.1
 done
 if [[ -z "$compositor_socket" ]]; then
-    echo "Sway headless compositor did not create a Wayland socket" >&2
+    echo "Sway headless compositor did not create a Wayland display socket" >&2
+    cat "$compositor_log" >&2
     exit 1
 fi
 export WAYLAND_DISPLAY=${compositor_socket##*/}

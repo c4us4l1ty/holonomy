@@ -212,7 +212,11 @@ int main(void) {
         usleep(100000);
     }
     if (!state.seat || !state.manager || !state.virtual_keyboard_manager) {
-        fputs("compositor is missing wl_seat, input-method-v2, or virtual-keyboard-v1\n", stderr);
+        fprintf(stderr,
+                "compositor globals: wl_seat=%s input-method-v2=%s virtual-keyboard-v1=%s\n",
+                state.seat ? "present" : "missing",
+                state.manager ? "present" : "missing",
+                state.virtual_keyboard_manager ? "present" : "missing");
         return 2;
     }
     state.virtual_keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(
