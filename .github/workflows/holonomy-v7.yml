@@ -30,7 +30,7 @@ jobs:
       - name: Install Linux shell build and smoke-test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libglx-mesa0 xvfb xauth xdotool x11-xkb-utils strace
+          sudo apt-get install --yes pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libglx-mesa0 xvfb xauth xdotool x11-xkb-utils strace ibus dbus-daemon
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.99.1
@@ -105,6 +105,8 @@ jobs:
         run: python3 scripts/report_shell_smoke.py /tmp/holonomy-smoke.log /tmp/holonomy-smoke.status /tmp/holonomy-network.trace
       - name: Exercise native X11 text input and selection
         run: timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
+      - name: Exercise native XIM preedit and commit through IBus
+        run: timeout --signal=TERM 45s xvfb-run -a dbus-run-session -- bash scripts/native_xim_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-xim.log
       - name: Audit active Linux dependency graph
         if: always()
         run: |
