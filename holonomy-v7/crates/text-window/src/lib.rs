@@ -266,15 +266,24 @@ mod tests {
     #[test]
     fn markdown_draft_rejects_non_character_boundaries_without_mutation() {
         let mut draft = MarkdownDraft::from_markdown("a📝b").unwrap();
-        assert_eq!(draft.replace_range(2..3, "x"), Err(DraftError::NotCharBoundary));
+        assert_eq!(
+            draft.replace_range(2..3, "x"),
+            Err(DraftError::NotCharBoundary)
+        );
         assert_eq!(draft.as_markdown(), "a📝b");
     }
 
     #[test]
     fn markdown_draft_rejects_bad_ranges_without_mutation() {
         let mut draft = MarkdownDraft::from_markdown("text").unwrap();
-        assert_eq!(draft.replace_range(3..2, "x"), Err(DraftError::RangeOutOfBounds));
-        assert_eq!(draft.replace_range(0..5, "x"), Err(DraftError::RangeOutOfBounds));
+        assert_eq!(
+            draft.replace_range(3..2, "x"),
+            Err(DraftError::RangeOutOfBounds)
+        );
+        assert_eq!(
+            draft.replace_range(0..5, "x"),
+            Err(DraftError::RangeOutOfBounds)
+        );
         assert_eq!(draft.as_markdown(), "text");
     }
 
