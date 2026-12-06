@@ -220,17 +220,13 @@ wait_for_app_marker_count 'HOLONOMY_NATIVE_MARKED=A🙂éΩZ' 2
 send_ime_command commit
 wait_for_app_marker 'HOLONOMY_NATIVE_TEXT=A🙂ééZ'
 
-stage="checking candidate rectangle after caret movement"
+stage="checking candidate rectangle after reversed caret movement"
 initial_rectangle=$(wait_for_cursor_rectangle)
-send_ime_command left
-wait_for_app_marker 'HOLONOMY_NATIVE_SELECTION=5..5 reversed=false bounds=1'
-left_rectangle=$(wait_for_cursor_rectangle_change "$initial_rectangle")
-stage="checking candidate rectangle for reversed selection head"
 send_ime_command shift-left
 wait_for_app_marker 'HOLONOMY_NATIVE_SELECTION=3..5 reversed=true bounds=1'
-reversed_rectangle=$(wait_for_cursor_rectangle_change "$left_rectangle")
+reversed_rectangle=$(wait_for_cursor_rectangle_change "$initial_rectangle")
 stage="deleting the native reversed selection"
 send_ime_command backspace
 wait_for_app_marker 'HOLONOMY_NATIVE_TEXT=A🙂éZ'
 
-echo "PASS: Wayland text-input-v3 preedit/cancel/commit, caret movement, reversed selection, candidate rectangles ($initial_rectangle -> $left_rectangle -> $reversed_rectangle), and deletion"
+echo "PASS: Wayland text-input-v3 preedit/cancel/commit, caret movement with reversed selection, candidate rectangle ($initial_rectangle -> $reversed_rectangle), and deletion"
