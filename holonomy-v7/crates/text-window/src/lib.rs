@@ -151,8 +151,10 @@ impl MarkdownDraft {
     /// With extension, the original anchor is retained and the head may cross it.
     pub fn move_selection_by_grapheme(&mut self, forward: bool, extend: bool) {
         let head = self.selection_head_byte();
-        if !extend && !self.selection.is_empty() {
-            let target = if forward {
+        if !extend {
+            let target = if self.selection.is_empty() {
+                adjacent_grapheme_boundary(&self.source, head, forward)
+            } else if forward {
                 self.selection.end
             } else {
                 self.selection.start
@@ -178,7 +180,7 @@ impl MarkdownDraft {
             .map(|offset| head + offset)
             .unwrap_or(self.source.len());
         let target = if to_end { line_end } else { line_start };
-        if !extend && !self.selection.is_empty() {
+        if !extend {
             self.set_selection_bytes(target..target, false);
             return;
         }
@@ -599,6 +601,10 @@ mod tests {
     #[test]
     fn line_boundary_navigation_and_replacement_reset_selection_direction() {
         let mut draft = MarkdownDraft::from_markdown("first\nsecond").unwrap();
+        draft.set_selection_utf16(8..8).unwrap();
+        draft.move_selection_to_line_boundary(false, false);
+        assert_eq!(draft.selection_utf16(), 6..6);
+
         draft.set_selection_utf16_oriented(8..11, true).unwrap();
         assert_eq!(draft.selection_head_utf16(), 8);
         draft.move_selection_to_line_boundary(true, false);
