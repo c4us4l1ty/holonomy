@@ -603,18 +603,17 @@ fn workspace(
                                     return;
                                 }
                                 let key = stroke.key.as_str();
-                                let changed = keyboard_view
-                                    .update(cx, |shell, cx| {
-                                        let handled = apply_navigation_key(
-                                            &mut shell.draft,
-                                            key,
-                                            modifiers.shift,
-                                        );
-                                        if handled {
-                                            cx.notify();
-                                        }
-                                        handled
-                                    });
+                                let changed = keyboard_view.update(cx, |shell, cx| {
+                                    let handled = apply_navigation_key(
+                                        &mut shell.draft,
+                                        key,
+                                        modifiers.shift,
+                                    );
+                                    if handled {
+                                        cx.notify();
+                                    }
+                                    handled
+                                });
                                 if changed {
                                     window.notify_text_selection_changed(&keyboard_focus);
                                     cx.stop_propagation();
