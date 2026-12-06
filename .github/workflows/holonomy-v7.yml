@@ -178,6 +178,21 @@ jobs:
           path: /tmp/holonomy-v7.spdx.json
           if-no-files-found: warn
           retention-days: 30
+      - name: Export Cargo SPDX annotations, batch 1
+        if: always() && github.event_name == 'workflow_dispatch'
+        run: python3 scripts/export_sbom_annotations.py /tmp/holonomy-v7.spdx.json 0
+      - name: Export Cargo SPDX annotations, batch 2
+        if: always() && github.event_name == 'workflow_dispatch'
+        run: python3 scripts/export_sbom_annotations.py /tmp/holonomy-v7.spdx.json 1
+      - name: Export Cargo SPDX annotations, batch 3
+        if: always() && github.event_name == 'workflow_dispatch'
+        run: python3 scripts/export_sbom_annotations.py /tmp/holonomy-v7.spdx.json 2
+      - name: Export Cargo SPDX annotations, batch 4
+        if: always() && github.event_name == 'workflow_dispatch'
+        run: python3 scripts/export_sbom_annotations.py /tmp/holonomy-v7.spdx.json 3
+      - name: Export Cargo SPDX annotations, batch 5
+        if: always() && github.event_name == 'workflow_dispatch'
+        run: python3 scripts/export_sbom_annotations.py /tmp/holonomy-v7.spdx.json 4
       - name: Export Cargo.lock annotations, batch 1
         if: always() && github.event_name == 'workflow_dispatch'
         run: python3 scripts/export_lock_annotations.py 0
