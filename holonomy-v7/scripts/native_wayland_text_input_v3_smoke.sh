@@ -208,9 +208,8 @@ stage="checking candidate rectangle after caret movement"
 initial_rectangle=$(wait_for_cursor_rectangle)
 send_ime_command left
 wait_for_app_marker 'HOLONOMY_NATIVE_SELECTION=5..5 reversed=false bounds=1'
-current_rectangle=$(wait_for_cursor_rectangle)
 stage="deleting the preceding native grapheme"
 send_ime_command backspace
 wait_for_app_marker 'HOLONOMY_NATIVE_TEXT=A🙂éZ'
 
-echo "PASS: Wayland text-input-v3 preedit/cancel/commit, caret movement, non-empty candidate rectangles ($initial_rectangle; after movement $current_rectangle), and grapheme deletion"
+echo "PASS: Wayland text-input-v3 preedit/cancel/commit, caret movement, non-empty candidate rectangle ($initial_rectangle), and grapheme deletion"
