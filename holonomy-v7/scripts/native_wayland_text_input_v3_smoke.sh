@@ -33,7 +33,11 @@ cleanup() {
     for file in "$app_log" "$ime_log" "$compositor_log"; do
         if [[ -f "$file" ]]; then
             echo "--- $file ---"
-            tail -n 60 "$file"
+            if [[ "$file" == "$app_log" ]]; then
+                grep -E 'HOLONOMY_NATIVE|zwp_text_input_v3|wl_keyboard#.*(enter|leave|key)|panic|error' "$file" | tail -n 100 || true
+            else
+                tail -n 60 "$file"
+            fi
         fi
     done
     rm -rf "$work_dir"
@@ -94,7 +98,7 @@ if ! grep -Fq VK_READY "$ime_log"; then
 fi
 
 stage="launching native GPUI Wayland window"
-WAYLAND_DEBUG=client HOLONOMY_NATIVE_WAYLAND_INPUT_SMOKE=1 "$binary" >"$app_log" 2>&1 &
+WAYLAND_DEBUG=client HOLONOMY_NATIVE_INPUT_SMOKE=1 HOLONOMY_NATIVE_WAYLAND_INPUT_SMOKE=1 "$binary" >"$app_log" 2>&1 &
 app_pid=$!
 wait_for_app_marker() {
     local marker=$1
