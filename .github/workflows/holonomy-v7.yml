@@ -43,7 +43,7 @@ jobs:
         run: python3 scripts/check_offline.py
       - name: Check formatting
         run: |
-          if cargo fmt -p holonomy-v7-text-window -p holonomy-v7-gpui-core-check -- --check > /tmp/rustfmt.out 2>&1; then
+          if cargo fmt -p holonomy-v7-text-window -p holonomy-v7-gpui-core-check -p xim-ctext -- --check > /tmp/rustfmt.out 2>&1; then
             cat /tmp/rustfmt.out
           else
             cat /tmp/rustfmt.out

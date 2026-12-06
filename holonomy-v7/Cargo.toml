@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/text-window", "crates/gpui-core-check"]
+members = ["crates/text-window", "crates/gpui-core-check", "crates/xim-ctext"]
 default-members = ["crates/text-window"]
 exclude = ["vendor/zed/crates"]
 
@@ -10,3 +10,6 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT"
 publish = false
+
+[patch.crates-io]
+xim-ctext = { path = "crates/xim-ctext" }
