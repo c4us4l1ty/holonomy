@@ -6,14 +6,14 @@ log_dir=${2:?usage: native_wayland_text_input_v3_smoke.sh BINARY LOG_DIR}
 mkdir -p "$log_dir"
 log_dir=$(cd "$log_dir" && pwd)
 app_log="$log_dir/wayland-app.log"
-weston_log="$log_dir/weston.log"
+compositor_log="$log_dir/sway.log"
 ime_log="$log_dir/wayland-ime.log"
 work_dir=$(mktemp -d)
 export XDG_RUNTIME_DIR="$work_dir/runtime"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 export WAYLAND_DISPLAY=wayland-holonomy-ime
 
-weston_pid=
+compositor_pid=
 app_pid=
 ime_pid=
 cleanup() {
@@ -26,11 +26,11 @@ cleanup() {
         kill -TERM "$app_pid" 2>/dev/null || true
         wait "$app_pid" 2>/dev/null || true
     fi
-    if [[ -n "$weston_pid" ]]; then
-        kill -TERM "$weston_pid" 2>/dev/null || true
-        wait "$weston_pid" 2>/dev/null || true
+    if [[ -n "$compositor_pid" ]]; then
+        kill -TERM "$compositor_pid" 2>/dev/null || true
+        wait "$compositor_pid" 2>/dev/null || true
     fi
-    for file in "$app_log" "$ime_log" "$weston_log"; do
+    for file in "$app_log" "$ime_log" "$compositor_log"; do
         if [[ -f "$file" ]]; then
             echo "--- $file ---"
             tail -n 60 "$file"
@@ -53,16 +53,19 @@ cc -std=c11 -Wall -Wextra -Werror -I"$work_dir" \
     "$work_dir/input-method-unstable-v2-protocol.c" \
     $(pkg-config --cflags --libs wayland-client) -o "$work_dir/wayland-ime"
 
-weston --backend=headless --renderer=pixman --socket="$WAYLAND_DISPLAY" \
-    --idle-time=0 --no-config --log="$weston_log" > /dev/null 2>&1 &
-weston_pid=$!
+cat > "$work_dir/sway.conf" <<'EOF'
+output * mode 800x600
+EOF
+WLR_BACKENDS=headless WLR_RENDERER=pixman sway --unsupported-gpu \
+    --config "$work_dir/sway.conf" >"$compositor_log" 2>&1 &
+compositor_pid=$!
 for _ in {1..100}; do
     [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
-    kill -0 "$weston_pid" 2>/dev/null || { cat "$weston_log" >&2; exit 1; }
+    kill -0 "$compositor_pid" 2>/dev/null || { cat "$compositor_log" >&2; exit 1; }
     sleep 0.1
 done
 if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
-    echo "Weston headless compositor did not create its Wayland socket" >&2
+    echo "Sway headless compositor did not create its Wayland socket" >&2
     exit 1
 fi
 
@@ -93,7 +96,7 @@ for _ in {1..100}; do
     sleep 0.1
 done
 if ! grep -Fq IME_ACTIVATED "$ime_log"; then
-    echo "Weston did not activate the input method for the focused GPUI window" >&2
+    echo "compositor did not activate the input method for the focused GPUI window" >&2
     exit 1
 fi
 for _ in {1..100}; do
