@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import sys
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -25,11 +26,17 @@ def purl(name: str, version: str) -> str:
     return f"pkg:cargo/{quote(name, safe='._-')}@{quote(version, safe='.+-_')}"
 
 
-def build_sbom(metadata: dict, created: str | None = None) -> dict:
+def build_sbom(metadata: dict, created: str | None = None, lockfile: dict | None = None) -> dict:
     packages = metadata.get("packages")
     resolve = metadata.get("resolve") or {}
     if not isinstance(packages, list) or not packages:
         raise ValueError("cargo metadata must contain a non-empty packages array")
+
+    checksums = {}
+    for locked in (lockfile or {}).get("package", []):
+        key = (locked.get("name"), locked.get("version"), locked.get("source"))
+        if locked.get("checksum"):
+            checksums[key] = locked["checksum"]
 
     by_id = {package["id"]: package for package in packages}
     identifiers = {package_id: spdx_id(package_id) for package_id in by_id}
@@ -42,7 +49,7 @@ def build_sbom(metadata: dict, created: str | None = None) -> dict:
             "name": package["name"],
             "SPDXID": identifiers[package["id"]],
             "versionInfo": package["version"],
-            "downloadLocation": package.get("source") or "NOASSERTION",
+            "downloadLocation": "NOASSERTION",
             "filesAnalyzed": False,
             "licenseConcluded": "NOASSERTION",
             "licenseDeclared": declared_license,
@@ -55,7 +62,9 @@ def build_sbom(metadata: dict, created: str | None = None) -> dict:
                 }
             ],
         }
-        checksum = package.get("checksum")
+        checksum = package.get("checksum") or checksums.get(
+            (package["name"], package["version"], package.get("source"))
+        )
         if isinstance(checksum, str) and re.fullmatch(r"[0-9a-fA-F]{64}", checksum):
             entry["checksums"] = [{"algorithm": "SHA256", "checksumValue": checksum.lower()}]
         if package.get("source"):
@@ -89,7 +98,11 @@ def build_sbom(metadata: dict, created: str | None = None) -> dict:
                 )
 
     source_digest = hashlib.sha256(
-        json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        json.dumps(
+            {"metadata": metadata, "lockfile": lockfile or {}},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
     ).hexdigest()
     timestamp = created or datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     return {
@@ -112,10 +125,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("metadata", type=Path, help="JSON output from cargo metadata --format-version 1")
     parser.add_argument("output", type=Path, help="output SPDX JSON path")
+    parser.add_argument("--lockfile", type=Path, help="Cargo.lock used to attach registry SHA256 checksums")
     args = parser.parse_args(argv)
     try:
         metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
-        sbom = build_sbom(metadata)
+        lockfile = tomllib.loads(args.lockfile.read_text(encoding="utf-8")) if args.lockfile else None
+        sbom = build_sbom(metadata, lockfile=lockfile)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(sbom, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:

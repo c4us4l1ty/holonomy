@@ -58,7 +58,7 @@ jobs:
       - name: Test the patched XIM COMPOUND_TEXT decoder
         run: |
           set +e
-          cargo test -p xim-ctext -- --nocapture > /tmp/xim-ctext-test.log 2>&1
+          cargo test -p xim-ctext --locked -- --nocapture > /tmp/xim-ctext-test.log 2>&1
           status=$?
           printf '\nXIM decoder test exit status: %s\n' "$status" >> /tmp/xim-ctext-test.log
           cat /tmp/xim-ctext-test.log
@@ -75,7 +75,7 @@ jobs:
       - name: Compile and test workspace, including the patched GPUI core
         run: |
           set +e
-          CARGO_BUILD_JOBS=2 cargo test --workspace --message-format short > /tmp/cargo-test.log 2>&1
+          CARGO_BUILD_JOBS=2 cargo test --workspace --locked --message-format short > /tmp/cargo-test.log 2>&1
           status=$?
           tail -n 120 /tmp/cargo-test.log
           if [ "$status" -ne 0 ]; then
@@ -169,7 +169,7 @@ jobs:
         if: always()
         run: |
           cargo metadata --locked --format-version 1 > /tmp/holonomy-v7-cargo-metadata.json
-          python3 scripts/generate_spdx_sbom.py /tmp/holonomy-v7-cargo-metadata.json /tmp/holonomy-v7.spdx.json
+          python3 scripts/generate_spdx_sbom.py /tmp/holonomy-v7-cargo-metadata.json /tmp/holonomy-v7.spdx.json --lockfile Cargo.lock
       - name: Upload resolved Cargo SPDX inventory
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

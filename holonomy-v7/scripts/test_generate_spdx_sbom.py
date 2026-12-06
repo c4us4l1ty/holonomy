@@ -50,6 +50,33 @@ class GenerateSpdxSbomTests(unittest.TestCase):
             )
         )
 
+    def test_adds_registry_checksum_from_lockfile(self):
+        package_id = "registry+https://github.com/rust-lang/crates.io-index#sample@1.2.3"
+        metadata = {
+            "packages": [{
+                "id": package_id,
+                "name": "sample",
+                "version": "1.2.3",
+                "source": "registry+https://github.com/rust-lang/crates.io-index",
+                "license": "MIT",
+            }],
+            "workspace_members": [],
+            "resolve": {"nodes": []},
+        }
+        digest = "b" * 64
+        lockfile = {
+            "package": [{
+                "name": "sample",
+                "version": "1.2.3",
+                "source": "registry+https://github.com/rust-lang/crates.io-index",
+                "checksum": digest,
+            }]
+        }
+
+        package = build_sbom(metadata, lockfile=lockfile)["packages"][0]
+        self.assertEqual(package["checksums"], [{"algorithm": "SHA256", "checksumValue": digest}])
+        self.assertEqual(package["downloadLocation"], "NOASSERTION")
+
     def test_purl_escapes_package_component(self):
         self.assertEqual(purl("sample+crate", "1.0.0"), "pkg:cargo/sample%2Bcrate@1.0.0")
 
