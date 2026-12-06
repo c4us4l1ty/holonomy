@@ -99,9 +99,10 @@ impl MarkdownDraft {
 
     /// Current IME marked/composing range as UTF-16 code units.
     pub fn marked_range_utf16(&self) -> Option<Range<usize>> {
-        self.marked_range
-            .clone()
-            .map(|range| self.byte_range_to_utf16(range).expect("marked range is UTF-8 aligned"))
+        self.marked_range.clone().map(|range| {
+            self.byte_range_to_utf16(range)
+                .expect("marked range is UTF-8 aligned")
+        })
     }
 
     /// Set the selection using native UTF-16 offsets.
@@ -126,10 +127,7 @@ impl MarkdownDraft {
         max_bytes: usize,
     ) -> Result<(Range<usize>, &str), DraftError> {
         let requested = self.utf16_range_to_bytes(range)?;
-        let cap = requested
-            .start
-            .saturating_add(max_bytes)
-            .min(requested.end);
+        let cap = requested.start.saturating_add(max_bytes).min(requested.end);
         let mut end = cap;
         while !self.source.is_char_boundary(end) {
             end -= 1;
@@ -456,7 +454,9 @@ mod tests {
     #[test]
     fn native_replacement_and_marked_text_update_selection_atomically() {
         let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
-        draft.replace_and_mark_utf16_range(1..3, "かな🙂", 2..4).unwrap();
+        draft
+            .replace_and_mark_utf16_range(1..3, "かな🙂", 2..4)
+            .unwrap();
         assert_eq!(draft.as_markdown(), "Aかな🙂Z");
         assert_eq!(draft.marked_range_utf16(), Some(1..5));
         assert_eq!(draft.selection_utf16(), 3..5);

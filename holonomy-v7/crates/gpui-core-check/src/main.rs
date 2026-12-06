@@ -172,13 +172,11 @@ impl Render for OfflineShell {
             .bg(rgb(CANVAS))
             .text_color(rgb(TEXT))
             .child(title_bar())
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .child(sidebar())
-                    .child(workspace(view, focus_handle, source)),
-            )
+            .child(div().flex_1().flex().child(sidebar()).child(workspace(
+                view,
+                focus_handle,
+                source,
+            )))
             .child(status_bar())
     }
 }
@@ -375,21 +373,16 @@ fn workspace(
                         .text_size(px(14.))
                         .text_color(rgb(TEXT))
                         .child(source)
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .child(canvas(
-                                    |_, _, _| {},
-                                    move |bounds, _, window, cx| {
-                                        window.handle_input(
-                                            &focus_handle,
-                                            ElementInputHandler::new(bounds, view),
-                                            cx,
-                                        );
-                                    },
-                                )),
-                        ),
+                        .child(div().absolute().inset_0().child(canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, cx| {
+                                window.handle_input(
+                                    &focus_handle,
+                                    ElementInputHandler::new(bounds, view),
+                                    cx,
+                                );
+                            },
+                        ))),
                 )
                 .child(div().h(px(10.)))
                 .child(
