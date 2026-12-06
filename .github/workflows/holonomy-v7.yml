@@ -72,6 +72,8 @@ jobs:
           linker_errors = [line for line in lines if re.search(r'(?:ld:|cannot find -l|undefined reference|collect2: error|linker .* failed)', line, re.I)]
           if linker_errors:
               report = '\n'.join(line[:500] for line in linker_errors[-50:])
+          elif re.search(r'test result: FAILED', text):
+              report = '\n'.join(line[:500] for line in lines[-100:])
           elif errors:
               selected = sorted({j for i in errors[-30:] for j in range(max(0, i - 1), min(len(lines), i + 3))})
               report = '\n'.join(lines[i][:500] for i in selected)

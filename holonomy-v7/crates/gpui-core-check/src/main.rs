@@ -1,7 +1,11 @@
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Context, FontWeight, IntoElement, Render, Window, WindowOptions, div, px, rgb,
+    App, Application, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler,
+    FocusHandle, FontWeight, IntoElement, MouseButton, Pixels, Render, Role, StyledText,
+    TextLayout, UTF16Selection, Window, WindowOptions, canvas, div, px, rgb,
 };
+use holonomy_v7_text_window::{DraftError, MarkdownDraft};
+use std::ops::Range;
 
 const CANVAS: u32 = 0x11141b;
 const SURFACE: u32 = 0x181c25;
@@ -10,11 +14,393 @@ const LINE: u32 = 0x2a303d;
 const TEXT: u32 = 0xe8ebf2;
 const MUTED: u32 = 0x929bad;
 const ACCENT: u32 = 0x8ac7b4;
+const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
 
-struct OfflineShell;
+struct OfflineShell {
+    draft: MarkdownDraft,
+    focus_handle: FocusHandle,
+    preview_layout: TextLayout,
+}
+
+fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> bool {
+    match key {
+        "left" => draft.move_selection_by_grapheme(false, extend),
+        "right" => draft.move_selection_by_grapheme(true, extend),
+        "home" => draft.move_selection_to_line_boundary(false, extend),
+        "end" => draft.move_selection_to_line_boundary(true, extend),
+        _ => return false,
+    }
+    true
+}
+
+fn native_text_for_range(
+    draft: &MarkdownDraft,
+    range: Range<usize>,
+) -> Result<(Range<usize>, String), DraftError> {
+    let (actual_range, text) = draft.text_for_utf16_range(range, MAX_NATIVE_TEXT_QUERY_BYTES)?;
+    Ok((actual_range, text.to_owned()))
+}
+
+fn check_preview_edit_size(
+    draft: &MarkdownDraft,
+    range: Range<usize>,
+    replacement: &str,
+) -> Result<(), DraftError> {
+    let replaced = draft.utf16_range_to_bytes(range)?;
+    let final_bytes = draft
+        .len_bytes()
+        .checked_sub(replaced.len())
+        .and_then(|remaining| remaining.checked_add(replacement.len()))
+        .ok_or(DraftError::ExceedsLimit)?;
+    if final_bytes > MAX_NATIVE_TEXT_QUERY_BYTES {
+        return Err(DraftError::ExceedsLimit);
+    }
+    Ok(())
+}
+
+fn replace_native_text(
+    draft: &mut MarkdownDraft,
+    range: Option<Range<usize>>,
+    text: &str,
+) -> Result<(), DraftError> {
+    let range = range.unwrap_or_else(|| draft.selection_utf16());
+    check_preview_edit_size(draft, range.clone(), text)?;
+    draft.replace_utf16_range(range, text)
+}
+
+fn replace_and_mark_native_text(
+    draft: &mut MarkdownDraft,
+    range: Option<Range<usize>>,
+    text: &str,
+    selected_range: Option<Range<usize>>,
+) -> Result<(), DraftError> {
+    let range = range.unwrap_or_else(|| draft.selection_utf16());
+    let selected_range =
+        selected_range.unwrap_or_else(|| text.encode_utf16().count()..text.encode_utf16().count());
+    check_preview_edit_size(draft, range.clone(), text)?;
+    draft.replace_and_mark_utf16_range(range, text, selected_range)
+}
+
+fn line_fragment_bounds(
+    start: gpui::Point<Pixels>,
+    end: gpui::Point<Pixels>,
+    height: Pixels,
+) -> Bounds<Pixels> {
+    let left = start.x.min(end.x);
+    let right = start.x.max(end.x).max(left + px(1.));
+    Bounds::from_corners(
+        gpui::point(left, start.y),
+        gpui::point(right, start.y + height),
+    )
+}
+
+fn preview_byte_range(
+    draft: &MarkdownDraft,
+    layout: &TextLayout,
+    range_utf16: Range<usize>,
+) -> Option<Range<usize>> {
+    let preview = layout.text();
+    if range_utf16.end > preview.encode_utf16().count() {
+        return None;
+    }
+    let range_bytes = draft.utf16_range_to_bytes(range_utf16).ok()?;
+    (range_bytes.end <= preview.len()).then_some(range_bytes)
+}
+
+fn preview_bounds_for_range(
+    draft: &MarkdownDraft,
+    layout: &TextLayout,
+    range_utf16: Range<usize>,
+) -> Option<Vec<Bounds<Pixels>>> {
+    let range = preview_byte_range(draft, layout, range_utf16)?;
+    let text = layout.text();
+    let line_height = layout.line_height();
+    if text.is_empty() {
+        let origin = layout.bounds().origin;
+        return Some(vec![line_fragment_bounds(origin, origin, line_height)]);
+    }
+    if range.is_empty() {
+        let position = layout.position_for_index(range.start)?;
+        return Some(vec![line_fragment_bounds(position, position, line_height)]);
+    }
+
+    let mut fragments: Vec<Bounds<Pixels>> = Vec::new();
+    let mut paragraph_start = 0;
+    let mut paragraph_y = layout.bounds().origin.y;
+    for paragraph in layout.line_layouts() {
+        let paragraph_end = paragraph_start + paragraph.len();
+        let mut row_starts = vec![0];
+        for boundary in paragraph.wrap_boundaries() {
+            let glyph = &paragraph.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
+            if glyph.index > *row_starts.last().unwrap() && glyph.index < paragraph.len() {
+                row_starts.push(glyph.index);
+            }
+        }
+        row_starts.push(paragraph.len());
+
+        for (row_index, row) in row_starts.windows(2).enumerate() {
+            let row_start = row[0];
+            let row_end = row[1];
+            let selected_start = range.start.max(paragraph_start + row_start);
+            let selected_end = range.end.min(paragraph_start + row_end);
+            if selected_start >= selected_end {
+                continue;
+            }
+            let row_origin = gpui::point(
+                layout.bounds().origin.x,
+                paragraph_y + line_height * row_index,
+            );
+            let row_start_x = paragraph.unwrapped_layout.x_for_index(row_start);
+            let start = gpui::point(
+                row_origin.x
+                    + paragraph
+                        .unwrapped_layout
+                        .x_for_index(selected_start - paragraph_start)
+                    - row_start_x,
+                row_origin.y,
+            );
+            let end = gpui::point(
+                row_origin.x
+                    + paragraph
+                        .unwrapped_layout
+                        .x_for_index(selected_end - paragraph_start)
+                    - row_start_x,
+                row_origin.y,
+            );
+            fragments.push(line_fragment_bounds(start, end, line_height));
+        }
+
+        let has_newline = paragraph_end < text.len();
+        if has_newline && range.start <= paragraph_end && range.end > paragraph_end {
+            let row_index = row_starts.len().saturating_sub(2);
+            let row_start = *row_starts.get(row_index).unwrap_or(&0);
+            let x = layout.bounds().origin.x
+                + paragraph.unwrapped_layout.x_for_index(paragraph.len())
+                - paragraph.unwrapped_layout.x_for_index(row_start);
+            let y = paragraph_y + line_height * row_index;
+            if let Some(fragment) = fragments
+                .iter_mut()
+                .rev()
+                .find(|fragment| fragment.origin.y == y)
+            {
+                fragment.size.width += px(1.);
+            } else {
+                let end = gpui::point(x + px(1.), y);
+                let start = gpui::point(x, y);
+                fragments.push(line_fragment_bounds(start, end, line_height));
+            }
+        }
+
+        paragraph_y += paragraph.size(line_height).height;
+        paragraph_start = paragraph_end + usize::from(has_newline);
+    }
+
+    Some(fragments)
+}
+
+fn preview_index_for_point(
+    draft: &MarkdownDraft,
+    layout: &TextLayout,
+    point: gpui::Point<Pixels>,
+) -> Option<usize> {
+    let preview = layout.text();
+    let byte_offset = match layout.index_for_position(point) {
+        Ok(index) | Err(index) => index.min(preview.len()),
+    };
+    if !preview.is_char_boundary(byte_offset) {
+        return None;
+    }
+    draft.byte_offset_to_utf16(byte_offset).ok()
+}
+
+impl OfflineShell {
+    fn preview_utf16_range(&self) -> Range<usize> {
+        0..self.preview_layout.text().encode_utf16().count()
+    }
+
+    fn preview_byte_range(&self, range_utf16: Range<usize>) -> Option<Range<usize>> {
+        preview_byte_range(&self.draft, &self.preview_layout, range_utf16)
+    }
+
+    fn preview_bounds_for_range(&self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
+        preview_bounds_for_range(&self.draft, &self.preview_layout, range_utf16)?
+            .into_iter()
+            .next()
+    }
+
+    fn preview_selection_bounds_for_range(&self, range_utf16: Range<usize>) -> Vec<Bounds<Pixels>> {
+        preview_bounds_for_range(&self.draft, &self.preview_layout, range_utf16).unwrap_or_default()
+    }
+
+    fn preview_index_for_point(&self, point: gpui::Point<Pixels>) -> Option<usize> {
+        preview_index_for_point(&self.draft, &self.preview_layout, point)
+    }
+}
+
+impl EntityInputHandler for OfflineShell {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let preview_end = self.preview_utf16_range().end;
+        if range.start > preview_end {
+            return None;
+        }
+        let bounded_range = range.start..range.end.min(preview_end);
+        let (actual, text) = native_text_for_range(&self.draft, bounded_range).ok()?;
+        *adjusted_range = Some(actual);
+        Some(text)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let range = self.draft.selection_utf16();
+        self.preview_byte_range(range.clone())?;
+        Some(UTF16Selection {
+            range,
+            reversed: self.draft.selection_reversed(),
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.draft
+            .marked_range_utf16()
+            .filter(|range| self.preview_byte_range(range.clone()).is_some())
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.unmark_text();
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range.unwrap_or_else(|| self.draft.selection_utf16());
+        if self.preview_byte_range(range.clone()).is_some()
+            && replace_native_text(&mut self.draft, Some(range), text).is_ok()
+        {
+            window.notify_text_input_changed(&self.focus_handle);
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range.unwrap_or_else(|| self.draft.selection_utf16());
+        if self.preview_byte_range(range.clone()).is_some()
+            && replace_and_mark_native_text(
+                &mut self.draft,
+                Some(range),
+                new_text,
+                new_selected_range,
+            )
+            .is_ok()
+        {
+            window.notify_text_input_changed(&self.focus_handle);
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        self.preview_bounds_for_range(range_utf16)
+    }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        self.preview_selection_bounds_for_range(range_utf16)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: gpui::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        self.preview_index_for_point(point)
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preview_byte_range(range_utf16.clone()).is_some()
+            && self.draft.set_selection_utf16(range_utf16).is_ok()
+        {
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.draft.as_markdown().encode_utf16().count())
+    }
+
+    fn text_input_editable_range(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        Some(self.preview_utf16_range())
+    }
+}
 
 impl Render for OfflineShell {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let focus_handle = self.focus_handle.clone();
+        let source = self
+            .draft
+            .text_for_utf16_range(
+                0..self.draft.as_markdown().encode_utf16().count(),
+                MAX_NATIVE_TEXT_QUERY_BYTES,
+            )
+            .expect("whole draft range is valid")
+            .1
+            .to_owned();
+        let rendered_source = StyledText::new(source.clone());
+        self.preview_layout = rendered_source.layout().clone();
         div()
             .size_full()
             .flex()
@@ -22,7 +408,12 @@ impl Render for OfflineShell {
             .bg(rgb(CANVAS))
             .text_color(rgb(TEXT))
             .child(title_bar())
-            .child(div().flex_1().flex().child(sidebar()).child(workspace()))
+            .child(div().flex_1().flex().child(sidebar()).child(workspace(
+                view,
+                focus_handle,
+                source,
+                rendered_source,
+            )))
             .child(status_bar())
     }
 }
@@ -156,7 +547,12 @@ fn nav_item(glyph: &'static str, label: &'static str, selected: bool) -> impl In
         .child(div().text_size(px(12.)).child(label))
 }
 
-fn workspace() -> impl IntoElement {
+fn workspace(
+    view: Entity<OfflineShell>,
+    focus_handle: FocusHandle,
+    source: String,
+    rendered_source: StyledText,
+) -> impl IntoElement {
     div()
         .flex_1()
         .h_full()
@@ -166,23 +562,9 @@ fn workspace() -> impl IntoElement {
         .p_6()
         .child(
             div()
-                .w(px(470.))
+                .w(px(560.))
                 .flex()
                 .flex_col()
-                .items_center()
-                .child(
-                    div()
-                        .w(px(64.))
-                        .h(px(64.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(rgb(SURFACE_HIGHLIGHT))
-                        .text_color(rgb(ACCENT))
-                        .text_size(px(26.))
-                        .child("✳"),
-                )
-                .child(div().h(px(24.)))
                 .child(
                     div()
                         .font_weight(FontWeight(600.))
@@ -194,36 +576,93 @@ fn workspace() -> impl IntoElement {
                     div()
                         .text_color(rgb(MUTED))
                         .text_size(px(14.))
-                        .child("Your private Markdown workspace will live here."),
+                        .child("A small, local Markdown draft. Click the source area to edit."),
                 )
-                .child(div().h(px(6.)))
+                .child(div().h(px(22.)))
                 .child(
                     div()
-                        .text_color(rgb(MUTED))
-                        .text_size(px(14.))
-                        .child("The first document flow is still being built."),
-                )
-                .child(div().h(px(28.)))
-                .child(
-                    div()
+                        .id("markdown-source-editor")
+                        .role(Role::TextInput)
+                        .accessibility_id("markdown-source-editor")
+                        .aria_label("Markdown source editor")
+                        .aria_description("Edits the visible bounded Markdown source preview.")
+                        .aria_value(source.clone())
+                        .relative()
+                        .track_focus(&focus_handle)
+                        .on_key_down({
+                            let keyboard_view = view.clone();
+                            let keyboard_focus = focus_handle.clone();
+                            move |event, window, cx| {
+                                let stroke = &event.keystroke;
+                                let modifiers = stroke.modifiers;
+                                if modifiers.control
+                                    || modifiers.alt
+                                    || modifiers.platform
+                                    || modifiers.function
+                                {
+                                    return;
+                                }
+                                let key = stroke.key.as_str();
+                                let changed = keyboard_view.update(cx, |shell, cx| {
+                                    let handled = apply_navigation_key(
+                                        &mut shell.draft,
+                                        key,
+                                        modifiers.shift,
+                                    );
+                                    if handled {
+                                        cx.notify();
+                                    }
+                                    handled
+                                });
+                                if changed {
+                                    window.notify_text_selection_changed(&keyboard_focus);
+                                    cx.stop_propagation();
+                                }
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Left, {
+                            let focus_handle = focus_handle.clone();
+                            let click_view = view.clone();
+                            move |event, window, cx| {
+                                window.focus(&focus_handle, cx);
+                                let caret = click_view
+                                    .read(cx)
+                                    .preview_index_for_point(event.position)
+                                    .unwrap_or(0);
+                                click_view.update(cx, |shell, cx| {
+                                    let _ = shell.draft.set_selection_utf16(caret..caret);
+                                    cx.notify();
+                                });
+                                window.request_virtual_keyboard();
+                                window.notify_text_selection_changed(&focus_handle);
+                            }
+                        })
+                        .w_full()
+                        .min_h(px(220.))
                         .p_4()
                         .bg(rgb(SURFACE))
                         .border_1()
                         .border_color(rgb(LINE))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(ACCENT))
-                                .font_weight(FontWeight(600.))
-                                .child("SHELL PREVIEW"),
-                        )
-                        .child(div().h(px(7.)))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(MUTED))
-                                .child("No files are opened or written by this preview."),
-                        ),
+                        .text_size(px(14.))
+                        .text_color(rgb(TEXT))
+                        .child(rendered_source)
+                        .child(div().absolute().inset_0().child(canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, cx| {
+                                window.handle_input(
+                                    &focus_handle,
+                                    ElementInputHandler::new(bounds, view),
+                                    cx,
+                                );
+                            },
+                        ))),
+                )
+                .child(div().h(px(10.)))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(MUTED))
+                        .child("Source preview: first 4 KiB · draft cap: 64 KiB · no file I/O"),
                 ),
         )
 }
@@ -245,11 +684,184 @@ fn status_bar() -> impl IntoElement {
         .child(div().child("Preview build"))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, point, size};
+
+    fn laid_out_text(cx: &mut TestAppContext, text: String, width: Pixels) -> TextLayout {
+        let cx = cx.add_empty_window();
+        let styled_text = StyledText::new(text);
+        let layout = styled_text.layout().clone();
+        cx.draw(point(px(0.), px(0.)), size(width, px(400.)), |_, _| {
+            div().w(width).text_size(px(14.)).child(styled_text)
+        });
+        layout
+    }
+
+    #[test]
+    fn layout_geometry_returns_a_fragment_for_each_wrapped_row() {
+        let mut cx = TestAppContext::single();
+        let text = "alpha beta gamma delta";
+        let layout = laid_out_text(&mut cx, text.to_owned(), px(72.));
+        let wrapped = layout.line_layouts();
+        let row_count = wrapped[0].wrap_boundaries().len() + 1;
+        assert!(row_count > 1, "test text must wrap in the GPUI layout");
+
+        let draft = MarkdownDraft::from_markdown(text).unwrap();
+        let bounds =
+            preview_bounds_for_range(&draft, &layout, 0..text.encode_utf16().count()).unwrap();
+        assert_eq!(bounds.len(), row_count);
+        assert!(bounds.iter().all(|bound| bound.size.width > px(0.)));
+        assert!(
+            bounds
+                .windows(2)
+                .all(|pair| pair[0].origin.y < pair[1].origin.y)
+        );
+    }
+
+    #[test]
+    fn layout_geometry_handles_newlines_empty_text_and_unicode() {
+        let mut cx = TestAppContext::single();
+        let text = "first\nsecond🙂";
+        let layout = laid_out_text(&mut cx, text.to_owned(), px(400.));
+        let draft = MarkdownDraft::from_markdown(text).unwrap();
+        let bounds =
+            preview_bounds_for_range(&draft, &layout, 0..text.encode_utf16().count()).unwrap();
+        assert_eq!(bounds.len(), 2);
+        assert!(bounds[0].origin.y < bounds[1].origin.y);
+
+        let newline_bounds = preview_bounds_for_range(&draft, &layout, 5..6).unwrap();
+        assert_eq!(newline_bounds.len(), 1);
+        assert!(newline_bounds[0].size.width >= px(1.));
+
+        let unicode = "A🙂e\u{301}Z";
+        let unicode_layout = laid_out_text(&mut cx, unicode.to_owned(), px(400.));
+        let unicode_draft = MarkdownDraft::from_markdown(unicode).unwrap();
+        assert!(preview_bounds_for_range(&unicode_draft, &unicode_layout, 1..3).is_some());
+        assert!(preview_bounds_for_range(&unicode_draft, &unicode_layout, 4..5).is_some());
+        let after_emoji = unicode_layout.position_for_index("A🙂".len()).unwrap();
+        assert_eq!(
+            preview_index_for_point(&unicode_draft, &unicode_layout, after_emoji),
+            Some(3)
+        );
+
+        let empty_layout = laid_out_text(&mut cx, String::new(), px(400.));
+        let empty_draft = MarkdownDraft::from_markdown("").unwrap();
+        let empty_bounds = preview_bounds_for_range(&empty_draft, &empty_layout, 0..0).unwrap();
+        assert_eq!(empty_bounds.len(), 1);
+        assert!(empty_bounds[0].size.width >= px(1.));
+    }
+
+    #[test]
+    fn layout_geometry_rejects_ranges_beyond_the_shaped_preview() {
+        let mut cx = TestAppContext::single();
+        let full = format!("{}outside", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES));
+        let draft = MarkdownDraft::from_markdown(&full).unwrap();
+        let (_, preview) = draft
+            .text_for_utf16_range(0..full.encode_utf16().count(), MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap();
+        let layout = laid_out_text(&mut cx, preview.to_owned(), px(360.));
+        let end = preview.encode_utf16().count();
+        assert!(preview_byte_range(&draft, &layout, end..end).is_some());
+        assert!(preview_byte_range(&draft, &layout, end..end + 1).is_none());
+        assert!(preview_bounds_for_range(&draft, &layout, end..end + 1).is_none());
+    }
+
+    #[test]
+    fn native_adapter_caps_text_queries_and_preserves_utf16_adjustment() {
+        let full = "x".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
+        let draft = MarkdownDraft::from_markdown(&full).unwrap();
+        let (actual, text) =
+            native_text_for_range(&draft, 0..holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES)
+                .unwrap();
+        assert_eq!(text.len(), MAX_NATIVE_TEXT_QUERY_BYTES);
+        assert_eq!(actual, 0..MAX_NATIVE_TEXT_QUERY_BYTES);
+    }
+
+    #[test]
+    fn native_adapter_routes_selection_replacement_and_ime_composition() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
+        let (actual, text) = native_text_for_range(&draft, 1..3).unwrap();
+        assert_eq!(actual, 1..3);
+        assert_eq!(text, "🙂");
+
+        draft.set_selection_utf16(1..3).unwrap();
+        replace_native_text(&mut draft, None, "é").unwrap();
+        assert_eq!(draft.as_markdown(), "AéZ");
+        assert_eq!(draft.selection_utf16(), 2..2);
+
+        replace_and_mark_native_text(&mut draft, Some(1..2), "かな🙂", Some(2..4)).unwrap();
+        assert_eq!(draft.as_markdown(), "Aかな🙂Z");
+        assert_eq!(draft.marked_range_utf16(), Some(1..5));
+        assert_eq!(draft.selection_utf16(), 3..5);
+    }
+
+    #[test]
+    fn native_keyboard_navigation_keeps_reversed_utf16_selection_direction() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂e\u{301}Z").unwrap();
+        assert!(apply_navigation_key(&mut draft, "left", false));
+        assert_eq!(draft.selection_utf16(), 5..5);
+        assert!(apply_navigation_key(&mut draft, "left", true));
+        assert_eq!(draft.selection_utf16(), 3..5);
+        assert!(draft.selection_reversed());
+        assert_eq!(draft.selection_head_utf16(), 3);
+
+        assert!(apply_navigation_key(&mut draft, "right", true));
+        assert_eq!(draft.selection_utf16(), 5..5);
+        assert!(!draft.selection_reversed());
+        assert!(apply_navigation_key(&mut draft, "right", true));
+        assert_eq!(draft.selection_utf16(), 5..6);
+        assert!(!draft.selection_reversed());
+        assert!(!apply_navigation_key(&mut draft, "up", false));
+    }
+
+    #[test]
+    fn native_adapter_rejects_edits_past_the_rendered_preview_limit() {
+        let full = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
+        let mut draft = MarkdownDraft::from_markdown(&full).unwrap();
+        draft
+            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap();
+        assert_eq!(
+            replace_native_text(&mut draft, None, "y"),
+            Err(DraftError::ExceedsLimit)
+        );
+        assert_eq!(draft.as_markdown(), full);
+        assert_eq!(
+            draft.selection_utf16(),
+            MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES
+        );
+    }
+
+    #[test]
+    fn native_adapter_rejects_over_limit_replacements_atomically() {
+        let full = "x".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
+        let mut draft = MarkdownDraft::from_markdown(&full).unwrap();
+        draft.set_selection_utf16(0..0).unwrap();
+        assert_eq!(
+            replace_native_text(&mut draft, Some(0..0), "y"),
+            Err(DraftError::ExceedsLimit)
+        );
+        assert_eq!(draft.len_bytes(), full.len());
+        assert_eq!(draft.selection_utf16(), 0..0);
+    }
+}
+
 fn main() {
     let platform = gpui_linux::current_platform(false);
     Application::with_platform(platform).run(|cx: &mut App| {
         let window = cx
-            .open_window(WindowOptions::default(), |_, cx| cx.new(|_| OfflineShell))
+            .open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| OfflineShell {
+                    draft: MarkdownDraft::from_markdown(
+                        "# Your notes\\n\\nClick here and start typing in Markdown.",
+                    )
+                    .expect("sample draft is below the fixed byte limit"),
+                    focus_handle: cx.focus_handle(),
+                    preview_layout: TextLayout::default(),
+                })
+            })
             .expect("failed to open the Holonomy shell window");
 
         if std::env::var_os("HOLONOMY_SMOKE_TEST").is_some() {
