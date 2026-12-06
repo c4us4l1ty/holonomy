@@ -85,7 +85,7 @@ export WAYLAND_DISPLAY=${compositor_socket##*/}
 
 mkfifo "$work_dir/ime-control"
 exec 3<>"$work_dir/ime-control"
-"$work_dir/wayland-ime" <&3 >"$ime_log" 2>&1 &
+HOLONOMY_WAYLAND_DIAGNOSTICS=1 "$work_dir/wayland-ime" <&3 >"$ime_log" 2>&1 &
 ime_pid=$!
 for _ in {1..100}; do
     grep -Fq VK_READY "$ime_log" 2>/dev/null && break

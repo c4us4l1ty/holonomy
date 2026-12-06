@@ -87,6 +87,9 @@ static const struct zwp_input_method_v2_listener input_method_listener = {
 static void registry_global(void *data, struct wl_registry *registry, uint32_t name,
                             const char *interface, uint32_t version) {
     struct ime_state *state = data;
+    if (getenv("HOLONOMY_WAYLAND_DIAGNOSTICS")) {
+        fprintf(stderr, "WAYLAND_GLOBAL %s version=%u\n", interface, version);
+    }
     if (strcmp(interface, wl_seat_interface.name) == 0 && !state->seat) {
         state->seat = wl_registry_bind(registry, name, &wl_seat_interface,
                                        version < 7 ? version : 7);
@@ -199,7 +202,7 @@ int main(void) {
     }
     struct wl_registry *registry = wl_display_get_registry(state.display);
     wl_registry_add_listener(registry, &registry_listener, &state);
-    for (int attempt = 0; attempt < 50; attempt++) {
+    for (int attempt = 0; attempt < 150; attempt++) {
         if (wl_display_roundtrip(state.display) < 0) {
             break;
         }
