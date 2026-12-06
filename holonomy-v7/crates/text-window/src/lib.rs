@@ -189,6 +189,40 @@ impl MarkdownDraft {
         self.set_selection_bytes(anchor.min(target)..anchor.max(target), target < anchor);
     }
 
+    /// Delete the selected text or the preceding extended grapheme cluster.
+    ///
+    /// If the caret is inside a grapheme cluster, the whole cluster is deleted.
+    /// Returns `false` when there is no preceding text to remove.
+    pub fn delete_backward(&mut self) -> Result<bool, DraftError> {
+        let range = if self.selection.is_empty() {
+            deletion_range_at(&self.source, self.selection_head_byte(), true)
+        } else {
+            self.selection.clone()
+        };
+        if range.is_empty() {
+            return Ok(false);
+        }
+        self.replace_range(range, "")?;
+        Ok(true)
+    }
+
+    /// Delete the selected text or the following extended grapheme cluster.
+    ///
+    /// If the caret is inside a grapheme cluster, the whole cluster is deleted.
+    /// Returns `false` when there is no following text to remove.
+    pub fn delete_forward(&mut self) -> Result<bool, DraftError> {
+        let range = if self.selection.is_empty() {
+            deletion_range_at(&self.source, self.selection_head_byte(), false)
+        } else {
+            self.selection.clone()
+        };
+        if range.is_empty() {
+            return Ok(false);
+        }
+        self.replace_range(range, "")?;
+        Ok(true)
+    }
+
     /// Borrow at most `max_bytes` from a requested native UTF-16 range.
     ///
     /// Returns the actual UTF-16 range alongside the borrowed text. The caller
@@ -341,6 +375,22 @@ fn adjacent_grapheme_boundary(text: &str, byte_offset: usize, forward: bool) -> 
             .filter(|boundary| *boundary < byte_offset)
             .max()
             .unwrap_or(0)
+    }
+}
+
+fn deletion_range_at(text: &str, byte_offset: usize, backward: bool) -> Range<usize> {
+    let previous = adjacent_grapheme_boundary(text, byte_offset, false);
+    let next = adjacent_grapheme_boundary(text, byte_offset, true);
+    let at_boundary = byte_offset == 0
+        || byte_offset == text.len()
+        || text.grapheme_indices(true).any(|(boundary, _)| boundary == byte_offset);
+
+    if !at_boundary {
+        previous..next
+    } else if backward {
+        previous..byte_offset
+    } else {
+        byte_offset..next
     }
 }
 
@@ -577,6 +627,33 @@ mod tests {
         assert_eq!(draft.selection_utf16(), 0..0);
         draft.move_selection_by_grapheme(false, false);
         assert_eq!(draft.selection_utf16(), 0..0);
+    }
+
+    #[test]
+    fn grapheme_deletion_handles_edges_partial_clusters_and_selections() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂e\u{301}Z").unwrap();
+        assert!(draft.delete_backward().unwrap());
+        assert_eq!(draft.as_markdown(), "A🙂e\u{301}");
+        assert!(draft.delete_backward().unwrap());
+        assert_eq!(draft.as_markdown(), "A🙂");
+        assert!(draft.delete_backward().unwrap());
+        assert_eq!(draft.as_markdown(), "A");
+        assert!(draft.delete_backward().unwrap());
+        assert_eq!(draft.as_markdown(), "");
+        assert!(!draft.delete_backward().unwrap());
+        assert!(!draft.delete_forward().unwrap());
+
+        let mut draft = MarkdownDraft::from_markdown("A🙂e\u{301}Z").unwrap();
+        draft.set_selection_utf16(4..4).unwrap();
+        assert!(draft.delete_backward().unwrap());
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.selection_utf16(), 3..3);
+
+        let mut draft = MarkdownDraft::from_markdown("A🙂e\u{301}Z").unwrap();
+        draft.set_selection_utf16_oriented(1..3, true).unwrap();
+        assert!(draft.delete_forward().unwrap());
+        assert_eq!(draft.as_markdown(), "Ae\u{301}Z");
+        assert_eq!(draft.selection_utf16(), 1..1);
     }
 
     #[test]

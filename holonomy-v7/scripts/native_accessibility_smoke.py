@@ -297,8 +297,27 @@ def main() -> int:
             if not any(EXPECTED_MULTILINE_TEXT in value for _, value in multiline_tree):
                 raise AssertionError("AT-SPI tree does not preserve the native multiline value")
 
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "BackSpace"], check=True)
+            wait_for(
+                lambda: editor.queryText().getText(0, -1) == EXPECTED_UPDATED_TEXT,
+                10,
+                "AT-SPI backward deletion of the final newline",
+            )
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Home"], check=True)
+            wait_for(
+                lambda: text_selection_state(editor) == (0, None, 0),
+                5,
+                "native caret placement before forward deletion",
+            )
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Delete"], check=True)
+            wait_for(
+                lambda: editor.queryText().getText(0, -1) == EXPECTED_UPDATED_TEXT[1:],
+                10,
+                "AT-SPI forward deletion of the first grapheme",
+            )
+
             print(
-                "PASS: AT-SPI exposes the focused editor, native value update, forward/reversed selection, and multiline text"
+                "PASS: AT-SPI exposes focused text editing, forward/reversed selection, multiline edits, and backward/forward deletion"
             )
             print(
                 f"AT-SPI role: {role}; matching value nodes: "

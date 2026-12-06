@@ -34,6 +34,24 @@ fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> b
     true
 }
 
+fn apply_deletion_key(draft: &mut MarkdownDraft, key: &str) -> Option<bool> {
+    if key.eq_ignore_ascii_case("backspace") {
+        Some(
+            draft
+                .delete_backward()
+                .expect("draft selection is always a valid deletion range"),
+        )
+    } else if key.eq_ignore_ascii_case("delete") {
+        Some(
+            draft
+                .delete_forward()
+                .expect("draft selection is always a valid deletion range"),
+        )
+    } else {
+        None
+    }
+}
+
 fn accessibility_preview_range(draft: &MarkdownDraft) -> Range<usize> {
     let source_len = draft.as_markdown().encode_utf16().count();
     draft
@@ -704,21 +722,31 @@ fn workspace(
                                     || key.eq_ignore_ascii_case("return");
                                 let (handled, text_changed) =
                                     keyboard_view.update(cx, |shell, cx| {
-                                        if is_enter && shell.draft.marked_range_utf16().is_none() {
-                                            let selection = shell.draft.selection_utf16();
-                                            let changed = shell
-                                                .preview_byte_range(selection.clone())
-                                                .is_some()
-                                                && replace_native_text(
-                                                    &mut shell.draft,
-                                                    Some(selection),
-                                                    "\n",
-                                                )
-                                                .is_ok();
-                                            if changed {
-                                                cx.notify();
+                                        if shell.draft.marked_range_utf16().is_none() {
+                                            if is_enter {
+                                                let selection = shell.draft.selection_utf16();
+                                                let changed = shell
+                                                    .preview_byte_range(selection.clone())
+                                                    .is_some()
+                                                    && replace_native_text(
+                                                        &mut shell.draft,
+                                                        Some(selection),
+                                                        "\n",
+                                                    )
+                                                    .is_ok();
+                                                if changed {
+                                                    cx.notify();
+                                                }
+                                                return (true, changed);
                                             }
-                                            return (true, changed);
+                                            if let Some(changed) =
+                                                apply_deletion_key(&mut shell.draft, key)
+                                            {
+                                                if changed {
+                                                    cx.notify();
+                                                }
+                                                return (true, changed);
+                                            }
                                         }
 
                                         let handled = apply_navigation_key(
@@ -1232,6 +1260,25 @@ mod tests {
         assert_eq!(draft.as_markdown(), "A🙂Z仮名");
         assert_eq!(draft.marked_range_utf16(), None);
         assert_eq!(draft.selection_utf16(), 6..6);
+    }
+
+    #[test]
+    fn native_keyboard_deletion_removes_graphemes_and_selected_ranges() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂e\u{301}Z").unwrap();
+        assert_eq!(apply_deletion_key(&mut draft, "backspace"), Some(true));
+        assert_eq!(draft.as_markdown(), "A🙂e\u{301}");
+        assert_eq!(apply_deletion_key(&mut draft, "Backspace"), Some(true));
+        assert_eq!(draft.as_markdown(), "A🙂");
+
+        draft.set_selection_utf16(1..3).unwrap();
+        assert_eq!(apply_deletion_key(&mut draft, "delete"), Some(true));
+        assert_eq!(draft.as_markdown(), "A");
+        assert_eq!(draft.selection_utf16(), 1..1);
+
+        assert_eq!(apply_deletion_key(&mut draft, "delete"), Some(true));
+        assert_eq!(draft.as_markdown(), "");
+        assert_eq!(apply_deletion_key(&mut draft, "delete"), Some(false));
+        assert_eq!(apply_deletion_key(&mut draft, "unknown"), None);
     }
 
     #[test]
