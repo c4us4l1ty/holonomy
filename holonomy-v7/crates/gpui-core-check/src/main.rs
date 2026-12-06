@@ -666,7 +666,7 @@ mod tests {
     fn layout_geometry_returns_a_fragment_for_each_wrapped_row() {
         let mut cx = TestAppContext::single();
         let text = "alpha beta gamma delta";
-        let layout = laid_out_text(cx, text.to_owned(), px(72.));
+        let layout = laid_out_text(&mut cx, text.to_owned(), px(72.));
         let wrapped = layout.line_layouts();
         let row_count = wrapped[0].wrap_boundaries().len() + 1;
         assert!(row_count > 1, "test text must wrap in the GPUI layout");
@@ -687,7 +687,7 @@ mod tests {
     fn layout_geometry_handles_newlines_empty_text_and_unicode() {
         let mut cx = TestAppContext::single();
         let text = "first\nsecond🙂";
-        let layout = laid_out_text(cx, text.to_owned(), px(400.));
+        let layout = laid_out_text(&mut cx, text.to_owned(), px(400.));
         let draft = MarkdownDraft::from_markdown(text).unwrap();
         let bounds =
             preview_bounds_for_range(&draft, &layout, 0..text.encode_utf16().count()).unwrap();
@@ -699,7 +699,7 @@ mod tests {
         assert!(newline_bounds[0].size.width >= px(1.));
 
         let unicode = "A🙂e\u{301}Z";
-        let unicode_layout = laid_out_text(cx, unicode.to_owned(), px(400.));
+        let unicode_layout = laid_out_text(&mut cx, unicode.to_owned(), px(400.));
         let unicode_draft = MarkdownDraft::from_markdown(unicode).unwrap();
         assert!(preview_bounds_for_range(&unicode_draft, &unicode_layout, 1..3).is_some());
         assert!(preview_bounds_for_range(&unicode_draft, &unicode_layout, 4..5).is_some());
@@ -709,7 +709,7 @@ mod tests {
             Some(3)
         );
 
-        let empty_layout = laid_out_text(cx, String::new(), px(400.));
+        let empty_layout = laid_out_text(&mut cx, String::new(), px(400.));
         let empty_draft = MarkdownDraft::from_markdown("").unwrap();
         let empty_bounds = preview_bounds_for_range(&empty_draft, &empty_layout, 0..0).unwrap();
         assert_eq!(empty_bounds.len(), 1);
@@ -724,7 +724,7 @@ mod tests {
         let (_, preview) = draft
             .text_for_utf16_range(0..full.encode_utf16().count(), MAX_NATIVE_TEXT_QUERY_BYTES)
             .unwrap();
-        let layout = laid_out_text(cx, preview.to_owned(), px(360.));
+        let layout = laid_out_text(&mut cx, preview.to_owned(), px(360.));
         let end = preview.encode_utf16().count();
         assert!(preview_byte_range(&draft, &layout, end..end).is_some());
         assert!(preview_byte_range(&draft, &layout, end..end + 1).is_none());
