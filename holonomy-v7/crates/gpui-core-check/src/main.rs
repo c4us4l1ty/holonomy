@@ -964,7 +964,11 @@ mod tests {
         let mixed_bounds =
             preview_bounds_for_range(&mixed_draft, &mixed_layout, mixed_range).unwrap();
         assert!(!mixed_bounds.is_empty());
-        assert!(mixed_bounds.iter().all(|bounds| bounds.size.height > px(0.)));
+        assert!(
+            mixed_bounds
+                .iter()
+                .all(|bounds| bounds.size.height > px(0.))
+        );
     }
 
     #[test]
