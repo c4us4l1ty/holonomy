@@ -83,43 +83,145 @@ fn line_fragment_bounds(
     )
 }
 
+fn preview_byte_range(
+    draft: &MarkdownDraft,
+    layout: &TextLayout,
+    range_utf16: Range<usize>,
+) -> Option<Range<usize>> {
+    let preview = layout.text();
+    if range_utf16.end > preview.encode_utf16().count() {
+        return None;
+    }
+    let range_bytes = draft.utf16_range_to_bytes(range_utf16).ok()?;
+    (range_bytes.end <= preview.len()).then_some(range_bytes)
+}
+
+fn preview_bounds_for_range(
+    draft: &MarkdownDraft,
+    layout: &TextLayout,
+    range_utf16: Range<usize>,
+) -> Option<Vec<Bounds<Pixels>>> {
+    let range = preview_byte_range(draft, layout, range_utf16)?;
+    let text = layout.text();
+    let line_height = layout.line_height();
+    if text.is_empty() {
+        let origin = layout.bounds().origin;
+        return Some(vec![line_fragment_bounds(origin, origin, line_height)]);
+    }
+    if range.is_empty() {
+        let position = layout.position_for_index(range.start)?;
+        return Some(vec![line_fragment_bounds(position, position, line_height)]);
+    }
+
+    let mut fragments: Vec<Bounds<Pixels>> = Vec::new();
+    let mut paragraph_start = 0;
+    let mut paragraph_y = layout.bounds().origin.y;
+    for paragraph in layout.line_layouts() {
+        let paragraph_end = paragraph_start + paragraph.len();
+        let mut row_starts = vec![0];
+        for boundary in paragraph.wrap_boundaries() {
+            let glyph = &paragraph.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
+            if glyph.index > *row_starts.last().unwrap() && glyph.index < paragraph.len() {
+                row_starts.push(glyph.index);
+            }
+        }
+        row_starts.push(paragraph.len());
+
+        for (row_index, row) in row_starts.windows(2).enumerate() {
+            let row_start = row[0];
+            let row_end = row[1];
+            let selected_start = range.start.max(paragraph_start + row_start);
+            let selected_end = range.end.min(paragraph_start + row_end);
+            if selected_start >= selected_end {
+                continue;
+            }
+            let row_origin = gpui::point(
+                layout.bounds().origin.x,
+                paragraph_y + line_height * row_index,
+            );
+            let row_start_x = paragraph
+                .unwrapped_layout
+                .x_for_index(row_start);
+            let start = gpui::point(
+                row_origin.x
+                    + paragraph
+                        .unwrapped_layout
+                        .x_for_index(selected_start - paragraph_start)
+                    - row_start_x,
+                row_origin.y,
+            );
+            let end = gpui::point(
+                row_origin.x
+                    + paragraph
+                        .unwrapped_layout
+                        .x_for_index(selected_end - paragraph_start)
+                    - row_start_x,
+                row_origin.y,
+            );
+            fragments.push(line_fragment_bounds(start, end, line_height));
+        }
+
+        let has_newline = paragraph_end < text.len();
+        if has_newline && range.start <= paragraph_end && range.end > paragraph_end {
+            let row_index = row_starts.len().saturating_sub(2);
+            let row_start = *row_starts.get(row_index).unwrap_or(&0);
+            let x = layout.bounds().origin.x
+                + paragraph.unwrapped_layout.x_for_index(paragraph.len())
+                - paragraph.unwrapped_layout.x_for_index(row_start);
+            let y = paragraph_y + line_height * row_index;
+            if let Some(fragment) = fragments.iter_mut().rev().find(|fragment| fragment.origin.y == y) {
+                fragment.size.width += px(1.);
+            } else {
+                let end = gpui::point(x + px(1.), y);
+                let start = gpui::point(x, y);
+                fragments.push(line_fragment_bounds(start, end, line_height));
+            }
+        }
+
+        paragraph_y += paragraph.size(line_height).height;
+        paragraph_start = paragraph_end + usize::from(has_newline);
+    }
+
+    Some(fragments)
+}
+
+fn preview_index_for_point(
+    draft: &MarkdownDraft,
+    layout: &TextLayout,
+    point: gpui::Point<Pixels>,
+) -> Option<usize> {
+    let preview = layout.text();
+    let byte_offset = match layout.index_for_position(point) {
+        Ok(index) | Err(index) => index.min(preview.len()),
+    };
+    if !preview.is_char_boundary(byte_offset) {
+        return None;
+    }
+    draft.byte_offset_to_utf16(byte_offset).ok()
+}
+
 impl OfflineShell {
     fn preview_utf16_range(&self) -> Range<usize> {
         0..self.preview_layout.text().encode_utf16().count()
     }
 
     fn preview_byte_range(&self, range_utf16: Range<usize>) -> Option<Range<usize>> {
-        let preview = self.preview_layout.text();
-        if range_utf16.end > preview.encode_utf16().count() {
-            return None;
-        }
-        let range_bytes = self.draft.utf16_range_to_bytes(range_utf16).ok()?;
-        (range_bytes.end <= preview.len()).then_some(range_bytes)
+        preview_byte_range(&self.draft, &self.preview_layout, range_utf16)
     }
 
     fn preview_bounds_for_range(&self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
-        let range_bytes = self.preview_byte_range(range_utf16)?;
-        let start = self.preview_layout.position_for_index(range_bytes.start)?;
-        let end = self.preview_layout.position_for_index(range_bytes.end)?;
-        if start.y != end.y {
-            return None;
-        }
-        Some(line_fragment_bounds(
-            start,
-            end,
-            self.preview_layout.line_height(),
-        ))
+        preview_bounds_for_range(&self.draft, &self.preview_layout, range_utf16)?.into_iter().next()
+    }
+
+    fn preview_selection_bounds_for_range(
+        &self,
+        range_utf16: Range<usize>,
+    ) -> Vec<Bounds<Pixels>> {
+        preview_bounds_for_range(&self.draft, &self.preview_layout, range_utf16).unwrap_or_default()
     }
 
     fn preview_index_for_point(&self, point: gpui::Point<Pixels>) -> Option<usize> {
-        let preview = self.preview_layout.text();
-        let byte_offset = match self.preview_layout.index_for_position(point) {
-            Ok(index) | Err(index) => index.min(preview.len()),
-        };
-        if !preview.is_char_boundary(byte_offset) {
-            return None;
-        }
-        self.draft.byte_offset_to_utf16(byte_offset).ok()
+        preview_index_for_point(&self.draft, &self.preview_layout, point)
     }
 }
 
@@ -229,9 +331,7 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
-        self.preview_bounds_for_range(range_utf16)
-            .into_iter()
-            .collect()
+        self.preview_selection_bounds_for_range(range_utf16)
     }
 
     fn character_index_for_point(
@@ -549,6 +649,87 @@ fn status_bar() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{TestAppContext, point, size};
+
+    fn laid_out_text(cx: &mut TestAppContext, text: String, width: Pixels) -> TextLayout {
+        let cx = cx.add_empty_window();
+        let styled_text = StyledText::new(text);
+        let layout = styled_text.layout().clone();
+        cx.draw(point(px(0.), px(0.)), size(width, px(400.)), |_, _| {
+            div().w(width).text_size(px(14.)).child(styled_text)
+        });
+        layout
+    }
+
+    #[gpui::test]
+    fn layout_geometry_returns_a_fragment_for_each_wrapped_row(cx: &mut TestAppContext) {
+        let text = "alpha beta gamma delta";
+        let layout = laid_out_text(cx, text.to_owned(), px(72.));
+        let wrapped = layout.line_layouts();
+        let row_count = wrapped[0].wrap_boundaries().len() + 1;
+        assert!(row_count > 1, "test text must wrap in the GPUI layout");
+
+        let draft = MarkdownDraft::from_markdown(text).unwrap();
+        let bounds = preview_bounds_for_range(
+            &draft,
+            &layout,
+            0..text.encode_utf16().count(),
+        )
+        .unwrap();
+        assert_eq!(bounds.len(), row_count);
+        assert!(bounds.iter().all(|bound| bound.size.width > px(0.)));
+        assert!(bounds.windows(2).all(|pair| pair[0].origin.y < pair[1].origin.y));
+    }
+
+    #[gpui::test]
+    fn layout_geometry_handles_newlines_empty_text_and_unicode(cx: &mut TestAppContext) {
+        let text = "first\nsecond🙂";
+        let layout = laid_out_text(cx, text.to_owned(), px(400.));
+        let draft = MarkdownDraft::from_markdown(text).unwrap();
+        let bounds = preview_bounds_for_range(
+            &draft,
+            &layout,
+            0..text.encode_utf16().count(),
+        )
+        .unwrap();
+        assert_eq!(bounds.len(), 2);
+        assert!(bounds[0].origin.y < bounds[1].origin.y);
+
+        let newline_bounds = preview_bounds_for_range(&draft, &layout, 5..6).unwrap();
+        assert_eq!(newline_bounds.len(), 1);
+        assert!(newline_bounds[0].size.width >= px(1.));
+
+        let unicode = "A🙂e\u{301}Z";
+        let unicode_layout = laid_out_text(cx, unicode.to_owned(), px(400.));
+        let unicode_draft = MarkdownDraft::from_markdown(unicode).unwrap();
+        assert!(preview_bounds_for_range(&unicode_draft, &unicode_layout, 1..3).is_some());
+        assert!(preview_bounds_for_range(&unicode_draft, &unicode_layout, 4..5).is_some());
+        let after_emoji = unicode_layout.position_for_index("A🙂".len()).unwrap();
+        assert_eq!(
+            preview_index_for_point(&unicode_draft, &unicode_layout, after_emoji),
+            Some(3)
+        );
+
+        let empty_layout = laid_out_text(cx, String::new(), px(400.));
+        let empty_draft = MarkdownDraft::from_markdown("").unwrap();
+        let empty_bounds = preview_bounds_for_range(&empty_draft, &empty_layout, 0..0).unwrap();
+        assert_eq!(empty_bounds.len(), 1);
+        assert!(empty_bounds[0].size.width >= px(1.));
+    }
+
+    #[gpui::test]
+    fn layout_geometry_rejects_ranges_beyond_the_shaped_preview(cx: &mut TestAppContext) {
+        let full = format!("{}outside", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES));
+        let draft = MarkdownDraft::from_markdown(&full).unwrap();
+        let (_, preview) = draft
+            .text_for_utf16_range(0..full.encode_utf16().count(), MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap();
+        let layout = laid_out_text(cx, preview.to_owned(), px(360.));
+        let end = preview.encode_utf16().count();
+        assert!(preview_byte_range(&draft, &layout, end..end).is_some());
+        assert!(preview_byte_range(&draft, &layout, end..end + 1).is_none());
+        assert!(preview_bounds_for_range(&draft, &layout, end..end + 1).is_none());
+    }
 
     #[test]
     fn native_adapter_caps_text_queries_and_preserves_utf16_adjustment() {
