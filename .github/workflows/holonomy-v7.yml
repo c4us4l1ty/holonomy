@@ -90,7 +90,10 @@ jobs:
           if linker_errors:
               report = '\n'.join(line[:500] for line in linker_errors[-50:])
           elif re.search(r'test result: FAILED', text):
-              report = '\n'.join(line[:500] for line in lines[-100:])
+              failures = [i for i, line in enumerate(lines) if re.search(r'(?:test .* FAILED|panicked at|assertion failed|test result: FAILED)', line)]
+              selected = sorted({j for i in failures for j in range(max(0, i - 2), min(len(lines), i + 7))})
+              report = '\n'.join(lines[i][:500] for i in selected)
+              report = report[-3500:]
           elif errors:
               selected = sorted({j for i in errors[-30:] for j in range(max(0, i - 1), min(len(lines), i + 3))})
               report = '\n'.join(lines[i][:500] for i in selected)
