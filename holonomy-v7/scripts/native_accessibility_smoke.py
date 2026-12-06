@@ -165,7 +165,10 @@ def main() -> int:
                 raise AssertionError("AT-SPI editor node is not exposed as focused")
 
             initial_tree = collect_tree(pyatspi)
-            initial_matches = [text for _, text in initial_tree if EXPECTED_INITIAL_TEXT in text]
+            initial_marker = (
+                ACCESSIBILITY_LIMIT_PREFIX[:32] if mode == "limit" else EXPECTED_INITIAL_TEXT
+            )
+            initial_matches = [text for _, text in initial_tree if initial_marker in text]
             if not initial_matches:
                 raise AssertionError("AT-SPI tree does not expose the current bounded TextRun value")
 
