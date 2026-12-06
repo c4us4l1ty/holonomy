@@ -43,7 +43,7 @@ stage="replacing the reversed selection"
 xdotool type --clearmodifiers q
 wait_for_marker 'HOLONOMY_NATIVE_TEXT=A🙂qZ'
 stage="starting XKB dead-key composition"
-xdotool key --clearmodifiers apostrophe
+xdotool key --clearmodifiers dead_acute
 stage="checking marked preedit update"
 wait_for_marker 'HOLONOMY_NATIVE_MARKED=A🙂q´Z range=Some(4..5)'
 stage="committing XKB composition"
