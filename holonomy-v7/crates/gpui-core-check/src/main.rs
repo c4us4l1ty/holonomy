@@ -841,6 +841,88 @@ mod tests {
     }
 
     #[test]
+    fn accessibility_tree_updates_value_focus_and_reversed_text_selection() {
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown("A🙂é").unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+        });
+        assert!(cx.simulate_accessibility_activation().is_some());
+
+        let update = cx
+            .accessibility_tree_update()
+            .expect("active accessibility adapter must receive an initial tree");
+        let (input_id, input_node) = update
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == Role::TextInput && node.label() == Some("Markdown source editor")
+            })
+            .expect("tree must contain the labeled Markdown input");
+        assert_eq!(input_node.value(), Some("A🙂é"));
+        let (run_id, text_run) = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextRun)
+            .expect("input tree must contain its bounded text run");
+        assert_eq!(text_run.value(), Some("A🙂é"));
+
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        cx.run_until_parked();
+        let focused_update = cx
+            .accessibility_tree_update()
+            .expect("focused frame must emit an accessibility update");
+        assert_eq!(focused_update.focus, *input_id);
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell
+                    .draft
+                    .set_selection_utf16_oriented(1..3, true)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let selection_update = cx
+            .accessibility_tree_update()
+            .expect("selection change must update the accessibility tree");
+        let input_node = selection_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .map(|(_, node)| node)
+            .expect("selection update must contain the text input");
+        let selection = input_node
+            .text_selection()
+            .expect("text input must expose its text selection");
+        assert_eq!(selection.anchor.node, *run_id);
+        assert_eq!(selection.anchor.character_index, 2);
+        assert_eq!(selection.focus.node, *run_id);
+        assert_eq!(selection.focus.character_index, 1);
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft.replace_range(0..1, "B").unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let value_update = cx
+            .accessibility_tree_update()
+            .expect("content edit must update the accessibility tree");
+        let input_node = value_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .map(|(_, node)| node)
+            .expect("content update must contain the text input");
+        assert_eq!(input_node.value(), Some("B🙂é"));
+    }
+
+    #[test]
     fn accessibility_selection_maps_utf16_orientation_to_text_run_characters() {
         let text = "A🙂é";
         assert_eq!(

@@ -919,6 +919,23 @@ impl VisualTestContext {
         self.cx.test_window(self.window).0.lock().title.clone()
     }
 
+    /// Simulate a screen reader activating the window's accessibility adapter.
+    pub fn simulate_accessibility_activation(&mut self) -> Option<crate::accesskit::TreeUpdate> {
+        let initial_tree = self
+            .cx
+            .test_window(self.window)
+            .simulate_accessibility_activation();
+        self.cx.run_until_parked();
+        initial_tree
+    }
+
+    /// Return the most recent accessibility tree update produced for this window.
+    pub fn accessibility_tree_update(&self) -> Option<crate::accesskit::TreeUpdate> {
+        self.cx
+            .test_window(self.window)
+            .last_accessibility_tree_update()
+    }
+
     /// Read the document path off the window (set by `Window#set_document_path`)
     pub fn document_path(&mut self) -> Option<std::path::PathBuf> {
         self.cx
