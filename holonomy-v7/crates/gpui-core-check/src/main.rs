@@ -99,12 +99,18 @@ fn check_preview_edit_size(
     Ok(())
 }
 
+fn native_replacement_range(draft: &MarkdownDraft, range: Option<Range<usize>>) -> Range<usize> {
+    range
+        .or_else(|| draft.marked_range_utf16())
+        .unwrap_or_else(|| draft.selection_utf16())
+}
+
 fn replace_native_text(
     draft: &mut MarkdownDraft,
     range: Option<Range<usize>>,
     text: &str,
 ) -> Result<(), DraftError> {
-    let range = range.unwrap_or_else(|| draft.selection_utf16());
+    let range = native_replacement_range(draft, range);
     check_preview_edit_size(draft, range.clone(), text)?;
     draft.replace_utf16_range(range, text)
 }
@@ -115,7 +121,7 @@ fn replace_and_mark_native_text(
     text: &str,
     selected_range: Option<Range<usize>>,
 ) -> Result<(), DraftError> {
-    let range = range.unwrap_or_else(|| draft.selection_utf16());
+    let range = native_replacement_range(draft, range);
     let selected_range =
         selected_range.unwrap_or_else(|| text.encode_utf16().count()..text.encode_utf16().count());
     check_preview_edit_size(draft, range.clone(), text)?;
@@ -333,7 +339,7 @@ impl EntityInputHandler for OfflineShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range.unwrap_or_else(|| self.draft.selection_utf16());
+        let range = native_replacement_range(&self.draft, range);
         if self.preview_byte_range(range.clone()).is_some()
             && replace_native_text(&mut self.draft, Some(range), text).is_ok()
         {
@@ -354,7 +360,7 @@ impl EntityInputHandler for OfflineShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range.unwrap_or_else(|| self.draft.selection_utf16());
+        let range = native_replacement_range(&self.draft, range);
         if self.preview_byte_range(range.clone()).is_some()
             && replace_and_mark_native_text(
                 &mut self.draft,
@@ -364,6 +370,13 @@ impl EntityInputHandler for OfflineShell {
             )
             .is_ok()
         {
+            if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
+                println!(
+                    "HOLONOMY_NATIVE_MARKED={} range={:?}",
+                    self.draft.as_markdown(),
+                    self.draft.marked_range_utf16()
+                );
+            }
             window.notify_text_input_changed(&self.focus_handle);
             window.notify_text_selection_changed(&self.focus_handle);
             cx.notify();
@@ -1117,6 +1130,27 @@ mod tests {
         assert_eq!(draft.as_markdown(), "Aかな🙂Z");
         assert_eq!(draft.marked_range_utf16(), Some(1..5));
         assert_eq!(draft.selection_utf16(), 3..5);
+    }
+
+    #[test]
+    fn native_adapter_replaces_marked_text_on_preedit_updates_and_commit() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
+        draft.set_selection_utf16(4..4).unwrap();
+
+        replace_and_mark_native_text(&mut draft, None, "か", None).unwrap();
+        assert_eq!(draft.as_markdown(), "A🙂Zか");
+        assert_eq!(draft.marked_range_utf16(), Some(4..5));
+        assert_eq!(draft.selection_utf16(), 5..5);
+
+        replace_and_mark_native_text(&mut draft, None, "かな🙂", Some(0..2)).unwrap();
+        assert_eq!(draft.as_markdown(), "A🙂Zかな🙂");
+        assert_eq!(draft.marked_range_utf16(), Some(4..8));
+        assert_eq!(draft.selection_utf16(), 4..6);
+
+        replace_native_text(&mut draft, None, "仮名").unwrap();
+        assert_eq!(draft.as_markdown(), "A🙂Z仮名");
+        assert_eq!(draft.marked_range_utf16(), None);
+        assert_eq!(draft.selection_utf16(), 6..6);
     }
 
     #[test]
