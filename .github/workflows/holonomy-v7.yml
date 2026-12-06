@@ -120,7 +120,7 @@ jobs:
           tail -n 80 /tmp/holonomy-smoke.log
           exit 0
       - name: Report Linux frame and syscall audit
-        if: always()
+        if: always() && steps.build-linux-shell.outcome == 'success'
         run: python3 scripts/report_shell_smoke.py /tmp/holonomy-smoke.log /tmp/holonomy-smoke.status /tmp/holonomy-network.trace
       - name: Exercise Wayland text-input-v3 preedit, cancellation, commit, and caret
         run: |
