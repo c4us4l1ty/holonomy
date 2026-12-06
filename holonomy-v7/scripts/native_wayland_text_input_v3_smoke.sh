@@ -93,6 +93,9 @@ wait_for_app_marker() {
 
 stage="waiting for GPUI text-input-v3 activation"
 wait_for_app_marker HOLONOMY_NATIVE_INPUT_READY
+# Register a real wlroots virtual keyboard and deliver a non-text modifier event;
+# this gives the headless seat keyboard focus without changing the draft contents.
+wtype -k Shift_L
 for _ in {1..100}; do
     grep -Fq IME_ACTIVATED "$ime_log" 2>/dev/null && break
     kill -0 "$ime_pid" 2>/dev/null || { cat "$ime_log" >&2; exit 1; }
