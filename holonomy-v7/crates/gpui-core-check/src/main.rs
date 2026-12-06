@@ -1,7 +1,8 @@
 use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, FontWeight, IntoElement, MouseButton, Pixels, Render, UTF16Selection, Window,
+    FocusHandle, FontWeight, IntoElement, MouseButton, Pixels, Render, Role, StyledText,
+    TextLayout, UTF16Selection, Window,
     WindowOptions, canvas, div, px, rgb,
 };
 use holonomy_v7_text_window::{DraftError, MarkdownDraft};
@@ -19,6 +20,7 @@ const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
 struct OfflineShell {
     draft: MarkdownDraft,
     focus_handle: FocusHandle,
+    preview_layout: TextLayout,
 }
 
 fn native_text_for_range(
@@ -50,6 +52,56 @@ fn replace_and_mark_native_text(
     draft.replace_and_mark_utf16_range(range, text, selected_range)
 }
 
+fn line_fragment_bounds(
+    start: gpui::Point<Pixels>,
+    end: gpui::Point<Pixels>,
+    height: Pixels,
+) -> Bounds<Pixels> {
+    let left = start.x.min(end.x);
+    let right = start.x.max(end.x).max(left + px(1.));
+    Bounds::from_corners(gpui::point(left, start.y), gpui::point(right, start.y + height))
+}
+
+impl OfflineShell {
+    fn preview_utf16_range(&self) -> Range<usize> {
+        0..self.preview_layout.text().encode_utf16().count()
+    }
+
+    fn preview_byte_range(&self, range_utf16: Range<usize>) -> Option<Range<usize>> {
+        let preview = self.preview_layout.text();
+        if range_utf16.end > preview.encode_utf16().count() {
+            return None;
+        }
+        let range_bytes = self.draft.utf16_range_to_bytes(range_utf16).ok()?;
+        (range_bytes.end <= preview.len()).then_some(range_bytes)
+    }
+
+    fn preview_bounds_for_range(&self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
+        let range_bytes = self.preview_byte_range(range_utf16)?;
+        let start = self.preview_layout.position_for_index(range_bytes.start)?;
+        let end = self.preview_layout.position_for_index(range_bytes.end)?;
+        if start.y != end.y {
+            return None;
+        }
+        Some(line_fragment_bounds(
+            start,
+            end,
+            self.preview_layout.line_height(),
+        ))
+    }
+
+    fn preview_index_for_point(&self, point: gpui::Point<Pixels>) -> Option<usize> {
+        let preview = self.preview_layout.text();
+        let byte_offset = match self.preview_layout.index_for_position(point) {
+            Ok(index) | Err(index) => index.min(preview.len()),
+        };
+        if !preview.is_char_boundary(byte_offset) {
+            return None;
+        }
+        self.draft.byte_offset_to_utf16(byte_offset).ok()
+    }
+}
+
 impl EntityInputHandler for OfflineShell {
     fn text_for_range(
         &mut self,
@@ -58,7 +110,12 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let (actual, text) = native_text_for_range(&self.draft, range).ok()?;
+        let preview_end = self.preview_utf16_range().end;
+        if range.start > preview_end {
+            return None;
+        }
+        let bounded_range = range.start..range.end.min(preview_end);
+        let (actual, text) = native_text_for_range(&self.draft, bounded_range).ok()?;
         *adjusted_range = Some(actual);
         Some(text)
     }
@@ -69,8 +126,10 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        let range = self.draft.selection_utf16();
+        self.preview_byte_range(range.clone())?;
         Some(UTF16Selection {
-            range: self.draft.selection_utf16(),
+            range,
             reversed: false,
         })
     }
@@ -80,7 +139,9 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        self.draft.marked_range_utf16()
+        self.draft
+            .marked_range_utf16()
+            .filter(|range| self.preview_byte_range(range.clone()).is_some())
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -96,7 +157,10 @@ impl EntityInputHandler for OfflineShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if replace_native_text(&mut self.draft, range, text).is_ok() {
+        let range = range.unwrap_or_else(|| self.draft.selection_utf16());
+        if self.preview_byte_range(range.clone()).is_some()
+            && replace_native_text(&mut self.draft, Some(range), text).is_ok()
+        {
             window.notify_text_input_changed(&self.focus_handle);
             window.notify_text_selection_changed(&self.focus_handle);
             cx.notify();
@@ -111,7 +175,14 @@ impl EntityInputHandler for OfflineShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if replace_and_mark_native_text(&mut self.draft, range, new_text, new_selected_range)
+        let range = range.unwrap_or_else(|| self.draft.selection_utf16());
+        if self.preview_byte_range(range.clone()).is_some()
+            && replace_and_mark_native_text(
+                &mut self.draft,
+                Some(range),
+                new_text,
+                new_selected_range,
+            )
             .is_ok()
         {
             window.notify_text_input_changed(&self.focus_handle);
@@ -122,21 +193,33 @@ impl EntityInputHandler for OfflineShell {
 
     fn bounds_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
+        range_utf16: Range<usize>,
         _element_bounds: Bounds<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        None
+        self.preview_bounds_for_range(range_utf16)
+    }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        self.preview_bounds_for_range(range_utf16)
+            .into_iter()
+            .collect()
     }
 
     fn character_index_for_point(
         &mut self,
-        _point: gpui::Point<Pixels>,
+        point: gpui::Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        None
+        self.preview_index_for_point(point)
     }
 
     fn set_selected_text_range(
@@ -145,7 +228,9 @@ impl EntityInputHandler for OfflineShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.draft.set_selection_utf16(range_utf16).is_ok() {
+        if self.preview_byte_range(range_utf16.clone()).is_some()
+            && self.draft.set_selection_utf16(range_utf16).is_ok()
+        {
             window.notify_text_selection_changed(&self.focus_handle);
             cx.notify();
         }
@@ -164,7 +249,7 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        Some(0..self.draft.as_markdown().encode_utf16().count())
+        Some(self.preview_utf16_range())
     }
 }
 
@@ -181,6 +266,8 @@ impl Render for OfflineShell {
             .expect("whole draft range is valid")
             .1
             .to_owned();
+        let rendered_source = StyledText::new(source.clone());
+        self.preview_layout = rendered_source.layout().clone();
         div()
             .size_full()
             .flex()
@@ -359,6 +446,12 @@ fn workspace(
                 .child(div().h(px(22.)))
                 .child(
                     div()
+                        .id("markdown-source-editor")
+                        .role(Role::TextInput)
+                        .accessibility_id("markdown-source-editor")
+                        .aria_label("Markdown source editor")
+                        .aria_description("Edits the visible bounded Markdown source preview.")
+                        .aria_value(source.clone())
                         .relative()
                         .track_focus(&focus_handle)
                         .on_mouse_down(MouseButton::Left, {
@@ -366,12 +459,15 @@ fn workspace(
                             let click_view = view.clone();
                             move |_, window, cx| {
                                 window.focus(&focus_handle, cx);
-                                let end = click_view
-                                    .read(cx)
-                                    .draft
-                                    .as_markdown()
-                                    .encode_utf16()
-                                    .count();
+                                let end = {
+                                    let draft = &click_view.read(cx).draft;
+                                    native_text_for_range(
+                                        draft,
+                                        0..draft.as_markdown().encode_utf16().count(),
+                                    )
+                                    .map(|(_, text)| text.encode_utf16().count())
+                                    .unwrap_or(0)
+                                };
                                 click_view.update(cx, |shell, cx| {
                                     let _ = shell.draft.set_selection_utf16(end..end);
                                     cx.notify();
@@ -388,7 +484,7 @@ fn workspace(
                         .border_color(rgb(LINE))
                         .text_size(px(14.))
                         .text_color(rgb(TEXT))
-                        .child(source)
+                        .child(rendered_source)
                         .child(div().absolute().inset_0().child(canvas(
                             |_, _, _| {},
                             move |bounds, _, window, cx| {
@@ -485,6 +581,7 @@ fn main() {
                     )
                     .expect("sample draft is below the fixed byte limit"),
                     focus_handle: cx.focus_handle(),
+                    preview_layout: TextLayout::default(),
                 })
             })
             .expect("failed to open the Holonomy shell window");

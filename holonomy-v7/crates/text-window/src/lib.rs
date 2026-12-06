@@ -175,8 +175,17 @@ impl MarkdownDraft {
         self.marked_range = None;
     }
 
-    fn utf16_range_to_bytes(&self, range: Range<usize>) -> Result<Range<usize>, DraftError> {
+    /// Convert a native UTF-16 range to a UTF-8 byte range in the draft.
+    ///
+    /// Surrogate-interior endpoints expand outward to the containing character's
+    /// boundaries, preventing native offsets from splitting a Rust `char`.
+    pub fn utf16_range_to_bytes(&self, range: Range<usize>) -> Result<Range<usize>, DraftError> {
         utf16_range_to_byte_range(&self.source, range)
+    }
+
+    /// Convert a UTF-8 byte offset to a native UTF-16 code-unit offset.
+    pub fn byte_offset_to_utf16(&self, byte_offset: usize) -> Result<usize, DraftError> {
+        Ok(self.byte_range_to_utf16(0..byte_offset)?.end)
     }
 
     fn byte_range_to_utf16(&self, range: Range<usize>) -> Result<Range<usize>, DraftError> {
@@ -436,6 +445,17 @@ mod tests {
         let (actual, text) = draft.text_for_utf16_range(1..4, 6).unwrap();
         assert_eq!(actual, 1..4);
         assert_eq!(text, "🙂é");
+    }
+
+    #[test]
+    fn public_utf16_byte_conversions_preserve_character_boundaries() {
+        let draft = MarkdownDraft::from_markdown("A🙂éZ").unwrap();
+        assert_eq!(draft.utf16_range_to_bytes(1..3), Ok(1..5));
+        assert_eq!(draft.byte_offset_to_utf16(5), Ok(3));
+        assert_eq!(
+            draft.byte_offset_to_utf16(2),
+            Err(DraftError::NotCharBoundary)
+        );
     }
 
     #[test]
