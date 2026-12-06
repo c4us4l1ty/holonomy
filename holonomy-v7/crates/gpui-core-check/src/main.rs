@@ -281,6 +281,7 @@ impl Render for OfflineShell {
                 view,
                 focus_handle,
                 source,
+                rendered_source,
             )))
             .child(status_bar())
     }
@@ -419,6 +420,7 @@ fn workspace(
     view: Entity<OfflineShell>,
     focus_handle: FocusHandle,
     source: String,
+    rendered_source: StyledText,
 ) -> impl IntoElement {
     div()
         .flex_1()
