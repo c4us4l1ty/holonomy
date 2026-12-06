@@ -1138,9 +1138,15 @@ mod tests {
         cx.run_until_parked();
         let (markdown, selection) = cx.update(|_, app| {
             let shell = view.read(app);
-            (shell.draft.as_markdown().to_owned(), shell.draft.selection_utf16())
+            (
+                shell.draft.as_markdown().to_owned(),
+                shell.draft.selection_utf16(),
+            )
         });
-        assert_eq!(markdown, "\n", "Enter replaces the selected line with a newline");
+        assert_eq!(
+            markdown, "\n",
+            "Enter replaces the selected line with a newline"
+        );
         assert_eq!(selection, 1..1);
     }
 
