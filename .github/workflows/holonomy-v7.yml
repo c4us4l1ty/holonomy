@@ -157,7 +157,21 @@ jobs:
           exit "$status"
       - name: Verify AT-SPI value stays stable after an over-limit native edit
         if: always() && steps.build-linux-shell.outcome == 'success'
-        run: timeout --signal=TERM 45s xvfb-run -a dbus-run-session -- /usr/bin/python3 scripts/native_accessibility_smoke.py target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-accessibility-limit.log limit
+        run: |
+          set +e
+          timeout --signal=TERM 45s xvfb-run -a dbus-run-session -- /usr/bin/python3 scripts/native_accessibility_smoke.py target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-accessibility-limit.log limit > /tmp/holonomy-accessibility-limit-test.log 2>&1
+          status=$?
+          cat /tmp/holonomy-accessibility-limit-test.log
+          if [ "$status" -ne 0 ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path('/tmp/holonomy-accessibility-limit-test.log').read_text(errors='replace')
+          report = text[-6000:]
+          escaped = report.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f'::error title=AT-SPI limit smoke failed::{escaped}')
+          PY
+          fi
+          exit "$status"
       - name: Exercise native X11 text input and selection
         if: always() && steps.build-linux-shell.outcome == 'success'
         run: timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
