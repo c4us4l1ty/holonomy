@@ -141,6 +141,10 @@ pub fn compound_text_to_utf8(bytes: &[u8]) -> Result<String, DecodeError> {
             }
             // UTF-8 End
             (Some(0x25), Some(0x40)) => {}
+            // ASCII designation / reset
+            (Some(0x28), Some(0x42)) => {
+                result.push_str(&encoding_rs::mem::decode_latin1(iter.as_slice()));
+            }
             // 94N
             (Some(0x24), Some(0x28)) => match iter.next() {
                 // JP
