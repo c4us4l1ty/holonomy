@@ -181,25 +181,37 @@ fn preview_byte_range(
     (range_bytes.end <= preview.len()).then_some(range_bytes)
 }
 
+fn is_rtl_alphanumeric(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x0590..=0x08ff
+            | 0xfb1d..=0xfdff
+            | 0xfe70..=0xfeff
+            | 0x10800..=0x10fff
+            | 0x1e800..=0x1eeff
+    )
+}
+
+fn is_pure_rtl_paragraph(text: &str) -> bool {
+    let mut has_alphanumeric = false;
+    for character in text.chars().filter(|character| character.is_alphanumeric()) {
+        has_alphanumeric = true;
+        if !is_rtl_alphanumeric(character) {
+            return false;
+        }
+    }
+    has_alphanumeric
+}
+
 fn pure_rtl_line_x_for_index(
     paragraph: &gpui::WrappedLineLayout,
+    text: &str,
     byte_index: usize,
 ) -> Option<Pixels> {
-    if !paragraph.wrap_boundaries().is_empty() || paragraph.unwrapped_layout.runs.len() != 1 {
+    if !is_pure_rtl_paragraph(text) || !paragraph.wrap_boundaries().is_empty() {
         return None;
     }
-    let glyphs = &paragraph.unwrapped_layout.runs[0].glyphs;
-    if glyphs.len() < 2 || !glyphs.windows(2).all(|pair| pair[0].index > pair[1].index) {
-        return None;
-    }
-    if byte_index == 0 {
-        return Some(paragraph.unwrapped_layout.width);
-    }
-    glyphs
-        .iter()
-        .filter(|glyph| glyph.index < byte_index)
-        .max_by_key(|glyph| glyph.index)
-        .map(|glyph| glyph.position.x)
+    Some(paragraph.unwrapped_layout.width - paragraph.unwrapped_layout.x_for_index(byte_index))
 }
 
 fn rtl_caret_position(layout: &TextLayout, byte_index: usize) -> Option<gpui::Point<Pixels>> {
@@ -208,7 +220,7 @@ fn rtl_caret_position(layout: &TextLayout, byte_index: usize) -> Option<gpui::Po
         return None;
     }
     let paragraph = paragraphs.first()?;
-    let x = pure_rtl_line_x_for_index(paragraph, byte_index)?;
+    let x = pure_rtl_line_x_for_index(paragraph, layout.text(), byte_index)?;
     let mut position = layout.position_for_index(byte_index)?;
     position.x = layout.bounds().origin.x + x;
     Some(position)
@@ -245,8 +257,9 @@ fn preview_bounds_for_range(
             }
         }
         row_starts.push(paragraph.len());
+        let paragraph_text = &text[paragraph_start..paragraph_end];
         let line_x_for_index = |index| {
-            pure_rtl_line_x_for_index(&paragraph, index)
+            pure_rtl_line_x_for_index(&paragraph, paragraph_text, index)
                 .unwrap_or_else(|| paragraph.unwrapped_layout.x_for_index(index))
         };
 
