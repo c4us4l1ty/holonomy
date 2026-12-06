@@ -634,7 +634,7 @@ fn workspace(
                                 text_run.set_character_lengths(
                                     text.chars()
                                         .map(|character| character.len_utf8() as u8)
-                                        .collect(),
+                                        .collect::<Vec<u8>>(),
                                 );
                                 let run_id = builder.synthetic_node_id("markdown-preview");
                                 if builder.push_child(run_id, text_run) {
