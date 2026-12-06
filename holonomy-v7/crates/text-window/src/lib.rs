@@ -7,6 +7,7 @@
 
 use std::io::{self, Error, ErrorKind, Read};
 use std::ops::{ControlFlow, Range};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Maximum bytes in an ordinary active text window used by the v7 design.
 /// This is a target for future integration, not a measured memory guarantee.
@@ -30,6 +31,7 @@ pub const MAX_MARKDOWN_DRAFT_BYTES: usize = TARGET_WINDOW_BYTES;
 pub struct MarkdownDraft {
     source: String,
     selection: Range<usize>,
+    selection_reversed: bool,
     marked_range: Option<Range<usize>>,
 }
 
@@ -56,6 +58,7 @@ impl MarkdownDraft {
         Self {
             source: String::with_capacity(MAX_MARKDOWN_DRAFT_BYTES),
             selection: 0..0,
+            selection_reversed: false,
             marked_range: None,
         }
     }
@@ -68,6 +71,7 @@ impl MarkdownDraft {
         let mut draft = Self::new();
         draft.source.push_str(source);
         draft.selection = source.len()..source.len();
+        draft.selection_reversed = false;
         Ok(draft)
     }
 
@@ -97,6 +101,21 @@ impl MarkdownDraft {
             .expect("draft selection is always UTF-8 aligned")
     }
 
+    /// Whether the selection head is at the start rather than the end of its range.
+    pub fn selection_reversed(&self) -> bool {
+        self.selection_reversed
+    }
+
+    /// The active selection head as a UTF-16 offset.
+    pub fn selection_head_utf16(&self) -> usize {
+        let range = self.selection_utf16();
+        if self.selection_reversed {
+            range.start
+        } else {
+            range.end
+        }
+    }
+
     /// Current IME marked/composing range as UTF-16 code units.
     pub fn marked_range_utf16(&self) -> Option<Range<usize>> {
         self.marked_range.clone().map(|range| {
@@ -110,10 +129,62 @@ impl MarkdownDraft {
     /// If an endpoint lands inside a surrogate pair, it is expanded to the
     /// surrounding UTF-8 character boundary rather than splitting that character.
     pub fn set_selection_utf16(&mut self, range: Range<usize>) -> Result<(), DraftError> {
+        self.set_selection_utf16_oriented(range, false)
+    }
+
+    /// Set the selection and preserve whether its active head is at the start.
+    pub fn set_selection_utf16_oriented(
+        &mut self,
+        range: Range<usize>,
+        reversed: bool,
+    ) -> Result<(), DraftError> {
         let byte_range = self.utf16_range_to_bytes(range)?;
+        self.selection_reversed = reversed && byte_range.start != byte_range.end;
         self.selection = byte_range;
         self.marked_range = None;
         Ok(())
+    }
+
+    /// Move the active head by one extended grapheme cluster.
+    ///
+    /// Without extension, an existing selection collapses to the requested edge.
+    /// With extension, the original anchor is retained and the head may cross it.
+    pub fn move_selection_by_grapheme(&mut self, forward: bool, extend: bool) {
+        let head = self.selection_head_byte();
+        if !extend && !self.selection.is_empty() {
+            let target = if forward {
+                self.selection.end
+            } else {
+                self.selection.start
+            };
+            self.set_selection_bytes(target..target, false);
+            return;
+        }
+
+        let anchor = self.selection_anchor_byte();
+        let target = adjacent_grapheme_boundary(&self.source, head, forward);
+        self.set_selection_bytes(anchor.min(target)..anchor.max(target), target < anchor);
+    }
+
+    /// Move the active head to the start or end of its source line.
+    pub fn move_selection_to_line_boundary(&mut self, to_end: bool, extend: bool) {
+        let head = self.selection_head_byte();
+        let line_start = self.source[..head]
+            .rfind('\n')
+            .map(|offset| offset + 1)
+            .unwrap_or(0);
+        let line_end = self.source[head..]
+            .find('\n')
+            .map(|offset| head + offset)
+            .unwrap_or(self.source.len());
+        let target = if to_end { line_end } else { line_start };
+        if !extend && !self.selection.is_empty() {
+            self.set_selection_bytes(target..target, false);
+            return;
+        }
+
+        let anchor = self.selection_anchor_byte();
+        self.set_selection_bytes(anchor.min(target)..anchor.max(target), target < anchor);
     }
 
     /// Borrow at most `max_bytes` from a requested native UTF-16 range.
@@ -166,6 +237,7 @@ impl MarkdownDraft {
             return Err(DraftError::RangeOutOfBounds);
         }
         self.selection = selection;
+        self.selection_reversed = false;
         self.marked_range = (inserted_start < inserted_end).then_some(inserted_start..inserted_end);
         Ok(())
     }
@@ -186,6 +258,28 @@ impl MarkdownDraft {
     /// Convert a UTF-8 byte offset to a native UTF-16 code-unit offset.
     pub fn byte_offset_to_utf16(&self, byte_offset: usize) -> Result<usize, DraftError> {
         Ok(self.byte_range_to_utf16(0..byte_offset)?.end)
+    }
+
+    fn selection_head_byte(&self) -> usize {
+        if self.selection_reversed {
+            self.selection.start
+        } else {
+            self.selection.end
+        }
+    }
+
+    fn selection_anchor_byte(&self) -> usize {
+        if self.selection_reversed {
+            self.selection.end
+        } else {
+            self.selection.start
+        }
+    }
+
+    fn set_selection_bytes(&mut self, range: Range<usize>, reversed: bool) {
+        self.selection = range;
+        self.selection_reversed = reversed && self.selection.start != self.selection.end;
+        self.marked_range = None;
     }
 
     fn byte_range_to_utf16(&self, range: Range<usize>) -> Result<Range<usize>, DraftError> {
@@ -223,9 +317,28 @@ impl MarkdownDraft {
         let caret = range.start + replacement.len();
         self.source.replace_range(range, replacement);
         self.selection = caret..caret;
+        self.selection_reversed = false;
         self.marked_range = None;
         debug_assert!(self.source.len() <= MAX_MARKDOWN_DRAFT_BYTES);
         Ok(())
+    }
+}
+
+fn adjacent_grapheme_boundary(text: &str, byte_offset: usize, forward: bool) -> usize {
+    let boundaries = text
+        .grapheme_indices(true)
+        .map(|(offset, _)| offset)
+        .chain([text.len()]);
+    if forward {
+        boundaries
+            .filter(|boundary| *boundary > byte_offset)
+            .min()
+            .unwrap_or(text.len())
+    } else {
+        boundaries
+            .filter(|boundary| *boundary < byte_offset)
+            .max()
+            .unwrap_or(0)
     }
 }
 
@@ -445,6 +558,57 @@ mod tests {
         let (actual, text) = draft.text_for_utf16_range(1..4, 6).unwrap();
         assert_eq!(actual, 1..4);
         assert_eq!(text, "🙂é");
+    }
+
+    #[test]
+    fn grapheme_navigation_keeps_combining_and_emoji_sequences_intact() {
+        let mut draft = MarkdownDraft::from_markdown("a🙂e\u{301}Z").unwrap();
+        assert_eq!(draft.selection_utf16(), 6..6);
+
+        draft.move_selection_by_grapheme(false, false);
+        assert_eq!(draft.selection_utf16(), 5..5);
+        draft.move_selection_by_grapheme(false, false);
+        assert_eq!(draft.selection_utf16(), 3..3);
+        draft.move_selection_by_grapheme(false, false);
+        assert_eq!(draft.selection_utf16(), 1..1);
+        draft.move_selection_by_grapheme(false, false);
+        assert_eq!(draft.selection_utf16(), 0..0);
+        draft.move_selection_by_grapheme(false, false);
+        assert_eq!(draft.selection_utf16(), 0..0);
+    }
+
+    #[test]
+    fn extended_selection_preserves_anchor_and_reversed_head() {
+        let mut draft = MarkdownDraft::from_markdown("a🙂e\u{301}Z").unwrap();
+        draft.move_selection_by_grapheme(false, true);
+        draft.move_selection_by_grapheme(false, true);
+        assert_eq!(draft.selection_utf16(), 3..6);
+        assert_eq!(draft.selection_head_utf16(), 3);
+        assert!(draft.selection_reversed());
+
+        draft.move_selection_by_grapheme(true, true);
+        assert_eq!(draft.selection_utf16(), 5..6);
+        assert_eq!(draft.selection_head_utf16(), 5);
+        assert!(draft.selection_reversed());
+
+        draft.move_selection_by_grapheme(true, false);
+        assert_eq!(draft.selection_utf16(), 6..6);
+        assert!(!draft.selection_reversed());
+    }
+
+    #[test]
+    fn line_boundary_navigation_and_replacement_reset_selection_direction() {
+        let mut draft = MarkdownDraft::from_markdown("first\nsecond").unwrap();
+        draft.set_selection_utf16_oriented(8..11, true).unwrap();
+        assert_eq!(draft.selection_head_utf16(), 8);
+        draft.move_selection_to_line_boundary(true, false);
+        assert_eq!(draft.selection_utf16(), 12..12);
+
+        draft.set_selection_utf16_oriented(7..11, true).unwrap();
+        draft.replace_utf16_range(7..11, "row").unwrap();
+        assert_eq!(draft.as_markdown(), "first\nsrowd");
+        assert_eq!(draft.selection_utf16(), 9..9);
+        assert!(!draft.selection_reversed());
     }
 
     #[test]

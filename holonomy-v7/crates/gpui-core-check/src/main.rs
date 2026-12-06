@@ -22,6 +22,17 @@ struct OfflineShell {
     preview_layout: TextLayout,
 }
 
+fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> bool {
+    match key {
+        "left" => draft.move_selection_by_grapheme(false, extend),
+        "right" => draft.move_selection_by_grapheme(true, extend),
+        "home" => draft.move_selection_to_line_boundary(false, extend),
+        "end" => draft.move_selection_to_line_boundary(true, extend),
+        _ => return false,
+    }
+    true
+}
+
 fn native_text_for_range(
     draft: &MarkdownDraft,
     range: Range<usize>,
@@ -254,7 +265,7 @@ impl EntityInputHandler for OfflineShell {
         self.preview_byte_range(range.clone())?;
         Some(UTF16Selection {
             range,
-            reversed: false,
+            reversed: self.draft.selection_reversed(),
         })
     }
 
@@ -578,22 +589,50 @@ fn workspace(
                         .aria_value(source.clone())
                         .relative()
                         .track_focus(&focus_handle)
+                        .on_key_down({
+                            let keyboard_view = view.clone();
+                            let keyboard_focus = focus_handle.clone();
+                            move |event, window, cx| {
+                                let stroke = &event.keystroke;
+                                let modifiers = stroke.modifiers;
+                                if modifiers.control
+                                    || modifiers.alt
+                                    || modifiers.platform
+                                    || modifiers.function
+                                {
+                                    return;
+                                }
+                                let key = stroke.key.as_str();
+                                let changed = keyboard_view
+                                    .update(cx, |shell, cx| {
+                                        let handled = apply_navigation_key(
+                                            &mut shell.draft,
+                                            key,
+                                            modifiers.shift,
+                                        );
+                                        if handled {
+                                            cx.notify();
+                                        }
+                                        handled
+                                    })
+                                    .unwrap_or(false);
+                                if changed {
+                                    window.notify_text_selection_changed(&keyboard_focus);
+                                    cx.stop_propagation();
+                                }
+                            }
+                        })
                         .on_mouse_down(MouseButton::Left, {
                             let focus_handle = focus_handle.clone();
                             let click_view = view.clone();
-                            move |_, window, cx| {
+                            move |event, window, cx| {
                                 window.focus(&focus_handle, cx);
-                                let end = {
-                                    let draft = &click_view.read(cx).draft;
-                                    native_text_for_range(
-                                        draft,
-                                        0..draft.as_markdown().encode_utf16().count(),
-                                    )
-                                    .map(|(_, text)| text.encode_utf16().count())
-                                    .unwrap_or(0)
-                                };
+                                let caret = click_view
+                                    .read(cx)
+                                    .preview_index_for_point(event.position)
+                                    .unwrap_or(0);
                                 click_view.update(cx, |shell, cx| {
-                                    let _ = shell.draft.set_selection_utf16(end..end);
+                                    let _ = shell.draft.set_selection_utf16(caret..caret);
                                     cx.notify();
                                 });
                                 window.request_virtual_keyboard();
@@ -758,6 +797,25 @@ mod tests {
         assert_eq!(draft.as_markdown(), "Aかな🙂Z");
         assert_eq!(draft.marked_range_utf16(), Some(1..5));
         assert_eq!(draft.selection_utf16(), 3..5);
+    }
+
+    #[test]
+    fn native_keyboard_navigation_keeps_reversed_utf16_selection_direction() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂e\u{301}Z").unwrap();
+        assert!(apply_navigation_key(&mut draft, "left", false));
+        assert_eq!(draft.selection_utf16(), 5..5);
+        assert!(apply_navigation_key(&mut draft, "left", true));
+        assert_eq!(draft.selection_utf16(), 3..5);
+        assert!(draft.selection_reversed());
+        assert_eq!(draft.selection_head_utf16(), 3);
+
+        assert!(apply_navigation_key(&mut draft, "right", true));
+        assert_eq!(draft.selection_utf16(), 5..5);
+        assert!(!draft.selection_reversed());
+        assert!(apply_navigation_key(&mut draft, "right", true));
+        assert_eq!(draft.selection_utf16(), 5..6);
+        assert!(!draft.selection_reversed());
+        assert!(!apply_navigation_key(&mut draft, "up", false));
     }
 
     #[test]
