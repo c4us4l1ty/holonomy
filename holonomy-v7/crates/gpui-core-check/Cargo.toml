@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 gpui = { path = "../../vendor/zed/crates/gpui", default-features = false }
 gpui_linux = { path = "../../vendor/zed/crates/gpui_linux", default-features = false, features = ["wayland", "x11"] }
+holonomy-v7-text-window = { path = "../text-window" }

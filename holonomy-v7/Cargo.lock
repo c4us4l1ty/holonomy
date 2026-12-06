@@ -825,6 +825,7 @@ name = "holonomy-v7-gpui-core-check"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "holonomy-v7-text-window",
 ]
 
 [[package]]

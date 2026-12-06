@@ -1,7 +1,11 @@
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Context, FontWeight, IntoElement, Render, Window, WindowOptions, div, px, rgb,
+    App, Application, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler,
+    FocusHandle, FontWeight, IntoElement, MouseButton, Pixels, Render, UTF16Selection, Window,
+    WindowOptions, canvas, div, px, rgb,
 };
+use holonomy_v7_text_window::MarkdownDraft;
+use std::ops::Range;
 
 const CANVAS: u32 = 0x11141b;
 const SURFACE: u32 = 0x181c25;
@@ -10,11 +14,157 @@ const LINE: u32 = 0x2a303d;
 const TEXT: u32 = 0xe8ebf2;
 const MUTED: u32 = 0x929bad;
 const ACCENT: u32 = 0x8ac7b4;
+const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
 
-struct OfflineShell;
+struct OfflineShell {
+    draft: MarkdownDraft,
+    focus_handle: FocusHandle,
+}
+
+impl EntityInputHandler for OfflineShell {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let (actual, text) = self
+            .draft
+            .text_for_utf16_range(range, MAX_NATIVE_TEXT_QUERY_BYTES)
+            .ok()?;
+        *adjusted_range = Some(actual);
+        Some(text.to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.draft.selection_utf16(),
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.draft.marked_range_utf16()
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.unmark_text();
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let replacement_range = range.unwrap_or_else(|| self.draft.selection_utf16());
+        if self
+            .draft
+            .replace_utf16_range(replacement_range, text)
+            .is_ok()
+        {
+            window.notify_text_input_changed(&self.focus_handle);
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let replacement_range = range.unwrap_or_else(|| self.draft.selection_utf16());
+        let replacement_selection = new_selected_range
+            .unwrap_or_else(|| new_text.encode_utf16().count()..new_text.encode_utf16().count());
+        if self
+            .draft
+            .replace_and_mark_utf16_range(replacement_range, new_text, replacement_selection)
+            .is_ok()
+        {
+            window.notify_text_input_changed(&self.focus_handle);
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.draft.set_selection_utf16(range_utf16).is_ok() {
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.draft.as_markdown().encode_utf16().count())
+    }
+
+    fn text_input_editable_range(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        Some(0..self.draft.as_markdown().encode_utf16().count())
+    }
+}
 
 impl Render for OfflineShell {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let focus_handle = self.focus_handle.clone();
+        let source = self
+            .draft
+            .text_for_utf16_range(
+                0..self.draft.as_markdown().encode_utf16().count(),
+                MAX_NATIVE_TEXT_QUERY_BYTES,
+            )
+            .expect("whole draft range is valid")
+            .1
+            .to_owned();
         div()
             .size_full()
             .flex()
@@ -22,7 +172,13 @@ impl Render for OfflineShell {
             .bg(rgb(CANVAS))
             .text_color(rgb(TEXT))
             .child(title_bar())
-            .child(div().flex_1().flex().child(sidebar()).child(workspace()))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .child(sidebar())
+                    .child(workspace(view, focus_handle, source)),
+            )
             .child(status_bar())
     }
 }
@@ -156,7 +312,11 @@ fn nav_item(glyph: &'static str, label: &'static str, selected: bool) -> impl In
         .child(div().text_size(px(12.)).child(label))
 }
 
-fn workspace() -> impl IntoElement {
+fn workspace(
+    view: Entity<OfflineShell>,
+    focus_handle: FocusHandle,
+    source: String,
+) -> impl IntoElement {
     div()
         .flex_1()
         .h_full()
@@ -166,23 +326,9 @@ fn workspace() -> impl IntoElement {
         .p_6()
         .child(
             div()
-                .w(px(470.))
+                .w(px(560.))
                 .flex()
                 .flex_col()
-                .items_center()
-                .child(
-                    div()
-                        .w(px(64.))
-                        .h(px(64.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(rgb(SURFACE_HIGHLIGHT))
-                        .text_color(rgb(ACCENT))
-                        .text_size(px(26.))
-                        .child("✳"),
-                )
-                .child(div().h(px(24.)))
                 .child(
                     div()
                         .font_weight(FontWeight(600.))
@@ -194,36 +340,63 @@ fn workspace() -> impl IntoElement {
                     div()
                         .text_color(rgb(MUTED))
                         .text_size(px(14.))
-                        .child("Your private Markdown workspace will live here."),
+                        .child("A small, local Markdown draft. Click the source area to edit."),
                 )
-                .child(div().h(px(6.)))
+                .child(div().h(px(22.)))
                 .child(
                     div()
-                        .text_color(rgb(MUTED))
-                        .text_size(px(14.))
-                        .child("The first document flow is still being built."),
-                )
-                .child(div().h(px(28.)))
-                .child(
-                    div()
+                        .relative()
+                        .track_focus(&focus_handle)
+                        .on_mouse_down(MouseButton::Left, {
+                            let focus_handle = focus_handle.clone();
+                            let click_view = view.clone();
+                            move |_, window, cx| {
+                                window.focus(&focus_handle, cx);
+                                let end = click_view
+                                    .read(cx)
+                                    .draft
+                                    .as_markdown()
+                                    .encode_utf16()
+                                    .count();
+                                click_view.update(cx, |shell, cx| {
+                                    let _ = shell.draft.set_selection_utf16(end..end);
+                                    cx.notify();
+                                });
+                                window.request_virtual_keyboard();
+                                window.notify_text_selection_changed(&focus_handle);
+                            }
+                        })
+                        .w_full()
+                        .min_h(px(220.))
                         .p_4()
                         .bg(rgb(SURFACE))
                         .border_1()
                         .border_color(rgb(LINE))
+                        .text_size(px(14.))
+                        .text_color(rgb(TEXT))
+                        .child(source)
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .text_color(rgb(ACCENT))
-                                .font_weight(FontWeight(600.))
-                                .child("SHELL PREVIEW"),
-                        )
-                        .child(div().h(px(7.)))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(MUTED))
-                                .child("No files are opened or written by this preview."),
+                                .absolute()
+                                .inset_0()
+                                .child(canvas(
+                                    |_, _, _| {},
+                                    move |bounds, _, window, cx| {
+                                        window.handle_input(
+                                            &focus_handle,
+                                            ElementInputHandler::new(bounds, view),
+                                            cx,
+                                        );
+                                    },
+                                )),
                         ),
+                )
+                .child(div().h(px(10.)))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(MUTED))
+                        .child("Source preview: first 4 KiB · draft cap: 64 KiB · no file I/O"),
                 ),
         )
 }
@@ -249,7 +422,15 @@ fn main() {
     let platform = gpui_linux::current_platform(false);
     Application::with_platform(platform).run(|cx: &mut App| {
         let window = cx
-            .open_window(WindowOptions::default(), |_, cx| cx.new(|_| OfflineShell))
+            .open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|cx| OfflineShell {
+                    draft: MarkdownDraft::from_markdown(
+                        "# Your notes\\n\\nClick here and start typing in Markdown.",
+                    )
+                    .expect("sample draft is below the fixed byte limit"),
+                    focus_handle: cx.focus_handle(),
+                })
+            })
             .expect("failed to open the Holonomy shell window");
 
         if std::env::var_os("HOLONOMY_SMOKE_TEST").is_some() {
