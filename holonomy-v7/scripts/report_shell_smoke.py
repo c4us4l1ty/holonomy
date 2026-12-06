@@ -26,16 +26,20 @@ def main() -> int:
         trace = f"could not read syscall trace: {error}"
 
     internet_sockets = [line for line in trace.splitlines() if re.search(r"AF_INET6?", line)]
-    if status or internet_sockets:
+    frame_presented = "HOLONOMY_FRAME_PRESENTED" in log
+    if status or internet_sockets or not frame_presented:
         excerpt = log if len(log) <= 3000 else log[:1500] + "\n... log excerpt ...\n" + log[-1450:]
-        details = f"exit status={status}; internet sockets={len(internet_sockets)}\n{excerpt}"
+        details = (
+            f"exit status={status}; frame marker={frame_presented}; "
+            f"internet sockets={len(internet_sockets)}\n{excerpt}"
+        )
         if internet_sockets:
             details += "\n" + "\n".join(internet_sockets[-10:])
         escaped = details.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        print(f"::error title=GPUI Linux smoke test failed::{escaped}")
+        print(f"::error title=GPUI Linux frame smoke test failed::{escaped}")
         return 1
 
-    print("PASS: Xvfb shell launch exited cleanly with no AF_INET/AF_INET6 socket syscalls")
+    print("PASS: Xvfb normal event loop presented a frame and exited cleanly with no AF_INET/AF_INET6 socket syscalls")
     return 0
 
 

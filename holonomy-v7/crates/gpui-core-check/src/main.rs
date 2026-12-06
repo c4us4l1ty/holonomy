@@ -248,15 +248,24 @@ fn status_bar() -> impl IntoElement {
 fn main() {
     let platform = gpui_linux::current_platform(false);
     Application::with_platform(platform).run(|cx: &mut App| {
-        cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| OfflineShell))
+        let window = cx
+            .open_window(WindowOptions::default(), |_, cx| cx.new(|_| OfflineShell))
             .expect("failed to open the Holonomy shell window");
 
-        // CI only needs to verify that GPUI can create its first native window and renderer.
-        // Exit directly in this opt-in smoke process: GPUI's Linux shutdown path can wait for
-        // external clipboard-manager handoff, which is irrelevant in an isolated Xvfb run.
         if std::env::var_os("HOLONOMY_SMOKE_TEST").is_some() {
-            println!("HOLONOMY_WINDOW_OPENED");
-            std::process::exit(0);
+            // GPUI invokes next-frame callbacks before drawing that frame. Queue a second
+            // callback so its invocation proves the first event-loop frame was drawn and
+            // presented. Quit from inside the event loop, not during launch initialization.
+            window
+                .update(cx, |_, window, _| {
+                    window.on_next_frame(|window, _| {
+                        window.on_next_frame(|_, cx| {
+                            println!("HOLONOMY_FRAME_PRESENTED");
+                            cx.quit();
+                        });
+                    });
+                })
+                .expect("failed to schedule the GPUI frame smoke check");
         }
     });
 }
