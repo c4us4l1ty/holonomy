@@ -41,7 +41,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-protocol_dir=$(pkg-config --variable=pkgdatadir wayland-protocols)/unstable/input-method
+protocol_root=$(pkg-config --variable=pkgdatadir wayland-protocols 2>/dev/null || true)
+if [[ -z "$protocol_root" ]]; then
+    protocol_root=/usr/share/wayland-protocols
+fi
+protocol_dir="$protocol_root/unstable/input-method"
 protocol_xml="$protocol_dir/input-method-unstable-v2.xml"
 if [[ ! -f "$protocol_xml" ]]; then
     echo "missing text-input-v3 companion input-method-v2 protocol XML: $protocol_xml" >&2
@@ -73,7 +77,7 @@ exec 3<>"$work_dir/ime-control"
 ime_pid=$!
 
 stage="launching native GPUI Wayland window"
-WAYLAND_DEBUG=client HOLONOMY_NATIVE_INPUT_SMOKE=1 "$binary" >"$app_log" 2>&1 &
+WAYLAND_DEBUG=client HOLONOMY_NATIVE_WAYLAND_INPUT_SMOKE=1 "$binary" >"$app_log" 2>&1 &
 app_pid=$!
 wait_for_app_marker() {
     local marker=$1

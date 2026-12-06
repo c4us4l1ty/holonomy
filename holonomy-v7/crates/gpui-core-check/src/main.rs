@@ -1207,7 +1207,10 @@ mod tests {
 fn main() {
     let platform = gpui_linux::current_platform(false);
     Application::with_platform(platform).run(|cx: &mut App| {
-        let native_input_smoke = std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some();
+        let wayland_native_input_smoke =
+            std::env::var_os("HOLONOMY_NATIVE_WAYLAND_INPUT_SMOKE").is_some();
+        let native_input_smoke = std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some()
+            || wayland_native_input_smoke;
         let window = cx
             .open_window(WindowOptions::default(), |_, cx| {
                 cx.new(|cx| {
@@ -1219,8 +1222,9 @@ fn main() {
                     let mut draft = MarkdownDraft::from_markdown(source)
                         .expect("sample draft is below the fixed byte limit");
                     if native_input_smoke {
+                        let caret = if wayland_native_input_smoke { 5 } else { 6 };
                         draft
-                            .set_selection_utf16(6..6)
+                            .set_selection_utf16(caret..caret)
                             .expect("native smoke caret is within the sample text");
                     }
                     OfflineShell {
