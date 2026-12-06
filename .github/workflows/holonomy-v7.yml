@@ -120,10 +120,6 @@ jobs:
       - name: Report Linux frame and syscall audit
         if: always()
         run: python3 scripts/report_shell_smoke.py /tmp/holonomy-smoke.log /tmp/holonomy-smoke.status /tmp/holonomy-network.trace
-      - name: Exercise native X11 text input and selection
-        run: timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
-      - name: Exercise native XIM preedit and commit through IBus
-        run: timeout --signal=TERM 45s xvfb-run -a dbus-run-session -- bash scripts/native_xim_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-xim.log
       - name: Exercise Wayland text-input-v3 preedit, cancellation, commit, and caret
         run: |
           set +e
@@ -140,6 +136,10 @@ jobs:
           PY
           fi
           exit "$status"
+      - name: Exercise native X11 text input and selection
+        run: timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
+      - name: Exercise native XIM preedit and commit through IBus
+        run: timeout --signal=TERM 45s xvfb-run -a dbus-run-session -- bash scripts/native_xim_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-xim.log
       - name: Audit active Linux dependency graph
         if: always()
         run: |
