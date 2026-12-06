@@ -56,7 +56,21 @@ jobs:
             exit 1
           fi
       - name: Test the patched XIM COMPOUND_TEXT decoder
-        run: cargo test -p xim-ctext -- --nocapture
+        run: |
+          set +e
+          cargo test -p xim-ctext -- --nocapture > /tmp/xim-ctext-test.log 2>&1
+          status=$?
+          cat /tmp/xim-ctext-test.log
+          if [ "$status" -ne 0 ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path('/tmp/xim-ctext-test.log').read_text(errors='replace')
+          report = text[-5000:]
+          escaped = report.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f'::error title=xim-ctext tests failed::{escaped}')
+          PY
+          fi
+          exit "$status"
       - name: Compile and test workspace, including the patched GPUI core
         run: |
           set +e
