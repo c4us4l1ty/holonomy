@@ -1,0 +1,190 @@
+#define _POSIX_C_SOURCE 200809L
+#include <poll.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include "input-method-unstable-v2-client-protocol.h"
+
+struct ime_state {
+    struct wl_display *display;
+    struct wl_seat *seat;
+    struct zwp_input_method_manager_v2 *manager;
+    struct zwp_input_method_v2 *input_method;
+    uint32_t serial;
+    int have_serial;
+};
+
+static void input_method_activate(void *data, struct zwp_input_method_v2 *method,
+                                  struct zwp_input_method_keyboard_grab_v2 *keyboard_grab) {
+    (void)data;
+    (void)method;
+    (void)keyboard_grab;
+    puts("IME_ACTIVATED");
+    fflush(stdout);
+}
+
+static void input_method_deactivate(void *data, struct zwp_input_method_v2 *method) {
+    (void)data;
+    (void)method;
+    puts("IME_DEACTIVATED");
+    fflush(stdout);
+}
+
+static void input_method_surrounding_text(void *data, struct zwp_input_method_v2 *method,
+                                          const char *text, uint32_t cursor, uint32_t anchor) {
+    (void)data;
+    (void)method;
+    (void)text;
+    (void)cursor;
+    (void)anchor;
+}
+
+static void input_method_text_change_cause(void *data, struct zwp_input_method_v2 *method,
+                                           uint32_t cause) {
+    (void)data;
+    (void)method;
+    (void)cause;
+}
+
+static void input_method_content_type(void *data, struct zwp_input_method_v2 *method,
+                                      uint32_t hint, uint32_t purpose) {
+    (void)data;
+    (void)method;
+    (void)hint;
+    (void)purpose;
+}
+
+static void input_method_done(void *data, struct zwp_input_method_v2 *method, uint32_t serial) {
+    (void)method;
+    struct ime_state *state = data;
+    state->serial = serial;
+    state->have_serial = 1;
+    printf("IME_READY=%u\n", serial);
+    fflush(stdout);
+}
+
+static void input_method_unavailable(void *data, struct zwp_input_method_v2 *method) {
+    (void)data;
+    (void)method;
+    fputs("text-input-v3 input method became unavailable\n", stderr);
+}
+
+static const struct zwp_input_method_v2_listener input_method_listener = {
+    .activate = input_method_activate,
+    .deactivate = input_method_deactivate,
+    .surrounding_text = input_method_surrounding_text,
+    .text_change_cause = input_method_text_change_cause,
+    .content_type = input_method_content_type,
+    .done = input_method_done,
+    .unavailable = input_method_unavailable,
+};
+
+static void registry_global(void *data, struct wl_registry *registry, uint32_t name,
+                            const char *interface, uint32_t version) {
+    struct ime_state *state = data;
+    if (strcmp(interface, wl_seat_interface.name) == 0 && !state->seat) {
+        state->seat = wl_registry_bind(registry, name, &wl_seat_interface,
+                                       version < 7 ? version : 7);
+    } else if (strcmp(interface, zwp_input_method_manager_v2_interface.name) == 0 &&
+               !state->manager) {
+        state->manager = wl_registry_bind(registry, name,
+                                          &zwp_input_method_manager_v2_interface, 1);
+    }
+}
+
+static void registry_remove(void *data, struct wl_registry *registry, uint32_t name) {
+    (void)data;
+    (void)registry;
+    (void)name;
+}
+
+static const struct wl_registry_listener registry_listener = {
+    .global = registry_global,
+    .global_remove = registry_remove,
+};
+
+static int send_command(struct ime_state *state, const char *command) {
+    if (!state->input_method || !state->have_serial) {
+        fputs("input method has no current text-input-v3 serial\n", stderr);
+        return -1;
+    }
+
+    if (strcmp(command, "preedit") == 0) {
+        zwp_input_method_v2_set_preedit_string(state->input_method, "Ω", 0, 2);
+    } else if (strcmp(command, "cancel") == 0) {
+        zwp_input_method_v2_set_preedit_string(state->input_method, NULL, 0, 0);
+    } else if (strcmp(command, "commit") == 0) {
+        zwp_input_method_v2_set_preedit_string(state->input_method, NULL, 0, 0);
+        zwp_input_method_v2_commit_string(state->input_method, "é");
+    } else {
+        fprintf(stderr, "unknown input method command: %s\n", command);
+        return -1;
+    }
+    zwp_input_method_v2_commit(state->input_method, state->serial);
+    return wl_display_flush(state->display) < 0 ? -1 : 0;
+}
+
+int main(void) {
+    struct ime_state state = {0};
+    state.display = wl_display_connect(NULL);
+    if (!state.display) {
+        perror("wl_display_connect");
+        return 1;
+    }
+    struct wl_registry *registry = wl_display_get_registry(state.display);
+    wl_registry_add_listener(registry, &registry_listener, &state);
+    if (wl_display_roundtrip(state.display) < 0 || !state.seat || !state.manager) {
+        fputs("compositor is missing wl_seat or zwp_input_method_manager_v2\n", stderr);
+        return 2;
+    }
+    state.input_method = zwp_input_method_manager_v2_get_input_method(state.manager, state.seat);
+    zwp_input_method_v2_add_listener(state.input_method, &input_method_listener, &state);
+    if (wl_display_roundtrip(state.display) < 0) {
+        fputs("failed to initialize the Wayland input method\n", stderr);
+        return 3;
+    }
+
+    char *line = NULL;
+    size_t line_capacity = 0;
+    struct pollfd fds[2] = {
+        {.fd = wl_display_get_fd(state.display), .events = POLLIN},
+        {.fd = STDIN_FILENO, .events = POLLIN},
+    };
+    for (;;) {
+        if (wl_display_dispatch_pending(state.display) < 0 || wl_display_flush(state.display) < 0) {
+            break;
+        }
+        int result = poll(fds, 2, -1);
+        if (result < 0) {
+            continue;
+        }
+        if (fds[0].revents & (POLLIN | POLLERR | POLLHUP)) {
+            if (wl_display_dispatch(state.display) < 0) {
+                break;
+            }
+        }
+        if (fds[1].revents & (POLLIN | POLLHUP)) {
+            ssize_t length = getline(&line, &line_capacity, stdin);
+            if (length <= 0) {
+                break;
+            }
+            line[strcspn(line, "\r\n")] = '\0';
+            if (send_command(&state, line) < 0) {
+                free(line);
+                return 4;
+            }
+            printf("IME_SENT=%s\n", line);
+            fflush(stdout);
+        }
+    }
+    free(line);
+    zwp_input_method_v2_destroy(state.input_method);
+    zwp_input_method_manager_v2_destroy(state.manager);
+    wl_seat_destroy(state.seat);
+    wl_registry_destroy(registry);
+    wl_display_disconnect(state.display);
+    return 0;
+}
