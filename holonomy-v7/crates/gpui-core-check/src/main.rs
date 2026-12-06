@@ -33,6 +33,15 @@ fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> b
     true
 }
 
+fn accessibility_preview_value(draft: &MarkdownDraft) -> String {
+    let source_len = draft.as_markdown().encode_utf16().count();
+    draft
+        .text_for_utf16_range(0..source_len, MAX_NATIVE_TEXT_QUERY_BYTES)
+        .expect("whole draft range is valid")
+        .1
+        .to_owned()
+}
+
 fn native_text_for_range(
     draft: &MarkdownDraft,
     range: Range<usize>,
@@ -390,15 +399,7 @@ impl Render for OfflineShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let focus_handle = self.focus_handle.clone();
-        let source = self
-            .draft
-            .text_for_utf16_range(
-                0..self.draft.as_markdown().encode_utf16().count(),
-                MAX_NATIVE_TEXT_QUERY_BYTES,
-            )
-            .expect("whole draft range is valid")
-            .1
-            .to_owned();
+        let source = accessibility_preview_value(&self.draft);
         let rendered_source = StyledText::new(source.clone());
         self.preview_layout = rendered_source.layout().clone();
         div()
@@ -766,6 +767,20 @@ mod tests {
         assert!(preview_byte_range(&draft, &layout, end..end).is_some());
         assert!(preview_byte_range(&draft, &layout, end..end + 1).is_none());
         assert!(preview_bounds_for_range(&draft, &layout, end..end + 1).is_none());
+    }
+
+    #[test]
+    fn accessibility_value_tracks_edits_and_stays_within_the_rendered_preview() {
+        let mut draft = MarkdownDraft::from_markdown("first draft").unwrap();
+        assert_eq!(accessibility_preview_value(&draft), "first draft");
+        draft.replace_range(0..5, "updated").unwrap();
+        assert_eq!(accessibility_preview_value(&draft), "updated draft");
+
+        let long = format!("{}🙂", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
+        let long_draft = MarkdownDraft::from_markdown(&long).unwrap();
+        let value = accessibility_preview_value(&long_draft);
+        assert_eq!(value.len(), MAX_NATIVE_TEXT_QUERY_BYTES - 1);
+        assert!(value.is_char_boundary(value.len()));
     }
 
     #[test]
