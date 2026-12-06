@@ -93,12 +93,12 @@ jobs:
       - name: Launch Linux GPUI shell under Xvfb
         run: |
           set +e
-          timeout --signal=TERM 120s xvfb-run -a strace -f -e trace=network -o /tmp/holonomy-network.trace env RUST_BACKTRACE=1 HOLONOMY_SMOKE_TEST=1 target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check > /tmp/holonomy-smoke.log 2>&1
+          timeout --signal=TERM 30s xvfb-run -a strace -f -e trace=network -o /tmp/holonomy-network.trace env RUST_BACKTRACE=1 HOLONOMY_SMOKE_TEST=1 target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check > /tmp/holonomy-smoke.log 2>&1
           status=$?
           echo "$status" > /tmp/holonomy-smoke.status
           tail -n 80 /tmp/holonomy-smoke.log
           exit 0
-      - name: Report Linux shell launch and syscall audit
+      - name: Report Linux frame and syscall audit
         if: always()
         run: python3 scripts/report_shell_smoke.py /tmp/holonomy-smoke.log /tmp/holonomy-smoke.status /tmp/holonomy-network.trace
       - name: Audit active Linux dependency graph
