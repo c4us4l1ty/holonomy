@@ -847,15 +847,15 @@ mod tests {
             accessibility_text_selection(text, 1..3, false),
             Some((1, 2))
         );
-        assert_eq!(
-            accessibility_text_selection(text, 1..3, true),
-            Some((2, 1))
-        );
+        assert_eq!(accessibility_text_selection(text, 1..3, true), Some((2, 1)));
         assert_eq!(
             accessibility_text_selection(text, 3..3, false),
             Some((2, 2))
         );
-        assert_eq!(accessibility_text_selection(text, 1..4, false), Some((1, 3)));
+        assert_eq!(
+            accessibility_text_selection(text, 1..4, false),
+            Some((1, 3))
+        );
         assert_eq!(accessibility_text_selection(text, 1..5, false), None);
         assert_eq!(utf16_offset_to_character_index(text, 2), None);
     }
