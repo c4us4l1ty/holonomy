@@ -30,7 +30,7 @@ jobs:
       - name: Install Linux shell build and smoke-test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libglx-mesa0 xvfb xauth xdotool x11-xkb-utils strace ibus dbus-daemon sway xwayland libwayland-bin
+          sudo apt-get install --yes pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libglx-mesa0 xvfb xauth xdotool x11-xkb-utils strace ibus dbus-daemon at-spi2-core python3-pyatspi sway xwayland libwayland-bin
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.99.1
@@ -136,6 +136,8 @@ jobs:
           PY
           fi
           exit "$status"
+      - name: Exercise Linux AT-SPI accessibility tree and native text update
+        run: timeout --signal=TERM 45s xvfb-run -a dbus-run-session -- /usr/bin/python3 scripts/native_accessibility_smoke.py target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-accessibility.log
       - name: Exercise native X11 text input and selection
         run: timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
       - name: Exercise native XIM preedit and commit through IBus
@@ -148,6 +150,17 @@ jobs:
       - name: Audit resolved packages after Cargo resolution
         if: always()
         run: python3 scripts/check_offline.py
+      - name: Generate resolved Cargo SPDX inventory
+        run: |
+          cargo metadata --locked --offline --format-version 1 > /tmp/holonomy-v7-cargo-metadata.json
+          python3 scripts/generate_spdx_sbom.py /tmp/holonomy-v7-cargo-metadata.json /tmp/holonomy-v7.spdx.json
+      - name: Upload resolved Cargo SPDX inventory
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: holonomy-v7-cargo-spdx
+          path: /tmp/holonomy-v7.spdx.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Export Cargo.lock annotations, batch 1
         if: always() && github.event_name == 'workflow_dispatch'
         run: python3 scripts/export_lock_annotations.py 0
