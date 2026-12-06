@@ -857,8 +857,7 @@ mod tests {
             .nodes
             .iter()
             .find(|(_, node)| {
-                node.role() == Role::TextInput
-                    && node.label() == Some("Markdown source editor")
+                node.role() == Role::TextInput && node.label() == Some("Markdown source editor")
             })
             .expect("tree must contain the labeled Markdown input");
         assert_eq!(input_node.value(), Some("A🙂é"));
