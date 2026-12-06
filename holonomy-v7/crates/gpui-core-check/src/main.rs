@@ -584,9 +584,7 @@ mod tests {
         let full = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
         let mut draft = MarkdownDraft::from_markdown(&full).unwrap();
         draft
-            .set_selection_utf16(
-                MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES,
-            )
+            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
             .unwrap();
         assert_eq!(
             replace_native_text(&mut draft, None, "y"),
