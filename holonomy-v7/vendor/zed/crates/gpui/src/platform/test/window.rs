@@ -1,6 +1,7 @@
 use crate::{
-    AnyWindowHandle, Bounds, Decorations, DevicePixels, DispatchEventResult, DisplayId, GpuSpecs,
-    HeadlessAtlas, Pixels, Platform, PlatformAtlas, PlatformDisplay, PlatformHeadlessRenderer,
+    A11yCallbacks, AnyWindowHandle, Bounds, Decorations, DevicePixels, DispatchEventResult,
+    DisplayId, GpuSpecs, HeadlessAtlas, Pixels, Platform, PlatformAtlas, PlatformDisplay,
+    PlatformHeadlessRenderer,
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, RequestFrameOptions,
     Scene, Size, TestDisplay, TestPlatform, TextInputConfiguration, TextInputStateChange,
     WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets,
@@ -52,6 +53,8 @@ pub(crate) struct TestWindowState {
     frame_scheduled: bool,
     frame_callback_pending: bool,
     input_handler: Option<PlatformInputHandler>,
+    a11y_callbacks: Option<A11yCallbacks>,
+    last_a11y_tree_update: Option<crate::accesskit::TreeUpdate>,
     text_input_configurations: Vec<TextInputConfiguration>,
     text_input_state_changes: Vec<TextInputStateChange>,
     is_fullscreen: bool,
@@ -128,6 +131,8 @@ impl TestWindow {
             frame_scheduled: false,
             frame_callback_pending: false,
             input_handler: None,
+            a11y_callbacks: None,
+            last_a11y_tree_update: None,
             text_input_configurations: Vec::new(),
             text_input_state_changes: Vec::new(),
             is_fullscreen: false,
@@ -139,6 +144,17 @@ impl TestWindow {
             start_external_drag_result: false,
         })))
     }
+    /// Activate the test window's accessibility adapter as a screen reader would.
+    pub fn simulate_accessibility_activation(&self) -> Option<crate::accesskit::TreeUpdate> {
+        let state = self.0.lock();
+        (state.a11y_callbacks.as_ref()?.activation)()
+    }
+
+    /// Return the most recent accessibility tree update sent to this test window.
+    pub fn last_accessibility_tree_update(&self) -> Option<crate::accesskit::TreeUpdate> {
+        self.0.lock().last_a11y_tree_update.clone()
+    }
+
     pub fn simulate_close(&self) {
         let callback = self.0.lock().close_callback.take();
         if let Some(callback) = callback {
@@ -638,6 +654,14 @@ impl PlatformWindow for TestWindow {
             }
         }
         state.start_external_drag_result
+    }
+
+    fn a11y_init(&self, callbacks: A11yCallbacks) {
+        self.0.lock().a11y_callbacks = Some(callbacks);
+    }
+
+    fn a11y_tree_update(&self, tree_update: crate::accesskit::TreeUpdate) {
+        self.0.lock().last_a11y_tree_update = Some(tree_update);
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
