@@ -122,22 +122,29 @@ jobs:
       - name: Report Linux frame and syscall audit
         if: always() && steps.build-linux-shell.outcome == 'success'
         run: python3 scripts/report_shell_smoke.py /tmp/holonomy-smoke.log /tmp/holonomy-smoke.status /tmp/holonomy-network.trace
-      - name: Exercise Wayland text-input-v3 preedit, cancellation, commit, and caret
+      - name: Repeat Wayland text-input-v3 smoke with deterministic headless globals
         run: |
-          set +e
-          timeout --signal=TERM 90s bash scripts/native_wayland_text_input_v3_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-wayland-ime > /tmp/holonomy-wayland-smoke.log 2>&1
-          status=$?
-          cat /tmp/holonomy-wayland-smoke.log
-          if [ "$status" -ne 0 ]; then
-            python3 - <<'PY'
+          for attempt in 1 2 3; do
+            log_dir="/tmp/holonomy-wayland-ime-$attempt"
+            log_file="/tmp/holonomy-wayland-smoke-$attempt.log"
+            echo "Wayland smoke attempt $attempt/3"
+            set +e
+            timeout --signal=TERM 90s bash scripts/native_wayland_text_input_v3_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check "$log_dir" > "$log_file" 2>&1
+            status=$?
+            set -e
+            cat "$log_file"
+            if [ "$status" -ne 0 ]; then
+              python3 - "$log_file" "$attempt" <<'PY'
+          import sys
           from pathlib import Path
-          text = Path('/tmp/holonomy-wayland-smoke.log').read_text(errors='replace')
+          text = Path(sys.argv[1]).read_text(errors='replace')
           report = text[-5000:]
           escaped = report.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-          print(f'::error title=Wayland text-input-v3 integration failed::{escaped}')
+          print(f'::error title=Wayland text-input-v3 smoke attempt {sys.argv[2]} failed::{escaped}')
           PY
-          fi
-          exit "$status"
+              exit "$status"
+            fi
+          done
       - name: Exercise Linux AT-SPI accessibility tree and native text update
         if: always() && steps.build-linux-shell.outcome == 'success'
         run: |
