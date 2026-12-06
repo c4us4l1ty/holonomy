@@ -178,9 +178,9 @@ static int send_command(struct ime_state *state, const char *command) {
     if (strcmp(command, "preedit") == 0) {
         zwp_input_method_v2_set_preedit_string(state->input_method, "Ω", 0, 2);
     } else if (strcmp(command, "cancel") == 0) {
-        zwp_input_method_v2_set_preedit_string(state->input_method, NULL, 0, 0);
+        zwp_input_method_v2_set_preedit_string(state->input_method, "", 0, 0);
     } else if (strcmp(command, "commit") == 0) {
-        zwp_input_method_v2_set_preedit_string(state->input_method, NULL, 0, 0);
+        zwp_input_method_v2_set_preedit_string(state->input_method, "", 0, 0);
         zwp_input_method_v2_commit_string(state->input_method, "é");
     } else {
         fprintf(stderr, "unknown input method command: %s\n", command);
