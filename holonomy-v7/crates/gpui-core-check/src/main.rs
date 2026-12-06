@@ -993,7 +993,11 @@ mod tests {
                 shell.draft.selection_reversed(),
             )
         });
-        assert_eq!(selection, 3..5, "Shift-Left selects the e plus combining mark");
+        assert_eq!(
+            selection,
+            3..5,
+            "Shift-Left selects the e plus combining mark"
+        );
         assert!(reversed, "selection direction follows the active head");
         let update = cx
             .accessibility_tree_update()
