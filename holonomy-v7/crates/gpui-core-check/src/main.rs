@@ -45,8 +45,8 @@ fn replace_and_mark_native_text(
     selected_range: Option<Range<usize>>,
 ) -> Result<(), DraftError> {
     let range = range.unwrap_or_else(|| draft.selection_utf16());
-    let selected_range = selected_range
-        .unwrap_or_else(|| text.encode_utf16().count()..text.encode_utf16().count());
+    let selected_range =
+        selected_range.unwrap_or_else(|| text.encode_utf16().count()..text.encode_utf16().count());
     draft.replace_and_mark_utf16_range(range, text, selected_range)
 }
 
@@ -111,13 +111,8 @@ impl EntityInputHandler for OfflineShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if replace_and_mark_native_text(
-            &mut self.draft,
-            range,
-            new_text,
-            new_selected_range,
-        )
-        .is_ok()
+        if replace_and_mark_native_text(&mut self.draft, range, new_text, new_selected_range)
+            .is_ok()
         {
             window.notify_text_input_changed(&self.focus_handle);
             window.notify_text_selection_changed(&self.focus_handle);
@@ -440,11 +435,9 @@ mod tests {
     fn native_adapter_caps_text_queries_and_preserves_utf16_adjustment() {
         let full = "x".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
         let draft = MarkdownDraft::from_markdown(&full).unwrap();
-        let (actual, text) = native_text_for_range(
-            &draft,
-            0..holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES,
-        )
-        .unwrap();
+        let (actual, text) =
+            native_text_for_range(&draft, 0..holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES)
+                .unwrap();
         assert_eq!(text.len(), MAX_NATIVE_TEXT_QUERY_BYTES);
         assert_eq!(actual, 0..MAX_NATIVE_TEXT_QUERY_BYTES);
     }
