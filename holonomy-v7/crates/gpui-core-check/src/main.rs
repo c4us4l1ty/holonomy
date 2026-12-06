@@ -614,8 +614,7 @@ fn workspace(
                                             cx.notify();
                                         }
                                         handled
-                                    })
-                                    .unwrap_or(false);
+                                    });
                                 if changed {
                                     window.notify_text_selection_changed(&keyboard_focus);
                                     cx.stop_propagation();
