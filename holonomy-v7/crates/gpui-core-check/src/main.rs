@@ -181,6 +181,39 @@ fn preview_byte_range(
     (range_bytes.end <= preview.len()).then_some(range_bytes)
 }
 
+fn pure_rtl_line_x_for_index(
+    paragraph: &gpui::WrappedLineLayout,
+    byte_index: usize,
+) -> Option<Pixels> {
+    if !paragraph.wrap_boundaries().is_empty() || paragraph.unwrapped_layout.runs.len() != 1 {
+        return None;
+    }
+    let glyphs = &paragraph.unwrapped_layout.runs[0].glyphs;
+    if glyphs.len() < 2 || !glyphs.windows(2).all(|pair| pair[0].index > pair[1].index) {
+        return None;
+    }
+    if byte_index == 0 {
+        return Some(paragraph.unwrapped_layout.width);
+    }
+    glyphs
+        .iter()
+        .filter(|glyph| glyph.index < byte_index)
+        .max_by_key(|glyph| glyph.index)
+        .map(|glyph| glyph.position.x)
+}
+
+fn rtl_caret_position(layout: &TextLayout, byte_index: usize) -> Option<gpui::Point<Pixels>> {
+    let mut paragraphs = layout.line_layouts();
+    let paragraph = paragraphs.next()?;
+    if paragraphs.next().is_some() {
+        return None;
+    }
+    let x = pure_rtl_line_x_for_index(&paragraph, byte_index)?;
+    let mut position = layout.position_for_index(byte_index)?;
+    position.x = layout.bounds().origin.x + x;
+    Some(position)
+}
+
 fn preview_bounds_for_range(
     draft: &MarkdownDraft,
     layout: &TextLayout,
@@ -194,7 +227,8 @@ fn preview_bounds_for_range(
         return Some(vec![line_fragment_bounds(origin, origin, line_height)]);
     }
     if range.is_empty() {
-        let position = layout.position_for_index(range.start)?;
+        let position = rtl_caret_position(layout, range.start)
+            .or_else(|| layout.position_for_index(range.start))?;
         return Some(vec![line_fragment_bounds(position, position, line_height)]);
     }
 
@@ -211,6 +245,10 @@ fn preview_bounds_for_range(
             }
         }
         row_starts.push(paragraph.len());
+        let line_x_for_index = |index| {
+            pure_rtl_line_x_for_index(paragraph, index)
+                .unwrap_or_else(|| paragraph.unwrapped_layout.x_for_index(index))
+        };
 
         for (row_index, row) in row_starts.windows(2).enumerate() {
             let row_start = row[0];
@@ -224,21 +262,13 @@ fn preview_bounds_for_range(
                 layout.bounds().origin.x,
                 paragraph_y + line_height * row_index,
             );
-            let row_start_x = paragraph.unwrapped_layout.x_for_index(row_start);
+            let row_start_x = line_x_for_index(row_start);
             let start = gpui::point(
-                row_origin.x
-                    + paragraph
-                        .unwrapped_layout
-                        .x_for_index(selected_start - paragraph_start)
-                    - row_start_x,
+                row_origin.x + line_x_for_index(selected_start - paragraph_start) - row_start_x,
                 row_origin.y,
             );
             let end = gpui::point(
-                row_origin.x
-                    + paragraph
-                        .unwrapped_layout
-                        .x_for_index(selected_end - paragraph_start)
-                    - row_start_x,
+                row_origin.x + line_x_for_index(selected_end - paragraph_start) - row_start_x,
                 row_origin.y,
             );
             fragments.push(line_fragment_bounds(start, end, line_height));
@@ -248,9 +278,8 @@ fn preview_bounds_for_range(
         if has_newline && range.start <= paragraph_end && range.end > paragraph_end {
             let row_index = row_starts.len().saturating_sub(2);
             let row_start = *row_starts.get(row_index).unwrap_or(&0);
-            let x = layout.bounds().origin.x
-                + paragraph.unwrapped_layout.x_for_index(paragraph.len())
-                - paragraph.unwrapped_layout.x_for_index(row_start);
+            let x = layout.bounds().origin.x + line_x_for_index(paragraph.len())
+                - line_x_for_index(row_start);
             let y = paragraph_y + line_height * row_index;
             if let Some(fragment) = fragments
                 .iter_mut()
@@ -941,8 +970,10 @@ mod tests {
         let draft = MarkdownDraft::from_markdown(text).unwrap();
         let caret_x = (0..=3)
             .map(|offset| {
-                let byte = draft.utf16_range_to_bytes(offset..offset).unwrap().start;
-                layout.position_for_index(byte).unwrap().x
+                preview_bounds_for_range(&draft, &layout, offset..offset)
+                    .unwrap()[0]
+                    .origin
+                    .x
             })
             .collect::<Vec<_>>();
         assert!(
