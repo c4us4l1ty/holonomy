@@ -163,9 +163,13 @@ wait_for_app_marker 'HOLONOMY_NATIVE_MARKED=A🙂éΩZ'
 send_ime_command commit
 wait_for_app_marker 'HOLONOMY_NATIVE_TEXT=A🙂ééZ'
 
-stage="checking Wayland caret rectangle requests"
-if ! grep -Eq 'zwp_text_input_v3[#@][0-9]+\.set_cursor_rectangle\([[:space:]]*-?[0-9]+,[[:space:]]*-?[0-9]+,[[:space:]]*[1-9][0-9]*,[[:space:]]*[1-9][0-9]*\)' "$app_log"; then
-    echo "GPUI did not send a non-empty text-input-v3 caret rectangle" >&2
+stage="checking Wayland caret rectangle updates"
+cursor_rectangles=$(grep -E 'zwp_text_input_v3[#@][0-9]+\.set_cursor_rectangle\([[:space:]]*-?[0-9]+,[[:space:]]*-?[0-9]+,[[:space:]]*[1-9][0-9]*,[[:space:]]*[1-9][0-9]*\)' "$app_log" \
+    | sed -E 's/.*set_cursor_rectangle\(([^)]*)\).*/\1/' | sort -u)
+rectangle_count=$(printf '%s\n' "$cursor_rectangles" | grep -c . || true)
+if [[ "$rectangle_count" -lt 2 ]]; then
+    echo "GPUI did not send distinct non-empty text-input-v3 caret rectangles as the marked range changed" >&2
+    printf 'Observed rectangles: %s\n' "$cursor_rectangles" >&2
     exit 1
 fi
 
