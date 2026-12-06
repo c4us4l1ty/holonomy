@@ -31,7 +31,9 @@ impl XimHandler {
 
 impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler {
     fn handle_connect(&mut self, client: &mut C) -> Result<(), ClientError> {
-        client.open("C")
+        // Ask XIM for UTF-8 preedit strings; the generic C locale can return
+        // locale-encoded bytes that the client cannot safely decode as UTF-8.
+        client.open("C.UTF-8")
     }
 
     fn handle_open(&mut self, client: &mut C, input_method_id: u16) -> Result<(), ClientError> {

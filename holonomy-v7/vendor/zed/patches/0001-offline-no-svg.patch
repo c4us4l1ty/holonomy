@@ -3578,6 +3578,21 @@ index ff8445a..ef499ea 100644
              ImageFormat::Bmp => self.inner.atoms.BMP__MIME,
              ImageFormat::Tiff => self.inner.atoms.TIFF_MIME,
              ImageFormat::Ico => self.inner.atoms.ICO__MIME,
+diff --git a/crates/gpui_linux/src/linux/x11/xim_handler.rs b/crates/gpui_linux/src/linux/x11/xim_handler.rs
+index 82b7c96..87654e9 100644
+--- a/crates/gpui_linux/src/linux/x11/xim_handler.rs
++++ b/crates/gpui_linux/src/linux/x11/xim_handler.rs
+@@ -31,7 +31,9 @@ impl XimHandler {
+ 
+ impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler {
+     fn handle_connect(&mut self, client: &mut C) -> Result<(), ClientError> {
+-        client.open("C")
++        // Ask XIM for UTF-8 preedit strings; the generic C locale can return
++        // locale-encoded bytes that the client cannot safely decode as UTF-8.
++        client.open("C.UTF-8")
+     }
+ 
+     fn handle_open(&mut self, client: &mut C, input_method_id: u16) -> Result<(), ClientError> {
 diff --git a/crates/gpui_macos/src/pasteboard.rs b/crates/gpui_macos/src/pasteboard.rs
 index 03eea7c..ce678ed 100644
 --- a/crates/gpui_macos/src/pasteboard.rs
