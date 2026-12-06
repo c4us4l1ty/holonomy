@@ -149,6 +149,19 @@ def main() -> int:
             )
             print(f"AT-SPI role: {role}; matching initial/update nodes: {len(initial_matches)}/{len(updated_matches)}")
             return 0
+        except Exception:
+            try:
+                print("--- AT-SPI desktop snapshot ---", file=sys.stderr)
+                for node, _ in collect_tree(pyatspi):
+                    try:
+                        print(f"{node.getRoleName()!s}: {node.name!r}", file=sys.stderr)
+                    except Exception:
+                        continue
+            except Exception as diagnostic_error:
+                print(f"Could not snapshot AT-SPI tree: {diagnostic_error}", file=sys.stderr)
+            print("--- GPUI app log ---", file=sys.stderr)
+            print(log_path.read_text(encoding="utf-8", errors="replace")[-12000:], file=sys.stderr)
+            raise
         finally:
             app.terminate()
             try:
