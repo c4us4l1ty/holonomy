@@ -41,11 +41,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-protocol_xml=$(find /usr/share/wayland-protocols /usr/local/share/wayland-protocols \
-    -type f \( -name input-method-unstable-v2.xml -o -name input-method-v2.xml \) \
-    -print -quit 2>/dev/null || true)
-if [[ -z "$protocol_xml" ]]; then
-    echo "missing text-input-v3 companion input-method-v2 protocol XML under the system wayland-protocols data directories" >&2
+protocol_xml="$(dirname "$0")/../vendor/wayland-protocols/input-method-unstable-v2.xml"
+if [[ ! -f "$protocol_xml" ]]; then
+    echo "missing pinned input-method-v2 protocol XML: $protocol_xml" >&2
     exit 1
 fi
 wayland-scanner client-header "$protocol_xml" "$work_dir/input-method-unstable-v2-client-protocol.h"
