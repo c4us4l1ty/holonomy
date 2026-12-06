@@ -17,11 +17,9 @@ struct ime_state {
     int have_serial;
 };
 
-static void input_method_activate(void *data, struct zwp_input_method_v2 *method,
-                                  struct zwp_input_method_keyboard_grab_v2 *keyboard_grab) {
+static void input_method_activate(void *data, struct zwp_input_method_v2 *method) {
     (void)data;
     (void)method;
-    (void)keyboard_grab;
     puts("IME_ACTIVATED");
     fflush(stdout);
 }
@@ -57,10 +55,10 @@ static void input_method_content_type(void *data, struct zwp_input_method_v2 *me
     (void)purpose;
 }
 
-static void input_method_done(void *data, struct zwp_input_method_v2 *method, uint32_t serial) {
+static void input_method_done(void *data, struct zwp_input_method_v2 *method) {
     (void)method;
     struct ime_state *state = data;
-    state->serial = serial;
+    state->serial += 1;
     state->have_serial = 1;
     printf("IME_READY=%u\n", serial);
     fflush(stdout);
