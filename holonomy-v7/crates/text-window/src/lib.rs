@@ -383,7 +383,9 @@ fn deletion_range_at(text: &str, byte_offset: usize, backward: bool) -> Range<us
     let next = adjacent_grapheme_boundary(text, byte_offset, true);
     let at_boundary = byte_offset == 0
         || byte_offset == text.len()
-        || text.grapheme_indices(true).any(|(boundary, _)| boundary == byte_offset);
+        || text
+            .grapheme_indices(true)
+            .any(|(boundary, _)| boundary == byte_offset);
 
     if !at_boundary {
         previous..next
