@@ -199,8 +199,16 @@ int main(void) {
     }
     struct wl_registry *registry = wl_display_get_registry(state.display);
     wl_registry_add_listener(registry, &registry_listener, &state);
-    if (wl_display_roundtrip(state.display) < 0 || !state.seat || !state.manager ||
-        !state.virtual_keyboard_manager) {
+    for (int attempt = 0; attempt < 50; attempt++) {
+        if (wl_display_roundtrip(state.display) < 0) {
+            break;
+        }
+        if (state.seat && state.manager && state.virtual_keyboard_manager) {
+            break;
+        }
+        usleep(100000);
+    }
+    if (!state.seat || !state.manager || !state.virtual_keyboard_manager) {
         fputs("compositor is missing wl_seat, input-method-v2, or virtual-keyboard-v1\n", stderr);
         return 2;
     }
