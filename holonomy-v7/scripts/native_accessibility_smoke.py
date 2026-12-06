@@ -18,6 +18,7 @@ READY_MARKER = "HOLONOMY_NATIVE_INPUT_READY"
 EXPECTED_INITIAL_TEXT = "A🙂e\u0301Z"
 EXPECTED_UPDATED_TEXT = EXPECTED_INITIAL_TEXT + "q"
 EXPECTED_MULTILINE_TEXT = EXPECTED_UPDATED_TEXT + "\n"
+ACCESSIBILITY_LIMIT_PREFIX = "x" * (4 * 1024 - 1)
 EDITOR_NAME = "Markdown source editor"
 
 
@@ -96,12 +97,17 @@ def wait_for(predicate, timeout: float, description: str):
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: native_accessibility_smoke.py APP_BINARY APP_LOG")
+    if len(sys.argv) not in (3, 4):
+        raise SystemExit("usage: native_accessibility_smoke.py APP_BINARY APP_LOG [limit]")
     binary = str(Path(sys.argv[1]).resolve())
     log_path = Path(sys.argv[2]).resolve()
+    mode = sys.argv[3] if len(sys.argv) == 4 else "normal"
+    if mode not in {"normal", "limit"}:
+        raise SystemExit(f"unknown accessibility smoke mode: {mode}")
     app_env = os.environ.copy()
     app_env["HOLONOMY_NATIVE_INPUT_SMOKE"] = "1"
+    if mode == "limit":
+        app_env["HOLONOMY_NATIVE_ACCESSIBILITY_LIMIT_SMOKE"] = "1"
 
     with log_path.open("w", encoding="utf-8") as app_log:
         app = subprocess.Popen([binary], env=app_env, stdout=app_log, stderr=subprocess.STDOUT)
@@ -162,6 +168,50 @@ def main() -> int:
             initial_matches = [text for _, text in initial_tree if EXPECTED_INITIAL_TEXT in text]
             if not initial_matches:
                 raise AssertionError("AT-SPI tree does not expose the current bounded TextRun value")
+
+            if mode == "limit":
+                subprocess.run(["xdotool", "key", "--clearmodifiers", "End"], check=True)
+                wait_for(
+                    lambda: text_selection_state(editor)
+                    == (0, None, len(ACCESSIBILITY_LIMIT_PREFIX)),
+                    5,
+                    "caret at the end of the AT-SPI limit fixture",
+                )
+                initial_value = editor.queryText().getText(0, -1)
+                if initial_value != ACCESSIBILITY_LIMIT_PREFIX:
+                    raise AssertionError(
+                        f"AT-SPI limit fixture has unexpected initial text length {len(initial_value)}"
+                    )
+                accepted_value = ACCESSIBILITY_LIMIT_PREFIX + "q"
+                subprocess.run(
+                    ["xdotool", "type", "--clearmodifiers", "q"],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                wait_for(
+                    lambda: editor.queryText().getText(0, -1) == accepted_value,
+                    10,
+                    "AT-SPI value update to the 4 KiB editor limit",
+                )
+                subprocess.run(
+                    ["xdotool", "type", "--clearmodifiers", "z"],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                time.sleep(0.5)
+                final_value = editor.queryText().getText(0, -1)
+                if final_value != accepted_value:
+                    raise AssertionError(
+                        "native edit beyond the 4 KiB limit changed the AT-SPI value"
+                    )
+                print(
+                    "PASS: AT-SPI value reaches 4 KiB and remains unchanged after an over-limit native edit"
+                )
+                return 0
 
             subprocess.run(["xdotool", "key", "--clearmodifiers", "End"], check=True)
             wait_for(

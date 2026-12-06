@@ -1290,20 +1290,31 @@ fn main() {
     Application::with_platform(platform).run(|cx: &mut App| {
         let wayland_native_input_smoke =
             std::env::var_os("HOLONOMY_NATIVE_WAYLAND_INPUT_SMOKE").is_some();
-        let native_input_smoke =
-            std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() || wayland_native_input_smoke;
+        let accessibility_limit_smoke =
+            std::env::var_os("HOLONOMY_NATIVE_ACCESSIBILITY_LIMIT_SMOKE").is_some();
+        let native_input_smoke = std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some()
+            || wayland_native_input_smoke
+            || accessibility_limit_smoke;
         let window = cx
             .open_window(WindowOptions::default(), |_, cx| {
                 cx.new(|cx| {
-                    let source = if native_input_smoke {
-                        "A🙂e\u{301}Z"
+                    let source = if accessibility_limit_smoke {
+                        "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1)
+                    } else if native_input_smoke {
+                        "A🙂e\u{301}Z".to_owned()
                     } else {
-                        STARTER_MARKDOWN
+                        STARTER_MARKDOWN.to_owned()
                     };
-                    let mut draft = MarkdownDraft::from_markdown(source)
+                    let mut draft = MarkdownDraft::from_markdown(&source)
                         .expect("sample draft is below the fixed byte limit");
                     if native_input_smoke {
-                        let caret = if wayland_native_input_smoke { 5 } else { 6 };
+                        let caret = if wayland_native_input_smoke {
+                            5
+                        } else if accessibility_limit_smoke {
+                            source.encode_utf16().count()
+                        } else {
+                            6
+                        };
                         draft
                             .set_selection_utf16(caret..caret)
                             .expect("native smoke caret is within the sample text");

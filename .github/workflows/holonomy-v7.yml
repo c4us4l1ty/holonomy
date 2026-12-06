@@ -155,6 +155,9 @@ jobs:
           PY
           fi
           exit "$status"
+      - name: Verify AT-SPI value stays stable after an over-limit native edit
+        if: always() && steps.build-linux-shell.outcome == 'success'
+        run: timeout --signal=TERM 45s xvfb-run -a dbus-run-session -- /usr/bin/python3 scripts/native_accessibility_smoke.py target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-accessibility-limit.log limit
       - name: Exercise native X11 text input and selection
         if: always() && steps.build-linux-shell.outcome == 'success'
         run: timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
