@@ -17,6 +17,7 @@ from pathlib import Path
 READY_MARKER = "HOLONOMY_NATIVE_INPUT_READY"
 EXPECTED_INITIAL_TEXT = "A🙂e\u0301Z"
 EXPECTED_UPDATED_TEXT = EXPECTED_INITIAL_TEXT + "q"
+EXPECTED_MULTILINE_TEXT = EXPECTED_UPDATED_TEXT + "\n"
 EDITOR_NAME = "Markdown source editor"
 
 
@@ -69,6 +70,14 @@ def collect_tree(pyatspi):
     desktop = pyatspi.Registry.getDesktop(0)
     nodes = list(descendants(desktop))
     return [(node, node_text(node)) for node in nodes]
+
+
+def text_selection_state(editor):
+    text = editor.queryText()
+    count = text.getNSelections()
+    selection = text.getSelection(0) if count else None
+    offsets = tuple(selection[:2]) if selection is not None else None
+    return count, offsets, text.getCaretOffset()
 
 
 def wait_for(predicate, timeout: float, description: str):
@@ -154,6 +163,15 @@ def main() -> int:
             if not initial_matches:
                 raise AssertionError("AT-SPI tree does not expose the current bounded TextRun value")
 
+            text_iface = editor.queryText()
+            if not text_iface.setCaretOffset(len(EXPECTED_INITIAL_TEXT)):
+                raise AssertionError("AT-SPI could not place the caret at the end of the initial text")
+            wait_for(
+                lambda: text_selection_state(editor) == (0, None, len(EXPECTED_INITIAL_TEXT)),
+                5,
+                "AT-SPI caret placement at the initial text end",
+            )
+
             subprocess.run(
                 ["xdotool", "type", "--clearmodifiers", "q"],
                 check=True,
@@ -177,10 +195,61 @@ def main() -> int:
                 10,
                 "AT-SPI TextRun value update after native editing",
             )
-            print(
-                "PASS: Linux AT-SPI exposes the focused labeled text editor and reflects a native text edit"
+            updated_text_iface = editor.queryText()
+            end_offset = len(EXPECTED_UPDATED_TEXT)
+            if not updated_text_iface.setCaretOffset(end_offset):
+                raise AssertionError("AT-SPI could not place the caret at the updated text end")
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Left"], check=True)
+            wait_for(
+                lambda: text_selection_state(editor) == (0, None, end_offset - 1),
+                5,
+                "AT-SPI caret movement before the final grapheme",
             )
-            print(f"AT-SPI role: {role}; matching initial/update nodes: {len(initial_matches)}/{len(updated_matches)}")
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Shift+Left"], check=True)
+            reversed_selection = wait_for(
+                lambda: (
+                    state
+                    if (state := text_selection_state(editor)) == (1, (end_offset - 2, end_offset - 1), end_offset - 2)
+                    else None
+                ),
+                5,
+                "AT-SPI reversed native text selection",
+            )
+
+            text_iface = editor.queryText()
+            if not text_iface.setCaretOffset(0):
+                raise AssertionError("AT-SPI could not place the caret at the start of the text")
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Shift+Right"], check=True)
+            forward_selection = wait_for(
+                lambda: (
+                    state
+                    if (state := text_selection_state(editor)) == (1, (0, 1), 1)
+                    else None
+                ),
+                5,
+                "AT-SPI forward native text selection",
+            )
+
+            if not text_iface.setCaretOffset(end_offset):
+                raise AssertionError("AT-SPI could not place the caret before the multiline edit")
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True)
+            wait_for(
+                lambda: editor.queryText().getText(0, -1) == EXPECTED_MULTILINE_TEXT,
+                10,
+                "AT-SPI multiline text update",
+            )
+            multiline_tree = collect_tree(pyatspi)
+            if not any(EXPECTED_MULTILINE_TEXT in value for _, value in multiline_tree):
+                raise AssertionError("AT-SPI tree does not preserve the native multiline value")
+
+            print(
+                "PASS: AT-SPI exposes the focused editor, native value update, forward/reversed selection, and multiline text"
+            )
+            print(
+                f"AT-SPI role: {role}; matching value nodes: "
+                f"{len(initial_matches)}/{len(updated_matches)}; "
+                f"selection states: {reversed_selection}/{forward_selection}"
+            )
             return 0
         except Exception:
             try:
