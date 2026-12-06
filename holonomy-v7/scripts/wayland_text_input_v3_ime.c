@@ -60,7 +60,7 @@ static void input_method_done(void *data, struct zwp_input_method_v2 *method) {
     struct ime_state *state = data;
     state->serial += 1;
     state->have_serial = 1;
-    printf("IME_READY=%u\n", serial);
+    printf("IME_READY=%u\n", state->serial);
     fflush(stdout);
 }
 
