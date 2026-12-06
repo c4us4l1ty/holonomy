@@ -700,19 +700,48 @@ fn workspace(
                                     return;
                                 }
                                 let key = stroke.key.as_str();
-                                let changed = keyboard_view.update(cx, |shell, cx| {
-                                    let handled = apply_navigation_key(
-                                        &mut shell.draft,
-                                        key,
-                                        modifiers.shift,
-                                    );
-                                    if handled {
-                                        cx.notify();
-                                    }
-                                    handled
-                                });
-                                if changed {
-                                    if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
+                                let is_enter = key.eq_ignore_ascii_case("enter")
+                                    || key.eq_ignore_ascii_case("return");
+                                let (handled, text_changed) =
+                                    keyboard_view.update(cx, |shell, cx| {
+                                        if is_enter && shell.draft.marked_range_utf16().is_none() {
+                                            let selection = shell.draft.selection_utf16();
+                                            let changed = shell
+                                                .preview_byte_range(selection.clone())
+                                                .is_some()
+                                                && replace_native_text(
+                                                    &mut shell.draft,
+                                                    Some(selection),
+                                                    "\n",
+                                                )
+                                                .is_ok();
+                                            if changed {
+                                                cx.notify();
+                                            }
+                                            return (true, changed);
+                                        }
+
+                                        let handled = apply_navigation_key(
+                                            &mut shell.draft,
+                                            key,
+                                            modifiers.shift,
+                                        );
+                                        if handled {
+                                            cx.notify();
+                                        }
+                                        (handled, false)
+                                    });
+                                if handled {
+                                    if text_changed {
+                                        window.notify_text_input_changed(&keyboard_focus);
+                                        if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
+                                            let shell = keyboard_view.read(cx);
+                                            println!(
+                                                "HOLONOMY_NATIVE_TEXT={}",
+                                                shell.draft.as_markdown()
+                                            );
+                                        }
+                                    } else if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
                                         let shell = keyboard_view.read(cx);
                                         let selection = shell.draft.selection_utf16();
                                         let reversed = shell.draft.selection_reversed();
@@ -1104,6 +1133,15 @@ mod tests {
             .expect("TextInput must expose the extended line selection");
         assert_eq!(selection.anchor.character_index, 0);
         assert_eq!(selection.focus.character_index, 5);
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (markdown, selection) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (shell.draft.as_markdown().to_owned(), shell.draft.selection_utf16())
+        });
+        assert_eq!(markdown, "\n", "Enter replaces the selected line with a newline");
+        assert_eq!(selection, 1..1);
     }
 
     #[test]
