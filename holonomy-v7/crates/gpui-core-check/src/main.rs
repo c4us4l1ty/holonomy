@@ -2,8 +2,7 @@ use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler,
     FocusHandle, FontWeight, IntoElement, MouseButton, Pixels, Render, Role, StyledText,
-    TextLayout, UTF16Selection, Window,
-    WindowOptions, canvas, div, px, rgb,
+    TextLayout, UTF16Selection, Window, WindowOptions, canvas, div, px, rgb,
 };
 use holonomy_v7_text_window::{DraftError, MarkdownDraft};
 use std::ops::Range;
@@ -59,7 +58,10 @@ fn line_fragment_bounds(
 ) -> Bounds<Pixels> {
     let left = start.x.min(end.x);
     let right = start.x.max(end.x).max(left + px(1.));
-    Bounds::from_corners(gpui::point(left, start.y), gpui::point(right, start.y + height))
+    Bounds::from_corners(
+        gpui::point(left, start.y),
+        gpui::point(right, start.y + height),
+    )
 }
 
 impl OfflineShell {
