@@ -111,6 +111,20 @@ wait_for_app_marker() {
     return 1
 }
 
+wait_for_app_marker_count() {
+    local marker=$1
+    local expected_count=$2
+    for _ in {1..150}; do
+        local observed_count
+        observed_count=$(grep -F -c "$marker" "$app_log" 2>/dev/null || true)
+        [[ "$observed_count" -ge "$expected_count" ]] && return 0
+        kill -0 "$app_pid" 2>/dev/null || { tail -n 80 "$app_log" >&2; return 1; }
+        sleep 0.1
+    done
+    echo "Timed out waiting for $expected_count occurrences of GPUI Wayland marker: $marker" >&2
+    return 1
+}
+
 send_ime_command() {
     local command=$1
     printf '%s\n' "$command" >&3
@@ -159,7 +173,7 @@ wait_for_app_marker 'HOLONOMY_NATIVE_MARKED=A🙂éZ range=None'
 
 stage="sending a second preedit and committing text"
 send_ime_command preedit
-wait_for_app_marker 'HOLONOMY_NATIVE_MARKED=A🙂éΩZ'
+wait_for_app_marker_count 'HOLONOMY_NATIVE_MARKED=A🙂éΩZ' 2
 send_ime_command commit
 wait_for_app_marker 'HOLONOMY_NATIVE_TEXT=A🙂ééZ'
 
