@@ -960,6 +960,82 @@ mod tests {
     }
 
     #[test]
+    fn dispatched_navigation_keys_update_selection_and_accessibility_tree() {
+        let mut app = TestAppContext::single();
+        let text = "A🙂e\u{301}Z";
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown(text).unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft.set_selection_utf16(6..6).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        let selection = cx.update(|_, app| view.read(app).draft.selection_utf16());
+        assert_eq!(selection, 5..5, "Left moves by the final grapheme");
+
+        cx.simulate_keystrokes("shift-left");
+        cx.run_until_parked();
+        let (selection, reversed) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.draft.selection_utf16(),
+                shell.draft.selection_reversed(),
+            )
+        });
+        assert_eq!(selection, 3..5, "Shift-Left selects the e plus combining mark");
+        assert!(reversed, "selection direction follows the active head");
+        let update = cx
+            .accessibility_tree_update()
+            .expect("keyboard selection must update the active accessibility tree");
+        let selection = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.text_selection())
+            .expect("focused TextInput must expose the keyboard selection");
+        assert_eq!(selection.anchor.character_index, 4);
+        assert_eq!(selection.focus.character_index, 2);
+
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        let selection = cx.update(|_, app| view.read(app).draft.selection_utf16());
+        assert_eq!(selection, 0..0, "Home collapses to the start of the line");
+        cx.simulate_keystrokes("shift-end");
+        cx.run_until_parked();
+        let (selection, reversed) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.draft.selection_utf16(),
+                shell.draft.selection_reversed(),
+            )
+        });
+        assert_eq!(selection, 0..6, "Shift-End extends to the line end");
+        assert!(!reversed);
+        let update = cx
+            .accessibility_tree_update()
+            .expect("line selection must update the accessibility tree");
+        let selection = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.text_selection())
+            .expect("TextInput must expose the extended line selection");
+        assert_eq!(selection.anchor.character_index, 0);
+        assert_eq!(selection.focus.character_index, 5);
+    }
+
+    #[test]
     fn accessibility_selection_maps_utf16_orientation_to_text_run_characters() {
         let text = "A🙂é";
         assert_eq!(
