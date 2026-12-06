@@ -220,7 +220,8 @@ fn rtl_caret_position(layout: &TextLayout, byte_index: usize) -> Option<gpui::Po
         return None;
     }
     let paragraph = paragraphs.first()?;
-    let x = pure_rtl_line_x_for_index(paragraph, layout.text(), byte_index)?;
+    let text = layout.text();
+    let x = pure_rtl_line_x_for_index(paragraph, &text, byte_index)?;
     let mut position = layout.position_for_index(byte_index)?;
     position.x = layout.bounds().origin.x + x;
     Some(position)
