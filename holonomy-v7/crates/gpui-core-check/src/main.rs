@@ -33,6 +33,47 @@ fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> b
     true
 }
 
+fn accessibility_preview_value(draft: &MarkdownDraft) -> String {
+    let source_len = draft.as_markdown().encode_utf16().count();
+    draft
+        .text_for_utf16_range(0..source_len, MAX_NATIVE_TEXT_QUERY_BYTES)
+        .expect("whole draft range is valid")
+        .1
+        .to_owned()
+}
+
+fn utf16_offset_to_character_index(text: &str, offset: usize) -> Option<usize> {
+    let mut utf16_offset = 0;
+    let mut character_index = 0;
+    for character in text.chars() {
+        if utf16_offset == offset {
+            return Some(character_index);
+        }
+        utf16_offset += character.len_utf16();
+        character_index += 1;
+        if utf16_offset > offset {
+            return None;
+        }
+    }
+    (utf16_offset == offset).then_some(character_index)
+}
+
+fn accessibility_text_selection(
+    text: &str,
+    range: Range<usize>,
+    reversed: bool,
+) -> Option<(usize, usize)> {
+    let (anchor, focus) = if reversed {
+        (range.end, range.start)
+    } else {
+        (range.start, range.end)
+    };
+    Some((
+        utf16_offset_to_character_index(text, anchor)?,
+        utf16_offset_to_character_index(text, focus)?,
+    ))
+}
+
 fn native_text_for_range(
     draft: &MarkdownDraft,
     range: Range<usize>,
@@ -390,15 +431,9 @@ impl Render for OfflineShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let focus_handle = self.focus_handle.clone();
-        let source = self
-            .draft
-            .text_for_utf16_range(
-                0..self.draft.as_markdown().encode_utf16().count(),
-                MAX_NATIVE_TEXT_QUERY_BYTES,
-            )
-            .expect("whole draft range is valid")
-            .1
-            .to_owned();
+        let source = accessibility_preview_value(&self.draft);
+        let selection = self.draft.selection_utf16();
+        let selection_reversed = self.draft.selection_reversed();
         let rendered_source = StyledText::new(source.clone());
         self.preview_layout = rendered_source.layout().clone();
         div()
@@ -413,6 +448,8 @@ impl Render for OfflineShell {
                 focus_handle,
                 source,
                 rendered_source,
+                selection,
+                selection_reversed,
             )))
             .child(status_bar())
     }
@@ -552,6 +589,8 @@ fn workspace(
     focus_handle: FocusHandle,
     source: String,
     rendered_source: StyledText,
+    selection: Range<usize>,
+    selection_reversed: bool,
 ) -> impl IntoElement {
     div()
         .flex_1()
@@ -587,6 +626,39 @@ fn workspace(
                         .aria_label("Markdown source editor")
                         .aria_description("Edits the visible bounded Markdown source preview.")
                         .aria_value(source.clone())
+                        .a11y_synthetic_children({
+                            let text = source.clone();
+                            move |builder| {
+                                let mut text_run = gpui::accesskit::Node::new(Role::TextRun);
+                                text_run.set_value(text.clone());
+                                text_run.set_character_lengths(
+                                    text.chars()
+                                        .map(|character| character.len_utf8() as u8)
+                                        .collect::<Vec<u8>>(),
+                                );
+                                let run_id = builder.synthetic_node_id("markdown-preview");
+                                if builder.push_child(run_id, text_run) {
+                                    if let Some((anchor, focus)) = accessibility_text_selection(
+                                        &text,
+                                        selection.clone(),
+                                        selection_reversed,
+                                    ) {
+                                        builder.parent_node().set_text_selection(
+                                            gpui::accesskit::TextSelection {
+                                                anchor: gpui::accesskit::TextPosition {
+                                                    node: run_id,
+                                                    character_index: anchor,
+                                                },
+                                                focus: gpui::accesskit::TextPosition {
+                                                    node: run_id,
+                                                    character_index: focus,
+                                                },
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        })
                         .relative()
                         .track_focus(&focus_handle)
                         .on_key_down({
@@ -766,6 +838,40 @@ mod tests {
         assert!(preview_byte_range(&draft, &layout, end..end).is_some());
         assert!(preview_byte_range(&draft, &layout, end..end + 1).is_none());
         assert!(preview_bounds_for_range(&draft, &layout, end..end + 1).is_none());
+    }
+
+    #[test]
+    fn accessibility_selection_maps_utf16_orientation_to_text_run_characters() {
+        let text = "A🙂é";
+        assert_eq!(
+            accessibility_text_selection(text, 1..3, false),
+            Some((1, 2))
+        );
+        assert_eq!(accessibility_text_selection(text, 1..3, true), Some((2, 1)));
+        assert_eq!(
+            accessibility_text_selection(text, 3..3, false),
+            Some((2, 2))
+        );
+        assert_eq!(
+            accessibility_text_selection(text, 1..4, false),
+            Some((1, 3))
+        );
+        assert_eq!(accessibility_text_selection(text, 1..5, false), None);
+        assert_eq!(utf16_offset_to_character_index(text, 2), None);
+    }
+
+    #[test]
+    fn accessibility_value_tracks_edits_and_stays_within_the_rendered_preview() {
+        let mut draft = MarkdownDraft::from_markdown("first draft").unwrap();
+        assert_eq!(accessibility_preview_value(&draft), "first draft");
+        draft.replace_range(0..5, "updated").unwrap();
+        assert_eq!(accessibility_preview_value(&draft), "updated draft");
+
+        let long = format!("{}🙂", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
+        let long_draft = MarkdownDraft::from_markdown(&long).unwrap();
+        let value = accessibility_preview_value(&long_draft);
+        assert_eq!(value.len(), MAX_NATIVE_TEXT_QUERY_BYTES - 1);
+        assert!(value.is_char_boundary(value.len()));
     }
 
     #[test]
