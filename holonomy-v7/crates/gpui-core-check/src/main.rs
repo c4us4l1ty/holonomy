@@ -931,12 +931,9 @@ mod tests {
         let oversized_replacement = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES + 1);
         let (rejected, source_after_rejection) = cx.update(|_, app| {
             view.update(app, |shell, cx| {
-                let rejected = replace_native_text(
-                    &mut shell.draft,
-                    Some(0..0),
-                    &oversized_replacement,
-                )
-                .is_err();
+                let rejected =
+                    replace_native_text(&mut shell.draft, Some(0..0), &oversized_replacement)
+                        .is_err();
                 let source = shell.draft.as_markdown().to_owned();
                 cx.notify();
                 (rejected, source)
