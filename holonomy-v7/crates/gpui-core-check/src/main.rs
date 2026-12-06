@@ -1209,8 +1209,8 @@ fn main() {
     Application::with_platform(platform).run(|cx: &mut App| {
         let wayland_native_input_smoke =
             std::env::var_os("HOLONOMY_NATIVE_WAYLAND_INPUT_SMOKE").is_some();
-        let native_input_smoke = std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some()
-            || wayland_native_input_smoke;
+        let native_input_smoke =
+            std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() || wayland_native_input_smoke;
         let window = cx
             .open_window(WindowOptions::default(), |_, cx| {
                 cx.new(|cx| {
