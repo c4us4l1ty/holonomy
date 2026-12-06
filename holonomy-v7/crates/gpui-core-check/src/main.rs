@@ -1275,10 +1275,16 @@ mod tests {
         assert_eq!(draft.as_markdown(), "A");
         assert_eq!(draft.selection_utf16(), 1..1);
 
-        assert_eq!(apply_deletion_key(&mut draft, "delete"), Some(true));
+        assert_eq!(apply_deletion_key(&mut draft, "backspace"), Some(true));
         assert_eq!(draft.as_markdown(), "");
         assert_eq!(apply_deletion_key(&mut draft, "delete"), Some(false));
         assert_eq!(apply_deletion_key(&mut draft, "unknown"), None);
+
+        let mut draft = MarkdownDraft::from_markdown("A🙂").unwrap();
+        draft.set_selection_utf16(0..0).unwrap();
+        assert_eq!(apply_deletion_key(&mut draft, "delete"), Some(true));
+        assert_eq!(draft.as_markdown(), "🙂");
+        assert_eq!(draft.selection_utf16(), 0..0);
     }
 
     #[test]
