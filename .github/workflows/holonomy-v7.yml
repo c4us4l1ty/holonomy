@@ -137,7 +137,21 @@ jobs:
           fi
           exit "$status"
       - name: Exercise Linux AT-SPI accessibility tree and native text update
-        run: timeout --signal=TERM 45s xvfb-run -a dbus-run-session -- /usr/bin/python3 scripts/native_accessibility_smoke.py target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-accessibility.log
+        run: |
+          set +e
+          timeout --signal=TERM 45s xvfb-run -a dbus-run-session -- /usr/bin/python3 scripts/native_accessibility_smoke.py target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-accessibility-app.log > /tmp/holonomy-accessibility-test.log 2>&1
+          status=$?
+          cat /tmp/holonomy-accessibility-test.log
+          if [ "$status" -ne 0 ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path('/tmp/holonomy-accessibility-test.log').read_text(errors='replace')
+          report = text[-5000:]
+          escaped = report.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f'::error title=Linux AT-SPI integration failed::{escaped}')
+          PY
+          fi
+          exit "$status"
       - name: Exercise native X11 text input and selection
         run: timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
       - name: Exercise native XIM preedit and commit through IBus
@@ -151,15 +165,17 @@ jobs:
         if: always()
         run: python3 scripts/check_offline.py
       - name: Generate resolved Cargo SPDX inventory
+        if: always()
         run: |
           cargo metadata --locked --offline --format-version 1 > /tmp/holonomy-v7-cargo-metadata.json
           python3 scripts/generate_spdx_sbom.py /tmp/holonomy-v7-cargo-metadata.json /tmp/holonomy-v7.spdx.json
       - name: Upload resolved Cargo SPDX inventory
+        if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: holonomy-v7-cargo-spdx
           path: /tmp/holonomy-v7.spdx.json
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30
       - name: Export Cargo.lock annotations, batch 1
         if: always() && github.event_name == 'workflow_dispatch'
