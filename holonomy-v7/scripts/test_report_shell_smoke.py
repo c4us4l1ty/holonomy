@@ -31,15 +31,26 @@ class ShellSmokeReportTests(unittest.TestCase):
                     result = reporter.main()
         return result, output.getvalue()
 
-    def test_requires_clean_exit_presented_frame_and_no_internet_sockets(self) -> None:
-        result, output = self.run_report("HOLONOMY_FRAME_PRESENTED\n", "0\n", "")
+    def test_requires_frame_and_verified_internet_socket_denials(self) -> None:
+        log = "HOLONOMY_NETWORK_GUARD_ACTIVE\nHOLONOMY_INET_SOCKET_DENIAL_VERIFIED\nHOLONOMY_FRAME_PRESENTED\n"
+        trace = (
+            "socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = -1 EPERM (Operation not permitted)\n"
+            "socket(AF_INET6, SOCK_STREAM, IPPROTO_IP) = -1 EPERM (Operation not permitted)\n"
+        )
+        result, output = self.run_report(log, "0\n", trace)
         self.assertEqual(result, 0)
-        self.assertIn("presented a frame", output)
+        self.assertIn("seccomp blocked both Internet socket families", output)
 
     def test_fails_when_frame_was_not_presented(self) -> None:
-        result, output = self.run_report("HOLONOMY_WINDOW_OPENED\n", "0\n", "")
+        log = "HOLONOMY_NETWORK_GUARD_ACTIVE\nHOLONOMY_INET_SOCKET_DENIAL_VERIFIED\n"
+        trace = (
+            "socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = -1 EPERM (Operation not permitted)\n"
+            "socket(AF_INET6, SOCK_STREAM, IPPROTO_IP) = -1 EPERM (Operation not permitted)\n"
+        )
+        result, output = self.run_report(log, "0\n", trace)
         self.assertEqual(result, 1)
         self.assertIn("frame marker=False", output)
+
 
     def test_fails_on_unclean_event_loop_exit(self) -> None:
         result, output = self.run_report("HOLONOMY_FRAME_PRESENTED\n", "124\n", "")
@@ -51,7 +62,7 @@ class ShellSmokeReportTests(unittest.TestCase):
             "HOLONOMY_FRAME_PRESENTED\n", "0\n", "socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3\n"
         )
         self.assertEqual(result, 1)
-        self.assertIn("internet sockets=1", output)
+        self.assertIn("Internet socket probes=1", output)
 
 
 if __name__ == "__main__":

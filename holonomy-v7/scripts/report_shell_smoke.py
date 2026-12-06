@@ -26,20 +26,24 @@ def main() -> int:
         trace = f"could not read syscall trace: {error}"
 
     internet_sockets = [line for line in trace.splitlines() if re.search(r"AF_INET6?", line)]
+    denied_sockets = [line for line in internet_sockets if re.search(r"= -1 EPERM(?: |$)", line)]
     frame_presented = "HOLONOMY_FRAME_PRESENTED" in log
-    if status or internet_sockets or not frame_presented:
+    guard_active = "HOLONOMY_NETWORK_GUARD_ACTIVE" in log
+    denial_verified = "HOLONOMY_INET_SOCKET_DENIAL_VERIFIED" in log
+    if status or not frame_presented or not guard_active or not denial_verified or len(internet_sockets) != 2 or len(denied_sockets) != 2:
         excerpt = log if len(log) <= 3000 else log[:1500] + "\n... log excerpt ...\n" + log[-1450:]
         details = (
-            f"exit status={status}; frame marker={frame_presented}; "
-            f"internet sockets={len(internet_sockets)}\n{excerpt}"
+            f"exit status={status}; frame marker={frame_presented}; seccomp guard={guard_active}; "
+            f"denial marker={denial_verified}; Internet socket probes={len(internet_sockets)}; "
+            f"EPERM denials={len(denied_sockets)}\n{excerpt}"
         )
         if internet_sockets:
             details += "\n" + "\n".join(internet_sockets[-10:])
         escaped = details.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        print(f"::error title=GPUI Linux frame smoke test failed::{escaped}")
+        print(f"::error title=GPUI Linux frame/network-guard smoke failed::{escaped}")
         return 1
 
-    print("PASS: Xvfb normal event loop presented a frame and exited cleanly with no AF_INET/AF_INET6 socket syscalls")
+    print("PASS: Xvfb shell presented a frame; seccomp blocked both Internet socket families while allowing local IPC")
     return 0
 
 
