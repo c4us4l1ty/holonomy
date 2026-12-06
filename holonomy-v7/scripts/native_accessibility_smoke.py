@@ -128,6 +128,16 @@ def main() -> int:
                 text=True,
             )
 
+            window_id = subprocess.check_output(
+                ["xdotool", "search", "--onlyvisible", "--name", "Holonomy Native Input Smoke"],
+                text=True,
+            ).splitlines()[0]
+            subprocess.run(["xdotool", "windowfocus", "--sync", window_id], check=True)
+            subprocess.run(
+                ["xdotool", "mousemove", "--window", window_id, "500", "340", "click", "1"],
+                check=True,
+            )
+
             editor = wait_for(lambda: find_editor(pyatspi), 25, "AT-SPI TextInput with its stable label")
             role = editor.getRoleName().lower()
             if "text" not in role and "entry" not in role:
@@ -177,7 +187,13 @@ def main() -> int:
                 print("--- AT-SPI desktop snapshot ---", file=sys.stderr)
                 for node, _ in collect_tree(pyatspi):
                     try:
-                        print(f"{node.getRoleName()!s}: {node.name!r}", file=sys.stderr)
+                        state = node.getState()
+                        focused = state.contains(pyatspi.STATE_FOCUSED)
+                        focusable = state.contains(pyatspi.STATE_FOCUSABLE)
+                        print(
+                            f"{node.getRoleName()!s}: {node.name!r} focused={focused} focusable={focusable}",
+                            file=sys.stderr,
+                        )
                     except Exception:
                         continue
             except Exception as diagnostic_error:
