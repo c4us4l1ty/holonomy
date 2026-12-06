@@ -105,6 +105,29 @@ def main() -> int:
 
             import pyatspi
 
+            # AccessKit's Unix adapter intentionally exports its tree only when
+            # the AT-SPI status service reports an active screen reader. Toggle
+            # that status in this private dbus-run-session to exercise the real
+            # accessibility bus without launching a full desktop screen reader.
+            time.sleep(1)
+            subprocess.run(
+                [
+                    "dbus-send",
+                    "--session",
+                    "--print-reply",
+                    "--dest=org.a11y.Bus",
+                    "/org/a11y/bus",
+                    "org.freedesktop.DBus.Properties.Set",
+                    "string:org.a11y.Status",
+                    "string:IsEnabled",
+                    "variant:boolean:true",
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+
             editor = wait_for(lambda: find_editor(pyatspi), 25, "AT-SPI TextInput with its stable label")
             role = editor.getRoleName().lower()
             if "text" not in role and "entry" not in role:

@@ -30,7 +30,7 @@ jobs:
       - name: Install Linux shell build and smoke-test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libglx-mesa0 xvfb xauth xdotool x11-xkb-utils strace ibus dbus-daemon at-spi2-core python3-pyatspi sway xwayland libwayland-bin
+          sudo apt-get install --yes pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libglx-mesa0 xvfb xauth xdotool x11-xkb-utils strace ibus dbus-daemon dbus-bin at-spi2-core python3-pyatspi sway xwayland libwayland-bin
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.99.1
@@ -167,7 +167,7 @@ jobs:
       - name: Generate resolved Cargo SPDX inventory
         if: always()
         run: |
-          cargo metadata --locked --offline --format-version 1 > /tmp/holonomy-v7-cargo-metadata.json
+          cargo metadata --locked --format-version 1 > /tmp/holonomy-v7-cargo-metadata.json
           python3 scripts/generate_spdx_sbom.py /tmp/holonomy-v7-cargo-metadata.json /tmp/holonomy-v7.spdx.json
       - name: Upload resolved Cargo SPDX inventory
         if: always()
