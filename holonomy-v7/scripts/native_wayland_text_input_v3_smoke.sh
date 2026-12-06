@@ -155,7 +155,7 @@ wait_for_app_marker 'HOLONOMY_NATIVE_MARKED=A🙂éΩZ'
 
 stage="cancelling and unmarking native preedit"
 send_ime_command cancel
-wait_for_app_marker 'HOLONOMY_NATIVE_TEXT=A🙂éZ'
+wait_for_app_marker 'HOLONOMY_NATIVE_MARKED=A🙂éZ range=None'
 
 stage="sending a second preedit and committing text"
 send_ime_command preedit
