@@ -15,6 +15,7 @@ const TEXT: u32 = 0xe8ebf2;
 const MUTED: u32 = 0x929bad;
 const ACCENT: u32 = 0x8ac7b4;
 const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
+const STARTER_MARKDOWN: &str = "# Your notes\n\nClick here and start typing in Markdown.";
 
 struct OfflineShell {
     draft: MarkdownDraft,
@@ -791,6 +792,18 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, point, size};
 
+    #[test]
+    fn starter_markdown_uses_real_line_breaks() {
+        assert_eq!(
+            STARTER_MARKDOWN.lines().collect::<Vec<_>>(),
+            [
+                "# Your notes",
+                "",
+                "Click here and start typing in Markdown.",
+            ]
+        );
+    }
+
     fn laid_out_text(cx: &mut TestAppContext, text: String, width: Pixels) -> TextLayout {
         let cx = cx.add_empty_window();
         let styled_text = StyledText::new(text);
@@ -1217,7 +1230,7 @@ fn main() {
                     let source = if native_input_smoke {
                         "A🙂e\u{301}Z"
                     } else {
-                        "# Your notes\\n\\nClick here and start typing in Markdown."
+                        STARTER_MARKDOWN
                     };
                     let mut draft = MarkdownDraft::from_markdown(source)
                         .expect("sample draft is below the fixed byte limit");

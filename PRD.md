@@ -16,18 +16,18 @@
 
 ## Current v7 implementation status (2026-12-05)
 
-**Nothing described here is implemented as v7 yet.** This checkout contains the historical H1/v3, v5.1.0, and v6 directories plus this v7 PRD draft; it has no v7 application code, GPUI fork, Linux/Android build, or v7 security controls. The items below are requirements and design decisions, not delivered features. `git diff --check` only validates this document's whitespace; it is not a product or security test.
+This checkout contains an **early Linux GPUI engineering shell**, not the product specified below. The v7 workspace includes a patched vendored GPUI source tree and an in-memory Markdown input spike. Its source draft is capped at 64 KiB and the visible/native text preview is capped at 4 KiB; neither bound covers all GPUI/OS/allocator copies, provides a secure scroll lease, or constitutes a plaintext-residency guarantee. The UI has no document library or file I/O. Hosted workflow [47663773347](https://github.com/c4us4l1ty/holonomy/actions/runs/47663773347) passed workspace tests, Linux build/frame smoke, X11/XIM and genuine Wayland text-input-v3 integration smokes, and offline/no-SVG preflight checks. Those checks do not establish a releasable editor, sandboxed network denial, final-binary/SBOM qualification, or security controls. This table distinguishes the engineering spike from the intended product; nothing below should be read as a release claim.
 
 | Capability | v7 status today | Intended v7 requirement |
 | --- | --- | --- |
-| Quiet MD fork and GPUI frontend | Not started | Fork a pinned upstream revision; keep the actual writing behavior and qualify on Linux and Android. |
-| Rust-only product implementation | Not started | Product logic and UI in Rust; no Kotlin/Java/Swift/C++ product implementation. Any unavoidable declarative packaging or OS bridge must be documented. |
-| Network denial / no AI-agent integration | Not implemented in v7 | Remove network clients and deny app network access at the OS boundary; no sync, telemetry, updates, remote fonts, cloud, or agent endpoints. |
-| Post-quantum cryptography (PQC) | Not implemented in v7 | Mandatory for encrypted `.wavefunction` and release authenticity; exact key envelope and algorithms require review. Plain `.md` interchange stays unencrypted. |
-| No-SVG policy / H1-style bundled fonts | Not implemented in v7 | No SVG parser or SVG assets in runtime/user content; bundle compressed, subsetted, licensed fonts with sufficient multilingual coverage and no downloads. |
-| Android platform confinement | Not implemented in v7 | Use Android's app sandbox and explicit Storage Access Framework grants; qualify it independently. |
-| Markdown and variable-length `.wavefunction` storage | Not implemented in v7 | Markdown is the logical content model; variable-length `.wavefunction` is the encrypted on-disk format; `.md` is explicit plaintext import/export. |
-| Bounded plaintext, safe saves, update compatibility | Not implemented in v7 | Implement and pass the separate gates in this PRD before claiming protection or durability. |
+| Quiet MD fork and GPUI frontend | Patched GPUI source and a small Linux shell/input spike exist; not the Quiet MD editor, document model, or behavior. | Fork a pinned upstream revision; keep the actual writing behavior and qualify on Linux and Android. |
+| Rust-only product implementation | The current v7 shell/model are Rust; test infrastructure includes C protocol-client code. No Android product build exists. | Product logic and UI in Rust; no Kotlin/Java/Swift/C++ product implementation. Any unavoidable declarative packaging or OS bridge must be documented. |
+| Network denial / no AI-agent integration | Offline/no-SVG source/dependency preflight passes, and the Linux shell smoke observed no Internet-domain socket syscalls. No OS sandbox/network-denial proof or final-binary audit exists. | Remove network clients and deny app network access at the OS boundary; no sync, telemetry, updates, remote fonts, cloud, or agent endpoints. |
+| Post-quantum cryptography (PQC) | Not implemented. | Mandatory for encrypted `.wavefunction` and release authenticity; exact key envelope and algorithms require review. Plain `.md` interchange stays unencrypted. |
+| No-SVG policy / H1-style bundled fonts | Source patch/preflight checks remove or flag SVG and network-client surfaces; shipped-binary proof and bundled-font qualification are outstanding. | No SVG parser or SVG assets in runtime/user content; bundle compressed, subsetted, licensed fonts with sufficient multilingual coverage and no downloads. |
+| Android platform confinement | Not implemented or built. | Use Android's app sandbox and explicit Storage Access Framework grants; qualify it independently. |
+| Markdown and variable-length `.wavefunction` storage | Only an in-memory bounded Markdown draft exists; no open/save/import/export or protected format. | Markdown is the logical content model; variable-length `.wavefunction` is the encrypted on-disk format; `.md` is explicit plaintext import/export. |
+| Bounded plaintext, safe saves, update compatibility | A 64 KiB model buffer and 4 KiB preview/query limit exist; they do not establish an app-wide plaintext bound. No save/recovery path exists. | Implement and pass the separate gates in this PRD before claiming protection or durability. |
 
 ## 1. Purpose
 
