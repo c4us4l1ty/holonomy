@@ -613,7 +613,7 @@ mod tests {
         draft.set_selection_utf16_oriented(7..11, true).unwrap();
         draft.replace_utf16_range(7..11, "row").unwrap();
         assert_eq!(draft.as_markdown(), "first\nsrowd");
-        assert_eq!(draft.selection_utf16(), 9..9);
+        assert_eq!(draft.selection_utf16(), 10..10);
         assert!(!draft.selection_reversed());
     }
 
