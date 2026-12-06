@@ -99,10 +99,7 @@ fn check_preview_edit_size(
     Ok(())
 }
 
-fn native_replacement_range(
-    draft: &MarkdownDraft,
-    range: Option<Range<usize>>,
-) -> Range<usize> {
+fn native_replacement_range(draft: &MarkdownDraft, range: Option<Range<usize>>) -> Range<usize> {
     range
         .or_else(|| draft.marked_range_utf16())
         .unwrap_or_else(|| draft.selection_utf16())
