@@ -246,7 +246,7 @@ fn preview_bounds_for_range(
         }
         row_starts.push(paragraph.len());
         let line_x_for_index = |index| {
-            pure_rtl_line_x_for_index(paragraph, index)
+            pure_rtl_line_x_for_index(&paragraph, index)
                 .unwrap_or_else(|| paragraph.unwrapped_layout.x_for_index(index))
         };
 
