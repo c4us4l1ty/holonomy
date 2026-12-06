@@ -920,6 +920,46 @@ mod tests {
             .map(|(_, node)| node)
             .expect("content update must contain the text input");
         assert_eq!(input_node.value(), Some("B🙂é"));
+        let text_run = value_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextRun)
+            .map(|(_, node)| node)
+            .expect("content update must retain the text run");
+        assert_eq!(text_run.value(), Some("B🙂é"));
+
+        let oversized_replacement = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES + 1);
+        let (rejected, source_after_rejection) = cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                let rejected = replace_native_text(
+                    &mut shell.draft,
+                    Some(0..0),
+                    &oversized_replacement,
+                )
+                .is_err();
+                let source = shell.draft.as_markdown().to_owned();
+                cx.notify();
+                (rejected, source)
+            })
+        });
+        assert!(rejected, "oversized native edit must be rejected");
+        assert_eq!(source_after_rejection, "B🙂é");
+        cx.run_until_parked();
+        let rejected_update = cx
+            .accessibility_tree_update()
+            .expect("rejected edit render must retain an accessibility tree");
+        let input_value = rejected_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.value());
+        let run_value = rejected_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextRun)
+            .and_then(|(_, node)| node.value());
+        assert_eq!(input_value, Some("B🙂é"));
+        assert_eq!(run_value, Some("B🙂é"));
     }
 
     #[test]
