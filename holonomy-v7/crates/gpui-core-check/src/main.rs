@@ -139,9 +139,7 @@ fn preview_bounds_for_range(
                 layout.bounds().origin.x,
                 paragraph_y + line_height * row_index,
             );
-            let row_start_x = paragraph
-                .unwrapped_layout
-                .x_for_index(row_start);
+            let row_start_x = paragraph.unwrapped_layout.x_for_index(row_start);
             let start = gpui::point(
                 row_origin.x
                     + paragraph
@@ -169,7 +167,11 @@ fn preview_bounds_for_range(
                 + paragraph.unwrapped_layout.x_for_index(paragraph.len())
                 - paragraph.unwrapped_layout.x_for_index(row_start);
             let y = paragraph_y + line_height * row_index;
-            if let Some(fragment) = fragments.iter_mut().rev().find(|fragment| fragment.origin.y == y) {
+            if let Some(fragment) = fragments
+                .iter_mut()
+                .rev()
+                .find(|fragment| fragment.origin.y == y)
+            {
                 fragment.size.width += px(1.);
             } else {
                 let end = gpui::point(x + px(1.), y);
@@ -210,13 +212,12 @@ impl OfflineShell {
     }
 
     fn preview_bounds_for_range(&self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
-        preview_bounds_for_range(&self.draft, &self.preview_layout, range_utf16)?.into_iter().next()
+        preview_bounds_for_range(&self.draft, &self.preview_layout, range_utf16)?
+            .into_iter()
+            .next()
     }
 
-    fn preview_selection_bounds_for_range(
-        &self,
-        range_utf16: Range<usize>,
-    ) -> Vec<Bounds<Pixels>> {
+    fn preview_selection_bounds_for_range(&self, range_utf16: Range<usize>) -> Vec<Bounds<Pixels>> {
         preview_bounds_for_range(&self.draft, &self.preview_layout, range_utf16).unwrap_or_default()
     }
 
@@ -670,15 +671,15 @@ mod tests {
         assert!(row_count > 1, "test text must wrap in the GPUI layout");
 
         let draft = MarkdownDraft::from_markdown(text).unwrap();
-        let bounds = preview_bounds_for_range(
-            &draft,
-            &layout,
-            0..text.encode_utf16().count(),
-        )
-        .unwrap();
+        let bounds =
+            preview_bounds_for_range(&draft, &layout, 0..text.encode_utf16().count()).unwrap();
         assert_eq!(bounds.len(), row_count);
         assert!(bounds.iter().all(|bound| bound.size.width > px(0.)));
-        assert!(bounds.windows(2).all(|pair| pair[0].origin.y < pair[1].origin.y));
+        assert!(
+            bounds
+                .windows(2)
+                .all(|pair| pair[0].origin.y < pair[1].origin.y)
+        );
     }
 
     #[gpui::test]
@@ -686,12 +687,8 @@ mod tests {
         let text = "first\nsecond🙂";
         let layout = laid_out_text(cx, text.to_owned(), px(400.));
         let draft = MarkdownDraft::from_markdown(text).unwrap();
-        let bounds = preview_bounds_for_range(
-            &draft,
-            &layout,
-            0..text.encode_utf16().count(),
-        )
-        .unwrap();
+        let bounds =
+            preview_bounds_for_range(&draft, &layout, 0..text.encode_utf16().count()).unwrap();
         assert_eq!(bounds.len(), 2);
         assert!(bounds[0].origin.y < bounds[1].origin.y);
 
