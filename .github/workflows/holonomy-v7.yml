@@ -55,6 +55,8 @@ jobs:
           PY
             exit 1
           fi
+      - name: Test the patched XIM COMPOUND_TEXT decoder
+        run: cargo test -p xim-ctext -- --nocapture
       - name: Compile and test workspace, including the patched GPUI core
         run: |
           set +e
