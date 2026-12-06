@@ -164,7 +164,7 @@ send_ime_command commit
 wait_for_app_marker 'HOLONOMY_NATIVE_TEXT=A🙂ééZ'
 
 stage="checking Wayland caret rectangle requests"
-if ! grep -Eq 'zwp_text_input_v3@[0-9]+\.set_cursor_rectangle\([[:space:]]*-?[0-9]+,[[:space:]]*-?[0-9]+,[[:space:]]*[1-9][0-9]*,[[:space:]]*[1-9][0-9]*\)' "$app_log"; then
+if ! grep -Eq 'zwp_text_input_v3[#@][0-9]+\.set_cursor_rectangle\([[:space:]]*-?[0-9]+,[[:space:]]*-?[0-9]+,[[:space:]]*[1-9][0-9]*,[[:space:]]*[1-9][0-9]*\)' "$app_log"; then
     echo "GPUI did not send a non-empty text-input-v3 caret rectangle" >&2
     exit 1
 fi
