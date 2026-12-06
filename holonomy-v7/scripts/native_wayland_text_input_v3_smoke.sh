@@ -59,15 +59,18 @@ EOF
 WLR_BACKENDS=headless WLR_RENDERER=pixman sway --unsupported-gpu \
     --config "$work_dir/sway.conf" >"$compositor_log" 2>&1 &
 compositor_pid=$!
+compositor_socket=
 for _ in {1..100}; do
-    [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
+    compositor_socket=$(find "$XDG_RUNTIME_DIR" -mindepth 1 -maxdepth 1 -type s -print -quit)
+    [[ -n "$compositor_socket" ]] && break
     kill -0 "$compositor_pid" 2>/dev/null || { cat "$compositor_log" >&2; exit 1; }
     sleep 0.1
 done
-if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
-    echo "Sway headless compositor did not create its Wayland socket" >&2
+if [[ -z "$compositor_socket" ]]; then
+    echo "Sway headless compositor did not create a Wayland socket" >&2
     exit 1
 fi
+export WAYLAND_DISPLAY=${compositor_socket##*/}
 
 mkfifo "$work_dir/ime-control"
 exec 3<>"$work_dir/ime-control"
