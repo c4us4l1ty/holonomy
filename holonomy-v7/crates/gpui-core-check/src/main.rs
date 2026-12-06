@@ -4,7 +4,7 @@ use gpui::{
     FocusHandle, FontWeight, IntoElement, MouseButton, Pixels, Render, UTF16Selection, Window,
     WindowOptions, canvas, div, px, rgb,
 };
-use holonomy_v7_text_window::MarkdownDraft;
+use holonomy_v7_text_window::{DraftError, MarkdownDraft};
 use std::ops::Range;
 
 const CANVAS: u32 = 0x11141b;
@@ -21,6 +21,35 @@ struct OfflineShell {
     focus_handle: FocusHandle,
 }
 
+fn native_text_for_range(
+    draft: &MarkdownDraft,
+    range: Range<usize>,
+) -> Result<(Range<usize>, String), DraftError> {
+    let (actual_range, text) = draft.text_for_utf16_range(range, MAX_NATIVE_TEXT_QUERY_BYTES)?;
+    Ok((actual_range, text.to_owned()))
+}
+
+fn replace_native_text(
+    draft: &mut MarkdownDraft,
+    range: Option<Range<usize>>,
+    text: &str,
+) -> Result<(), DraftError> {
+    let range = range.unwrap_or_else(|| draft.selection_utf16());
+    draft.replace_utf16_range(range, text)
+}
+
+fn replace_and_mark_native_text(
+    draft: &mut MarkdownDraft,
+    range: Option<Range<usize>>,
+    text: &str,
+    selected_range: Option<Range<usize>>,
+) -> Result<(), DraftError> {
+    let range = range.unwrap_or_else(|| draft.selection_utf16());
+    let selected_range = selected_range
+        .unwrap_or_else(|| text.encode_utf16().count()..text.encode_utf16().count());
+    draft.replace_and_mark_utf16_range(range, text, selected_range)
+}
+
 impl EntityInputHandler for OfflineShell {
     fn text_for_range(
         &mut self,
@@ -29,12 +58,9 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let (actual, text) = self
-            .draft
-            .text_for_utf16_range(range, MAX_NATIVE_TEXT_QUERY_BYTES)
-            .ok()?;
+        let (actual, text) = native_text_for_range(&self.draft, range).ok()?;
         *adjusted_range = Some(actual);
-        Some(text.to_owned())
+        Some(text)
     }
 
     fn selected_text_range(
@@ -70,12 +96,7 @@ impl EntityInputHandler for OfflineShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let replacement_range = range.unwrap_or_else(|| self.draft.selection_utf16());
-        if self
-            .draft
-            .replace_utf16_range(replacement_range, text)
-            .is_ok()
-        {
+        if replace_native_text(&mut self.draft, range, text).is_ok() {
             window.notify_text_input_changed(&self.focus_handle);
             window.notify_text_selection_changed(&self.focus_handle);
             cx.notify();
@@ -90,13 +111,13 @@ impl EntityInputHandler for OfflineShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let replacement_range = range.unwrap_or_else(|| self.draft.selection_utf16());
-        let replacement_selection = new_selected_range
-            .unwrap_or_else(|| new_text.encode_utf16().count()..new_text.encode_utf16().count());
-        if self
-            .draft
-            .replace_and_mark_utf16_range(replacement_range, new_text, replacement_selection)
-            .is_ok()
+        if replace_and_mark_native_text(
+            &mut self.draft,
+            range,
+            new_text,
+            new_selected_range,
+        )
+        .is_ok()
         {
             window.notify_text_input_changed(&self.focus_handle);
             window.notify_text_selection_changed(&self.focus_handle);
@@ -409,6 +430,55 @@ fn status_bar() -> impl IntoElement {
         .text_color(rgb(MUTED))
         .child(div().child("Holonomy v7 · Linux shell"))
         .child(div().child("Preview build"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_adapter_caps_text_queries_and_preserves_utf16_adjustment() {
+        let full = "x".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
+        let draft = MarkdownDraft::from_markdown(&full).unwrap();
+        let (actual, text) = native_text_for_range(
+            &draft,
+            0..holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES,
+        )
+        .unwrap();
+        assert_eq!(text.len(), MAX_NATIVE_TEXT_QUERY_BYTES);
+        assert_eq!(actual, 0..MAX_NATIVE_TEXT_QUERY_BYTES);
+    }
+
+    #[test]
+    fn native_adapter_routes_selection_replacement_and_ime_composition() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
+        let (actual, text) = native_text_for_range(&draft, 1..3).unwrap();
+        assert_eq!(actual, 1..3);
+        assert_eq!(text, "🙂");
+
+        draft.set_selection_utf16(1..3).unwrap();
+        replace_native_text(&mut draft, None, "é").unwrap();
+        assert_eq!(draft.as_markdown(), "AéZ");
+        assert_eq!(draft.selection_utf16(), 2..2);
+
+        replace_and_mark_native_text(&mut draft, Some(1..2), "かな🙂", Some(2..4)).unwrap();
+        assert_eq!(draft.as_markdown(), "Aかな🙂Z");
+        assert_eq!(draft.marked_range_utf16(), Some(1..5));
+        assert_eq!(draft.selection_utf16(), 3..5);
+    }
+
+    #[test]
+    fn native_adapter_rejects_over_limit_replacements_atomically() {
+        let full = "x".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
+        let mut draft = MarkdownDraft::from_markdown(&full).unwrap();
+        draft.set_selection_utf16(0..0).unwrap();
+        assert_eq!(
+            replace_native_text(&mut draft, Some(0..0), "y"),
+            Err(DraftError::ExceedsLimit)
+        );
+        assert_eq!(draft.len_bytes(), full.len());
+        assert_eq!(draft.selection_utf16(), 0..0);
+    }
 }
 
 fn main() {
