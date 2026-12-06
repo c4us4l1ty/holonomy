@@ -67,9 +67,9 @@ stage="replacing the selected text"
 xdotool type --clearmodifiers q
 wait_for_marker 'HOLONOMY_NATIVE_TEXT=A🙂qZ'
 stage="sending a dead key through IBus XIM"
-xdotool key --clearmodifiers dead_acute
+xdotool key --clearmodifiers dead_grave
 stage="checking IBus XIM preedit delivery"
-wait_for_marker 'HOLONOMY_NATIVE_MARKED=A🙂q´Z range=Some(4..5)'
+wait_for_marker 'HOLONOMY_NATIVE_MARKED=A🙂q`Z range=Some(4..5)'
 stage="committing the IBus XIM composition"
 xdotool key --clearmodifiers e
 stage="checking IBus XIM commit delivery"
