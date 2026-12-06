@@ -30,12 +30,30 @@ fn native_text_for_range(
     Ok((actual_range, text.to_owned()))
 }
 
+fn check_preview_edit_size(
+    draft: &MarkdownDraft,
+    range: Range<usize>,
+    replacement: &str,
+) -> Result<(), DraftError> {
+    let replaced = draft.utf16_range_to_bytes(range)?;
+    let final_bytes = draft
+        .len_bytes()
+        .checked_sub(replaced.len())
+        .and_then(|remaining| remaining.checked_add(replacement.len()))
+        .ok_or(DraftError::ExceedsLimit)?;
+    if final_bytes > MAX_NATIVE_TEXT_QUERY_BYTES {
+        return Err(DraftError::ExceedsLimit);
+    }
+    Ok(())
+}
+
 fn replace_native_text(
     draft: &mut MarkdownDraft,
     range: Option<Range<usize>>,
     text: &str,
 ) -> Result<(), DraftError> {
     let range = range.unwrap_or_else(|| draft.selection_utf16());
+    check_preview_edit_size(draft, range.clone(), text)?;
     draft.replace_utf16_range(range, text)
 }
 
@@ -48,6 +66,7 @@ fn replace_and_mark_native_text(
     let range = range.unwrap_or_else(|| draft.selection_utf16());
     let selected_range =
         selected_range.unwrap_or_else(|| text.encode_utf16().count()..text.encode_utf16().count());
+    check_preview_edit_size(draft, range.clone(), text)?;
     draft.replace_and_mark_utf16_range(range, text, selected_range)
 }
 
@@ -558,6 +577,23 @@ mod tests {
         assert_eq!(draft.as_markdown(), "Aかな🙂Z");
         assert_eq!(draft.marked_range_utf16(), Some(1..5));
         assert_eq!(draft.selection_utf16(), 3..5);
+    }
+
+    #[test]
+    fn native_adapter_rejects_edits_past_the_rendered_preview_limit() {
+        let full = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
+        let mut draft = MarkdownDraft::from_markdown(&full).unwrap();
+        draft.set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap();
+        assert_eq!(
+            replace_native_text(&mut draft, None, "y"),
+            Err(DraftError::ExceedsLimit)
+        );
+        assert_eq!(draft.as_markdown(), full);
+        assert_eq!(
+            draft.selection_utf16(),
+            MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES
+        );
     }
 
     #[test]
