@@ -970,8 +970,7 @@ mod tests {
         let draft = MarkdownDraft::from_markdown(text).unwrap();
         let caret_x = (0..=3)
             .map(|offset| {
-                preview_bounds_for_range(&draft, &layout, offset..offset)
-                    .unwrap()[0]
+                preview_bounds_for_range(&draft, &layout, offset..offset).unwrap()[0]
                     .origin
                     .x
             })
