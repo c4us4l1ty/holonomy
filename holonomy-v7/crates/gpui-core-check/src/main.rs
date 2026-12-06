@@ -34,6 +34,14 @@ fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> b
     true
 }
 
+fn accessibility_preview_range(draft: &MarkdownDraft) -> Range<usize> {
+    let source_len = draft.as_markdown().encode_utf16().count();
+    draft
+        .text_for_utf16_range(0..source_len, MAX_NATIVE_TEXT_QUERY_BYTES)
+        .expect("whole draft range is valid")
+        .0
+}
+
 fn accessibility_preview_value(draft: &MarkdownDraft) -> String {
     let source_len = draft.as_markdown().encode_utf16().count();
     draft
@@ -432,7 +440,7 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.draft.as_markdown().encode_utf16().count())
+        Some(accessibility_preview_range(&self.draft).end)
     }
 
     fn text_input_editable_range(
@@ -440,7 +448,7 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        Some(self.preview_utf16_range())
+        Some(accessibility_preview_range(&self.draft))
     }
 }
 
@@ -765,7 +773,7 @@ fn workspace(
                     div()
                         .text_size(px(11.))
                         .text_color(rgb(MUTED))
-                        .child("Source preview: first 4 KiB · draft cap: 64 KiB · no file I/O"),
+                        .child("Editor limit: 4 KiB · backing draft limit: 64 KiB · no file I/O"),
                 ),
         )
 }
@@ -881,6 +889,19 @@ mod tests {
         assert!(preview_byte_range(&draft, &layout, end..end).is_some());
         assert!(preview_byte_range(&draft, &layout, end..end + 1).is_none());
         assert!(preview_bounds_for_range(&draft, &layout, end..end + 1).is_none());
+    }
+
+    #[test]
+    fn native_text_length_matches_the_utf8_bounded_preview() {
+        let text = format!("{}🙂z", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
+        let draft = MarkdownDraft::from_markdown(&text).unwrap();
+        let preview_range = accessibility_preview_range(&draft);
+        let preview = accessibility_preview_value(&draft);
+
+        assert_eq!(preview.len(), MAX_NATIVE_TEXT_QUERY_BYTES - 1);
+        assert_eq!(preview_range, 0..preview.encode_utf16().count());
+        assert_eq!(preview_range.end, MAX_NATIVE_TEXT_QUERY_BYTES - 1);
+        assert!(!preview.contains('🙂'), "the byte cap must not split a UTF-8 character");
     }
 
     #[test]

@@ -108,6 +108,7 @@ jobs:
           fi
           exit "$status"
       - name: Build Linux GPUI shell executable
+        id: build-linux-shell
         run: cargo build --locked --target x86_64-unknown-linux-gnu -p holonomy-v7-gpui-core-check
       - name: Launch Linux GPUI shell under Xvfb
         run: |
@@ -138,6 +139,7 @@ jobs:
           fi
           exit "$status"
       - name: Exercise Linux AT-SPI accessibility tree and native text update
+        if: always() && steps.build-linux-shell.outcome == 'success'
         run: |
           set +e
           timeout --signal=TERM 45s xvfb-run -a dbus-run-session -- /usr/bin/python3 scripts/native_accessibility_smoke.py target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-accessibility-app.log > /tmp/holonomy-accessibility-test.log 2>&1
@@ -154,8 +156,10 @@ jobs:
           fi
           exit "$status"
       - name: Exercise native X11 text input and selection
+        if: always() && steps.build-linux-shell.outcome == 'success'
         run: timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
       - name: Exercise native XIM preedit and commit through IBus
+        if: always() && steps.build-linux-shell.outcome == 'success'
         run: timeout --signal=TERM 45s xvfb-run -a dbus-run-session -- bash scripts/native_xim_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-xim.log
       - name: Audit active Linux dependency graph
         if: always()
