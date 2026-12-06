@@ -901,7 +901,10 @@ mod tests {
         assert_eq!(preview.len(), MAX_NATIVE_TEXT_QUERY_BYTES - 1);
         assert_eq!(preview_range, 0..preview.encode_utf16().count());
         assert_eq!(preview_range.end, MAX_NATIVE_TEXT_QUERY_BYTES - 1);
-        assert!(!preview.contains('🙂'), "the byte cap must not split a UTF-8 character");
+        assert!(
+            !preview.contains('🙂'),
+            "the byte cap must not split a UTF-8 character"
+        );
     }
 
     #[test]
