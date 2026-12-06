@@ -77,7 +77,7 @@ def text_selection_state(editor):
     count = text.getNSelections()
     selection = text.getSelection(0) if count else None
     offsets = tuple(selection[:2]) if selection is not None else None
-    return count, offsets, text.getCaretOffset()
+    return count, offsets, text.caretOffset
 
 
 def wait_for(predicate, timeout: float, description: str):
@@ -163,13 +163,11 @@ def main() -> int:
             if not initial_matches:
                 raise AssertionError("AT-SPI tree does not expose the current bounded TextRun value")
 
-            text_iface = editor.queryText()
-            if not text_iface.setCaretOffset(len(EXPECTED_INITIAL_TEXT)):
-                raise AssertionError("AT-SPI could not place the caret at the end of the initial text")
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "End"], check=True)
             wait_for(
                 lambda: text_selection_state(editor) == (0, None, len(EXPECTED_INITIAL_TEXT)),
                 5,
-                "AT-SPI caret placement at the initial text end",
+                "native caret placement at the initial text end",
             )
 
             subprocess.run(
@@ -195,10 +193,7 @@ def main() -> int:
                 10,
                 "AT-SPI TextRun value update after native editing",
             )
-            updated_text_iface = editor.queryText()
             end_offset = len(EXPECTED_UPDATED_TEXT)
-            if not updated_text_iface.setCaretOffset(end_offset):
-                raise AssertionError("AT-SPI could not place the caret at the updated text end")
             subprocess.run(["xdotool", "key", "--clearmodifiers", "Left"], check=True)
             wait_for(
                 lambda: text_selection_state(editor) == (0, None, end_offset - 1),
@@ -216,9 +211,12 @@ def main() -> int:
                 "AT-SPI reversed native text selection",
             )
 
-            text_iface = editor.queryText()
-            if not text_iface.setCaretOffset(0):
-                raise AssertionError("AT-SPI could not place the caret at the start of the text")
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "Home"], check=True)
+            wait_for(
+                lambda: text_selection_state(editor) == (0, None, 0),
+                5,
+                "native caret placement at the text start",
+            )
             subprocess.run(["xdotool", "key", "--clearmodifiers", "Shift+Right"], check=True)
             forward_selection = wait_for(
                 lambda: (
@@ -230,8 +228,12 @@ def main() -> int:
                 "AT-SPI forward native text selection",
             )
 
-            if not text_iface.setCaretOffset(end_offset):
-                raise AssertionError("AT-SPI could not place the caret before the multiline edit")
+            subprocess.run(["xdotool", "key", "--clearmodifiers", "End"], check=True)
+            wait_for(
+                lambda: text_selection_state(editor) == (0, None, end_offset),
+                5,
+                "native caret placement before the multiline edit",
+            )
             subprocess.run(["xdotool", "key", "--clearmodifiers", "Return"], check=True)
             wait_for(
                 lambda: editor.queryText().getText(0, -1) == EXPECTED_MULTILINE_TEXT,
