@@ -662,8 +662,9 @@ mod tests {
         layout
     }
 
-    #[gpui::test]
-    fn layout_geometry_returns_a_fragment_for_each_wrapped_row(cx: &mut TestAppContext) {
+    #[test]
+    fn layout_geometry_returns_a_fragment_for_each_wrapped_row() {
+        let mut cx = TestAppContext::single();
         let text = "alpha beta gamma delta";
         let layout = laid_out_text(cx, text.to_owned(), px(72.));
         let wrapped = layout.line_layouts();
@@ -682,8 +683,9 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn layout_geometry_handles_newlines_empty_text_and_unicode(cx: &mut TestAppContext) {
+    #[test]
+    fn layout_geometry_handles_newlines_empty_text_and_unicode() {
+        let mut cx = TestAppContext::single();
         let text = "first\nsecond🙂";
         let layout = laid_out_text(cx, text.to_owned(), px(400.));
         let draft = MarkdownDraft::from_markdown(text).unwrap();
@@ -714,8 +716,9 @@ mod tests {
         assert!(empty_bounds[0].size.width >= px(1.));
     }
 
-    #[gpui::test]
-    fn layout_geometry_rejects_ranges_beyond_the_shaped_preview(cx: &mut TestAppContext) {
+    #[test]
+    fn layout_geometry_rejects_ranges_beyond_the_shaped_preview() {
+        let mut cx = TestAppContext::single();
         let full = format!("{}outside", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES));
         let draft = MarkdownDraft::from_markdown(&full).unwrap();
         let (_, preview) = draft
