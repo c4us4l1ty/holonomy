@@ -60,12 +60,13 @@ jobs:
           set +e
           cargo test -p xim-ctext -- --nocapture > /tmp/xim-ctext-test.log 2>&1
           status=$?
+          printf '\nXIM decoder test exit status: %s\n' "$status" >> /tmp/xim-ctext-test.log
           cat /tmp/xim-ctext-test.log
           if [ "$status" -ne 0 ]; then
             python3 - <<'PY'
           from pathlib import Path
           text = Path('/tmp/xim-ctext-test.log').read_text(errors='replace')
-          report = text[-5000:]
+          report = text[-3000:]
           escaped = report.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
           print(f'::error title=xim-ctext tests failed::{escaped}')
           PY
