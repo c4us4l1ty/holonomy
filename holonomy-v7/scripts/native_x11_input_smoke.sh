@@ -4,6 +4,7 @@ set -euo pipefail
 binary=${1:?usage: native_x11_input_smoke.sh BINARY LOG}
 log=${2:?usage: native_x11_input_smoke.sh BINARY LOG}
 
+setxkbmap -layout us -variant intl
 HOLONOMY_NATIVE_INPUT_SMOKE=1 "$binary" >"$log" 2>&1 &
 app_pid=$!
 cleanup() {
@@ -35,5 +36,9 @@ xdotool key --clearmodifiers Shift+Left
 wait_for_marker 'HOLONOMY_NATIVE_SELECTION=3..5 reversed=true bounds=1'
 xdotool type --clearmodifiers q
 wait_for_marker 'HOLONOMY_NATIVE_TEXT=A🙂qZ'
+xdotool key --clearmodifiers apostrophe
+wait_for_marker 'HOLONOMY_NATIVE_MARKED=A🙂q´Z range=Some(4..5)'
+xdotool key --clearmodifiers e
+wait_for_marker 'HOLONOMY_NATIVE_TEXT=A🙂qéZ'
 
-echo "PASS: X11 key events moved the native caret, exposed reversed-selection bounds, and replaced selected Unicode text"
+echo "PASS: X11 key/compose events exercised native caret, reversed-selection bounds, Unicode replacement, preedit, and commit"
