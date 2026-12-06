@@ -7,11 +7,15 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include "input-method-unstable-v2-client-protocol.h"
+#include "virtual-keyboard-unstable-v1-client-protocol.h"
+#include <xkbcommon/xkbcommon.h>
 
 struct ime_state {
     struct wl_display *display;
     struct wl_seat *seat;
     struct zwp_input_method_manager_v2 *manager;
+    struct zwp_virtual_keyboard_manager_v1 *virtual_keyboard_manager;
+    struct zwp_virtual_keyboard_v1 *virtual_keyboard;
     struct zwp_input_method_v2 *input_method;
     uint32_t serial;
     int have_serial;
@@ -90,6 +94,10 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
                !state->manager) {
         state->manager = wl_registry_bind(registry, name,
                                           &zwp_input_method_manager_v2_interface, 1);
+    } else if (strcmp(interface, zwp_virtual_keyboard_manager_v1_interface.name) == 0 &&
+               !state->virtual_keyboard_manager) {
+        state->virtual_keyboard_manager =
+            wl_registry_bind(registry, name, &zwp_virtual_keyboard_manager_v1_interface, 1);
     }
 }
 
@@ -104,7 +112,64 @@ static const struct wl_registry_listener registry_listener = {
     .global_remove = registry_remove,
 };
 
+static int set_virtual_keyboard_keymap(struct ime_state *state) {
+    struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    if (!context) {
+        fputs("failed to create xkb context for virtual keyboard\n", stderr);
+        return -1;
+    }
+    struct xkb_rule_names names = {0};
+    struct xkb_keymap *keymap =
+        xkb_keymap_new_from_names(context, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    if (!keymap) {
+        xkb_context_unref(context);
+        fputs("failed to compile virtual keyboard keymap\n", stderr);
+        return -1;
+    }
+    char *keymap_text = xkb_keymap_get_as_string(keymap, XKB_KEYMAP_FORMAT_TEXT_V1);
+    if (!keymap_text) {
+        xkb_keymap_unref(keymap);
+        xkb_context_unref(context);
+        fputs("failed to serialize virtual keyboard keymap\n", stderr);
+        return -1;
+    }
+
+    char path[] = "/tmp/holonomy-wayland-keymap-XXXXXX";
+    int fd = mkstemp(path);
+    if (fd < 0) {
+        perror("mkstemp for virtual keyboard keymap");
+        free(keymap_text);
+        xkb_keymap_unref(keymap);
+        xkb_context_unref(context);
+        return -1;
+    }
+    unlink(path);
+    size_t keymap_size = strlen(keymap_text) + 1;
+    ssize_t written = write(fd, keymap_text, keymap_size);
+    if (written != (ssize_t)keymap_size || lseek(fd, 0, SEEK_SET) < 0) {
+        perror("write virtual keyboard keymap");
+        close(fd);
+        free(keymap_text);
+        xkb_keymap_unref(keymap);
+        xkb_context_unref(context);
+        return -1;
+    }
+
+    zwp_virtual_keyboard_v1_keymap(state->virtual_keyboard, 1, fd, (uint32_t)keymap_size);
+    int result = wl_display_flush(state->display);
+    close(fd);
+    free(keymap_text);
+    xkb_keymap_unref(keymap);
+    xkb_context_unref(context);
+    return result < 0 ? -1 : 0;
+}
+
 static int send_command(struct ime_state *state, const char *command) {
+    if (strcmp(command, "focus") == 0) {
+        zwp_virtual_keyboard_v1_key(state->virtual_keyboard, 0, 42, 1);
+        zwp_virtual_keyboard_v1_key(state->virtual_keyboard, 1, 42, 0);
+        return wl_display_flush(state->display) < 0 ? -1 : 0;
+    }
     if (!state->input_method || !state->have_serial) {
         fputs("input method has no current text-input-v3 serial\n", stderr);
         return -1;
@@ -134,10 +199,19 @@ int main(void) {
     }
     struct wl_registry *registry = wl_display_get_registry(state.display);
     wl_registry_add_listener(registry, &registry_listener, &state);
-    if (wl_display_roundtrip(state.display) < 0 || !state.seat || !state.manager) {
-        fputs("compositor is missing wl_seat or zwp_input_method_manager_v2\n", stderr);
+    if (wl_display_roundtrip(state.display) < 0 || !state.seat || !state.manager ||
+        !state.virtual_keyboard_manager) {
+        fputs("compositor is missing wl_seat, input-method-v2, or virtual-keyboard-v1\n", stderr);
         return 2;
     }
+    state.virtual_keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(
+        state.virtual_keyboard_manager, state.seat);
+    if (set_virtual_keyboard_keymap(&state) < 0 || wl_display_roundtrip(state.display) < 0) {
+        fputs("failed to initialize the virtual keyboard keymap\n", stderr);
+        return 3;
+    }
+    puts("VK_READY");
+    fflush(stdout);
     state.input_method = zwp_input_method_manager_v2_get_input_method(state.manager, state.seat);
     zwp_input_method_v2_add_listener(state.input_method, &input_method_listener, &state);
     if (wl_display_roundtrip(state.display) < 0) {
@@ -180,6 +254,8 @@ int main(void) {
     }
     free(line);
     zwp_input_method_v2_destroy(state.input_method);
+    zwp_virtual_keyboard_v1_destroy(state.virtual_keyboard);
+    zwp_virtual_keyboard_manager_v1_destroy(state.virtual_keyboard_manager);
     zwp_input_method_manager_v2_destroy(state.manager);
     wl_seat_destroy(state.seat);
     wl_registry_destroy(registry);

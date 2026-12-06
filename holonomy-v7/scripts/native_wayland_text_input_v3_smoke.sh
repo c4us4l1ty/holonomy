@@ -41,17 +41,24 @@ cleanup() {
 }
 trap cleanup EXIT
 
-protocol_xml="$(dirname "$0")/../vendor/wayland-protocols/input-method-unstable-v2.xml"
-if [[ ! -f "$protocol_xml" ]]; then
-    echo "missing pinned input-method-v2 protocol XML: $protocol_xml" >&2
-    exit 1
-fi
-wayland-scanner client-header "$protocol_xml" "$work_dir/input-method-unstable-v2-client-protocol.h"
-wayland-scanner private-code "$protocol_xml" "$work_dir/input-method-unstable-v2-protocol.c"
-cc -std=c11 -Wall -Wextra -Werror -I"$work_dir" \
+protocol_dir="$(dirname "$0")/../vendor/wayland-protocols"
+input_method_xml="$protocol_dir/input-method-unstable-v2.xml"
+virtual_keyboard_xml="$protocol_dir/virtual-keyboard-unstable-v1.xml"
+for protocol_xml in "$input_method_xml" "$virtual_keyboard_xml"; do
+    if [[ ! -f "$protocol_xml" ]]; then
+        echo "missing pinned Wayland integration protocol XML: $protocol_xml" >&2
+        exit 1
+    fi
+done
+wayland-scanner client-header "$input_method_xml" "$work_dir/input-method-unstable-v2-client-protocol.h"
+wayland-scanner private-code "$input_method_xml" "$work_dir/input-method-unstable-v2-protocol.c"
+wayland-scanner client-header "$virtual_keyboard_xml" "$work_dir/virtual-keyboard-unstable-v1-client-protocol.h"
+wayland-scanner private-code "$virtual_keyboard_xml" "$work_dir/virtual-keyboard-unstable-v1-protocol.c"
+cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -I"$work_dir" \
     "$(dirname "$0")/wayland_text_input_v3_ime.c" \
     "$work_dir/input-method-unstable-v2-protocol.c" \
-    $(pkg-config --cflags --libs wayland-client) -o "$work_dir/wayland-ime"
+    "$work_dir/virtual-keyboard-unstable-v1-protocol.c" \
+    $(pkg-config --cflags --libs wayland-client xkbcommon) -o "$work_dir/wayland-ime"
 
 cat > "$work_dir/sway.conf" <<'EOF'
 output * mode 800x600
@@ -76,6 +83,15 @@ mkfifo "$work_dir/ime-control"
 exec 3<>"$work_dir/ime-control"
 "$work_dir/wayland-ime" <&3 >"$ime_log" 2>&1 &
 ime_pid=$!
+for _ in {1..100}; do
+    grep -Fq VK_READY "$ime_log" 2>/dev/null && break
+    kill -0 "$ime_pid" 2>/dev/null || { cat "$ime_log" >&2; exit 1; }
+    sleep 0.1
+done
+if ! grep -Fq VK_READY "$ime_log"; then
+    echo "virtual Wayland keyboard did not become ready" >&2
+    exit 1
+fi
 
 stage="launching native GPUI Wayland window"
 WAYLAND_DEBUG=client HOLONOMY_NATIVE_WAYLAND_INPUT_SMOKE=1 "$binary" >"$app_log" 2>&1 &
@@ -91,11 +107,24 @@ wait_for_app_marker() {
     return 1
 }
 
+send_ime_command() {
+    local command=$1
+    printf '%s\n' "$command" >&3
+    local expected="IME_SENT=$command"
+    for _ in {1..100}; do
+        grep -Fq "$expected" "$ime_log" 2>/dev/null && return 0
+        kill -0 "$ime_pid" 2>/dev/null || { cat "$ime_log" >&2; return 1; }
+        sleep 0.1
+    done
+    echo "Timed out waiting for input method command: $command" >&2
+    return 1
+}
+
 stage="waiting for GPUI text-input-v3 activation"
 wait_for_app_marker HOLONOMY_NATIVE_INPUT_READY
-# Register a real wlroots virtual keyboard and deliver a non-text modifier event;
-# this gives the headless seat keyboard focus without changing the draft contents.
-wtype -k Shift_L
+# Keep a wlroots virtual keyboard registered for the whole session. A Shift
+# press/release moves focus onto the GPUI surface without modifying its text.
+send_ime_command focus
 for _ in {1..100}; do
     grep -Fq IME_ACTIVATED "$ime_log" 2>/dev/null && break
     kill -0 "$ime_pid" 2>/dev/null || { cat "$ime_log" >&2; exit 1; }
@@ -114,19 +143,6 @@ if ! grep -Fq IME_READY "$ime_log"; then
     echo "input method did not receive text-input-v3 state after activation" >&2
     exit 1
 fi
-
-send_ime_command() {
-    local command=$1
-    printf '%s\n' "$command" >&3
-    local expected="IME_SENT=$command"
-    for _ in {1..100}; do
-        grep -Fq "$expected" "$ime_log" 2>/dev/null && return 0
-        kill -0 "$ime_pid" 2>/dev/null || { cat "$ime_log" >&2; return 1; }
-        sleep 0.1
-    done
-    echo "Timed out waiting for input method command: $command" >&2
-    return 1
-}
 
 # The IME helper stays connected while the shell controls each protocol batch on fd 3.
 stage="sending native text-input-v3 preedit"
