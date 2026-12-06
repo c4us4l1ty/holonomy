@@ -337,6 +337,9 @@ impl EntityInputHandler for OfflineShell {
         if self.preview_byte_range(range.clone()).is_some()
             && replace_native_text(&mut self.draft, Some(range), text).is_ok()
         {
+            if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
+                println!("HOLONOMY_NATIVE_TEXT={}", self.draft.as_markdown());
+            }
             window.notify_text_input_changed(&self.focus_handle);
             window.notify_text_selection_changed(&self.focus_handle);
             cx.notify();
@@ -687,6 +690,20 @@ fn workspace(
                                     handled
                                 });
                                 if changed {
+                                    if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
+                                        let shell = keyboard_view.read(cx);
+                                        let selection = shell.draft.selection_utf16();
+                                        let reversed = shell.draft.selection_reversed();
+                                        let bounds = shell
+                                            .preview_selection_bounds_for_range(selection.clone());
+                                        println!(
+                                            "HOLONOMY_NATIVE_SELECTION={}..{} reversed={} bounds={}",
+                                            selection.start,
+                                            selection.end,
+                                            reversed,
+                                            bounds.len()
+                                        );
+                                    }
                                     window.notify_text_selection_changed(&keyboard_focus);
                                     cx.stop_propagation();
                                 }
@@ -1156,18 +1173,45 @@ mod tests {
 fn main() {
     let platform = gpui_linux::current_platform(false);
     Application::with_platform(platform).run(|cx: &mut App| {
+        let native_input_smoke = std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some();
         let window = cx
             .open_window(WindowOptions::default(), |_, cx| {
-                cx.new(|cx| OfflineShell {
-                    draft: MarkdownDraft::from_markdown(
-                        "# Your notes\\n\\nClick here and start typing in Markdown.",
-                    )
-                    .expect("sample draft is below the fixed byte limit"),
-                    focus_handle: cx.focus_handle(),
-                    preview_layout: TextLayout::default(),
+                cx.new(|cx| {
+                    let source = if native_input_smoke {
+                        "A🙂e\u{301}Z"
+                    } else {
+                        "# Your notes\\n\\nClick here and start typing in Markdown."
+                    };
+                    let mut draft = MarkdownDraft::from_markdown(source)
+                        .expect("sample draft is below the fixed byte limit");
+                    if native_input_smoke {
+                        draft
+                            .set_selection_utf16(6..6)
+                            .expect("native smoke caret is within the sample text");
+                    }
+                    OfflineShell {
+                        draft,
+                        focus_handle: cx.focus_handle(),
+                        preview_layout: TextLayout::default(),
+                    }
                 })
             })
             .expect("failed to open the Holonomy shell window");
+
+        if native_input_smoke {
+            window
+                .update(cx, |shell, window, cx| {
+                    window.set_window_title("Holonomy Native Input Smoke");
+                    let focus_handle = shell.focus_handle.clone();
+                    window.focus(&focus_handle, cx);
+                    window.on_next_frame(|window, _| {
+                        window.on_next_frame(|_, _| {
+                            println!("HOLONOMY_NATIVE_INPUT_READY");
+                        });
+                    });
+                })
+                .expect("failed to configure native input smoke window");
+        }
 
         if std::env::var_os("HOLONOMY_SMOKE_TEST").is_some() {
             // GPUI invokes next-frame callbacks before drawing that frame. Queue a second
