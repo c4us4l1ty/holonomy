@@ -26,10 +26,23 @@ cleanup() {
     fi
     rm -rf "$private_home"
 }
-trap cleanup EXIT
-trap 'status=$?; detail=$(tail -n 20 "$log" "$service_log" 2>/dev/null | tr "\\n" " "); detail=${detail//%/%25}; echo "::error title=External XIM smoke failed::$stage (line $LINENO, status $status). $detail"; exit "$status"' ERR
+on_exit() {
+    local status=$?
+    trap - EXIT
+    if [[ "$status" -ne 0 ]]; then
+        local detail
+        detail=$(tail -n 20 "$log" "$service_log" 2>/dev/null | tr '\r\n' ' ' || true)
+        detail=${detail//%/%25}
+        echo "::error title=External XIM smoke failed::$stage (status $status). $detail"
+    fi
+    cleanup
+    exit "$status"
+}
+trap on_exit EXIT
 
+stage="configuring the X11 keyboard"
 setxkbmap -layout us
+stage="starting IBus and waiting for the libpinyin engine"
 ibus-daemon --daemonize --xim --replace >"$service_log" 2>&1
 engine_list="$private_home/ibus-engines.txt"
 ready=false
@@ -46,8 +59,9 @@ if [[ "$ready" != true ]]; then
     echo "IBus libpinyin engine did not become available" >&2
     exit 1
 fi
+stage="selecting the libpinyin engine"
 ibus engine libpinyin
-
+stage="launching the XIM-enabled application"
 HOLONOMY_NATIVE_INPUT_SMOKE=1 HOLONOMY_NATIVE_XIM_SMOKE=1 "$binary" >"$log" 2>&1 &
 app_pid=$!
 window_id=$(timeout 15s xdotool search --sync --onlyvisible --name '^Holonomy Native Input Smoke$' | head -n 1)
