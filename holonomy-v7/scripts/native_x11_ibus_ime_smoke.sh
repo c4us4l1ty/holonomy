@@ -196,25 +196,6 @@ HOLONOMY_NATIVE_INPUT_SMOKE=1 HOLONOMY_NATIVE_XIM_SMOKE=1 "$binary" >"$log" 2>&1
 app_pid=$!
 window_id=$(timeout 15s xdotool search --sync --onlyvisible --name '^Holonomy Native Input Smoke$' | head -n 1)
 xdotool windowfocus --sync "$window_id"
-stage="selecting and verifying libpinyin for the focused app"
-engine_selected_after_focus=false
-for _ in {1..100}; do
-    ibus engine libpinyin >"$engine_after_focus_select_log" 2>&1 || true
-    if ibus engine >"$engine_after_focus_log" 2>&1 && grep -Fxq libpinyin "$engine_after_focus_log"; then
-        engine_selected_after_focus=true
-        break
-    fi
-    sleep 0.1
-done
-xprop -root "$xim_server_property" >"$xim_server_log" 2>&1 || true
-ps -eo pid,ppid,args | grep -E '[i]bus-(daemon|x11|ui-gtk3|engine-libpinyin)' >"$ibus_process_log" || true
-if [[ "$engine_selected_after_focus" != true ]]; then
-    cat "$engine_after_focus_select_log" >&2 || true
-    cat "$engine_after_focus_log" >&2 || true
-    echo "IBus did not retain libpinyin after selecting it for the focused XIM context" >&2
-    exit 1
-fi
-
 wait_for_marker() {
     local marker=$1
     for _ in {1..100}; do
@@ -256,6 +237,26 @@ wait_for_marker HOLONOMY_NATIVE_INPUT_READY
 stage="verifying IBus received XIM input-context focus"
 wait_for_ibus_log_count XIM_SET_IC_FOCUS 1
 assert_single_xim_ic
+stage="selecting and verifying libpinyin for the focused XIM context"
+engine_selected_after_focus=false
+for _ in {1..100}; do
+    ibus engine libpinyin >"$engine_after_focus_select_log" 2>&1 || true
+    if ibus engine >"$engine_after_focus_log" 2>&1 && grep -Fxq libpinyin "$engine_after_focus_log"; then
+        engine_selected_after_focus=true
+        break
+    fi
+    sleep 0.1
+done
+if [[ "$engine_selected_after_focus" != true ]]; then
+    cat "$engine_after_focus_select_log" >&2 || true
+    cat "$engine_after_focus_log" >&2 || true
+    echo "IBus did not retain libpinyin after selecting it for the focused XIM context" >&2
+    exit 1
+fi
+# Let the focused XIM context finish attaching the selected engine before key input.
+sleep 0.2
+xprop -root "$xim_server_property" >"$xim_server_log" 2>&1 || true
+ps -eo pid,ppid,args | grep -E '[i]bus-(daemon|x11|ui-gtk3|engine-libpinyin)' >"$ibus_process_log" || true
 stage="composing pinyin through the external XIM service"
 xdotool type --clearmodifiers --delay 100 nihao
 stage="checking XIM preedit and shaped caret geometry"
