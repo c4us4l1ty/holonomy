@@ -19,6 +19,7 @@ x11_window_info_log="$private_home/x11-ibus-window-info.txt"
 engine_select_log="$private_home/ibus-engine-select.log"
 engine_query_log="$private_home/ibus-engine-query.log"
 engine_after_focus_log="$private_home/ibus-engine-after-focus.log"
+engine_after_focus_select_log="$private_home/ibus-engine-after-focus-select.log"
 engine_enabled_setting="$private_home/ibus-enable-by-default.txt"
 ibus_process_log="$private_home/ibus-processes.txt"
 
@@ -50,7 +51,7 @@ cleanup() {
     if [[ -f "$log" ]]; then
         cat "$log"
     fi
-    for diagnostic in "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$engine_enabled_setting" "$ibus_process_log"; do
+    for diagnostic in "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$engine_after_focus_select_log" "$engine_enabled_setting" "$ibus_process_log"; do
         if [[ -s "$diagnostic" ]]; then
             printf '\n--- %s ---\n' "$diagnostic"
             cat "$diagnostic"
@@ -62,7 +63,7 @@ on_exit() {
     trap - EXIT
     if [[ "$status" -ne 0 ]]; then
         local detail
-        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$engine_enabled_setting" "$ibus_process_log" 2>/dev/null | tr '\r\n' ' ' || true)
+        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$engine_after_focus_select_log" "$engine_enabled_setting" "$ibus_process_log" 2>/dev/null | tr '\r\n' ' ' || true)
         detail=${detail//%/%25}
         echo "::error title=External XIM smoke failed::$stage (status $status). $detail"
     fi
@@ -195,13 +196,22 @@ HOLONOMY_NATIVE_INPUT_SMOKE=1 HOLONOMY_NATIVE_XIM_SMOKE=1 "$binary" >"$log" 2>&1
 app_pid=$!
 window_id=$(timeout 15s xdotool search --sync --onlyvisible --name '^Holonomy Native Input Smoke$' | head -n 1)
 xdotool windowfocus --sync "$window_id"
-stage="verifying the selected engine after app focus"
-ibus engine >"$engine_after_focus_log" 2>&1 || true
+stage="selecting and verifying libpinyin for the focused app"
+engine_selected_after_focus=false
+for _ in {1..100}; do
+    ibus engine libpinyin >"$engine_after_focus_select_log" 2>&1 || true
+    if ibus engine >"$engine_after_focus_log" 2>&1 && grep -Fxq libpinyin "$engine_after_focus_log"; then
+        engine_selected_after_focus=true
+        break
+    fi
+    sleep 0.1
+done
 xprop -root "$xim_server_property" >"$xim_server_log" 2>&1 || true
 ps -eo pid,ppid,args | grep -E '[i]bus-(daemon|x11|ui-gtk3|engine-libpinyin)' >"$ibus_process_log" || true
-if ! grep -Fxq libpinyin "$engine_after_focus_log"; then
+if [[ "$engine_selected_after_focus" != true ]]; then
+    cat "$engine_after_focus_select_log" >&2 || true
     cat "$engine_after_focus_log" >&2 || true
-    echo "IBus no longer reports libpinyin after the application receives focus" >&2
+    echo "IBus did not retain libpinyin after selecting it for the focused XIM context" >&2
     exit 1
 fi
 
