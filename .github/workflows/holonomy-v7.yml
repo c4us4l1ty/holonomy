@@ -93,17 +93,56 @@ jobs:
             cat /tmp/cargo-summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
-      - name: Export regenerated Cargo lock to review annotations
+      - name: Export regenerated Cargo lock annotations (batch 1)
         if: success()
+        env:
+          LOCK_EXPORT_BATCH: "0"
         run: |
           python3 - <<'PY'
           import base64
           import gzip
+          import os
           from pathlib import Path
 
           encoded = base64.b64encode(gzip.compress(Path('Cargo.lock').read_bytes(), mtime=0)).decode('ascii')
-          for index, start in enumerate(range(0, len(encoded), 3000), start=1):
-              print(f'::notice file=holonomy-v7/Cargo.lock,title=lockfile-chunk-{index:02d}::{encoded[start:start + 3000]}')
+          chunks = [encoded[start:start + 3000] for start in range(0, len(encoded), 3000)]
+          batch = int(os.environ['LOCK_EXPORT_BATCH'])
+          for index in range(batch * 10, min((batch + 1) * 10, len(chunks))):
+              print(f'::notice file=holonomy-v7/Cargo.lock,title=lockfile-chunk-{index + 1:02d}::{chunks[index]}')
+          PY
+      - name: Export regenerated Cargo lock annotations (batch 2)
+        if: success()
+        env:
+          LOCK_EXPORT_BATCH: "1"
+        run: |
+          python3 - <<'PY'
+          import base64
+          import gzip
+          import os
+          from pathlib import Path
+
+          encoded = base64.b64encode(gzip.compress(Path('Cargo.lock').read_bytes(), mtime=0)).decode('ascii')
+          chunks = [encoded[start:start + 3000] for start in range(0, len(encoded), 3000)]
+          batch = int(os.environ['LOCK_EXPORT_BATCH'])
+          for index in range(batch * 10, min((batch + 1) * 10, len(chunks))):
+              print(f'::notice file=holonomy-v7/Cargo.lock,title=lockfile-chunk-{index + 1:02d}::{chunks[index]}')
+          PY
+      - name: Export regenerated Cargo lock annotations (batch 3)
+        if: success()
+        env:
+          LOCK_EXPORT_BATCH: "2"
+        run: |
+          python3 - <<'PY'
+          import base64
+          import gzip
+          import os
+          from pathlib import Path
+
+          encoded = base64.b64encode(gzip.compress(Path('Cargo.lock').read_bytes(), mtime=0)).decode('ascii')
+          chunks = [encoded[start:start + 3000] for start in range(0, len(encoded), 3000)]
+          batch = int(os.environ['LOCK_EXPORT_BATCH'])
+          for index in range(batch * 10, min((batch + 1) * 10, len(chunks))):
+              print(f'::notice file=holonomy-v7/Cargo.lock,title=lockfile-chunk-{index + 1:02d}::{chunks[index]}')
           PY
       - name: Build Linux GPUI shell executable
         run: cargo build --locked --target x86_64-unknown-linux-gnu -p holonomy-v7-gpui-core-check
