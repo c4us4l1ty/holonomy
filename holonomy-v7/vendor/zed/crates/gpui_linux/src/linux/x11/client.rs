@@ -861,6 +861,20 @@ impl X11Client {
         state.restore_xim(ximc, xim_handler);
     }
 
+    pub fn disable_ime(&self) {
+        let mut state = self.0.borrow_mut();
+        let Some((mut ximc, mut xim_handler)) = state.take_xim() else {
+            return;
+        };
+        xim_handler.focused = false;
+        if xim_handler.connected {
+            ximc.unset_focus(xim_handler.im_id, xim_handler.ic_id)
+                .context("X11: Failed to unset XIM input-context focus")
+                .log_err();
+        }
+        state.restore_xim(ximc, xim_handler);
+    }
+
     pub fn reset_ime(&self) {
         let mut state = self.0.borrow_mut();
         state.composing = false;
@@ -1067,6 +1081,7 @@ impl X11Client {
                 state.keyboard_focused_window = Some(event.event);
                 if let Some(handler) = state.xim_handler.as_mut() {
                     handler.window = event.event;
+                    handler.focused = true;
                 }
                 drop(state);
                 self.enable_ime();
@@ -1084,6 +1099,7 @@ impl X11Client {
                 state.pre_edit_text.take();
                 state.restore_cursor_after_hide();
                 drop(state);
+                self.disable_ime();
                 self.reset_ime();
                 window.handle_ime_delete();
             }

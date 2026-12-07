@@ -3546,7 +3546,7 @@ index fb154ef..24fc723 100644
  use wayland_backend::client::ObjectId;
  use wayland_backend::protocol::WEnum;
 diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
-index 9352362..69dc53b 100644
+index 9352362..891dd6b 100644
 --- a/crates/gpui_linux/src/linux/x11/client.rs
 +++ b/crates/gpui_linux/src/linux/x11/client.rs
 @@ -8,7 +8,7 @@ use collections::HashMap;
@@ -3558,6 +3558,43 @@ index 9352362..69dc53b 100644
  use log::Level;
  use smallvec::SmallVec;
  use std::{
+@@ -861,6 +861,20 @@ impl X11Client {
+         state.restore_xim(ximc, xim_handler);
+     }
+ 
++    pub fn disable_ime(&self) {
++        let mut state = self.0.borrow_mut();
++        let Some((mut ximc, mut xim_handler)) = state.take_xim() else {
++            return;
++        };
++        xim_handler.focused = false;
++        if xim_handler.connected {
++            ximc.unset_focus(xim_handler.im_id, xim_handler.ic_id)
++                .context("X11: Failed to unset XIM input-context focus")
++                .log_err();
++        }
++        state.restore_xim(ximc, xim_handler);
++    }
++
+     pub fn reset_ime(&self) {
+         let mut state = self.0.borrow_mut();
+         state.composing = false;
+@@ -1067,6 +1081,7 @@ impl X11Client {
+                 state.keyboard_focused_window = Some(event.event);
+                 if let Some(handler) = state.xim_handler.as_mut() {
+                     handler.window = event.event;
++                    handler.focused = true;
+                 }
+                 drop(state);
+                 self.enable_ime();
+@@ -1084,6 +1099,7 @@ impl X11Client {
+                 state.pre_edit_text.take();
+                 state.restore_cursor_after_hide();
+                 drop(state);
++                self.disable_ime();
+                 self.reset_ime();
+                 window.handle_ime_delete();
+             }
 diff --git a/crates/gpui_linux/src/linux/x11/clipboard.rs b/crates/gpui_linux/src/linux/x11/clipboard.rs
 index ff8445a..ef499ea 100644
 --- a/crates/gpui_linux/src/linux/x11/clipboard.rs
@@ -3578,6 +3615,44 @@ index ff8445a..ef499ea 100644
              ImageFormat::Bmp => self.inner.atoms.BMP__MIME,
              ImageFormat::Tiff => self.inner.atoms.TIFF_MIME,
              ImageFormat::Ico => self.inner.atoms.ICO__MIME,
+diff --git a/crates/gpui_linux/src/linux/x11/xim_handler.rs b/crates/gpui_linux/src/linux/x11/xim_handler.rs
+index 82b7c96..12b8eae 100644
+--- a/crates/gpui_linux/src/linux/x11/xim_handler.rs
++++ b/crates/gpui_linux/src/linux/x11/xim_handler.rs
+@@ -13,6 +13,7 @@ pub struct XimHandler {
+     pub im_id: u16,
+     pub ic_id: u16,
+     pub connected: bool,
++    pub focused: bool,
+     pub window: xproto::Window,
+     pub last_callback_event: Option<XimCallbackEvent>,
+ }
+@@ -23,6 +24,7 @@ impl XimHandler {
+             im_id: Default::default(),
+             ic_id: Default::default(),
+             connected: false,
++            focused: false,
+             window: Default::default(),
+             last_callback_event: None,
+         }
+@@ -57,12 +59,15 @@ impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler
+ 
+     fn handle_create_ic(
+         &mut self,
+-        _client: &mut C,
+-        _input_method_id: u16,
++        client: &mut C,
++        input_method_id: u16,
+         input_context_id: u16,
+     ) -> Result<(), ClientError> {
+         self.connected = true;
+         self.ic_id = input_context_id;
++        if self.focused {
++            client.set_focus(input_method_id, input_context_id)?;
++        }
+         Ok(())
+     }
+ 
 diff --git a/crates/gpui_macos/src/pasteboard.rs b/crates/gpui_macos/src/pasteboard.rs
 index 03eea7c..ce678ed 100644
 --- a/crates/gpui_macos/src/pasteboard.rs

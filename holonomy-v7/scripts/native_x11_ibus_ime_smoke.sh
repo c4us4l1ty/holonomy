@@ -137,14 +137,6 @@ if [[ -z "$ibus_x11_bin" ]]; then
     echo "Could not locate the IBus XIM server executable" >&2
     exit 1
 fi
-stage="watching root XIM server-property changes"
-xprop -root -spy "$xim_server_property" >"$xim_property_watch_log" 2>&1 &
-xim_property_watch_pid=$!
-sleep 0.1
-if ! kill -0 "$xim_property_watch_pid" 2>/dev/null; then
-    echo "xprop -spy exited before the XIM server was launched" >>"$xim_property_watch_log"
-    xim_property_watch_pid=""
-fi
 stage="starting IBus XIM server with verbose diagnostics"
 G_MESSAGES_DEBUG=all "$ibus_x11_bin" --debug=5 >"$xim_debug_log" 2>&1 &
 ibus_x11_pid=$!
@@ -181,6 +173,14 @@ if [[ "$xim_server_ready" != true ]]; then
     echo "IBus did not publish an XIM server in the root XIM_SERVERS property" >&2
     exit 1
 fi
+stage="watching root XIM server-property changes after registration"
+xprop -root -spy "$xim_server_property" >"$xim_property_watch_log" 2>&1 &
+xim_property_watch_pid=$!
+sleep 0.1
+if ! kill -0 "$xim_property_watch_pid" 2>/dev/null; then
+    echo "xprop -spy exited after XIM_SERVERS appeared" >>"$xim_property_watch_log"
+    xim_property_watch_pid=""
+fi
 stage="launching the XIM-enabled application"
 HOLONOMY_NATIVE_INPUT_SMOKE=1 HOLONOMY_NATIVE_XIM_SMOKE=1 "$binary" >"$log" 2>&1 &
 app_pid=$!
@@ -208,8 +208,22 @@ wait_for_marker() {
     return 1
 }
 
+wait_for_ibus_log() {
+    local marker=$1
+    for _ in {1..100}; do
+        if grep -Fq "$marker" "$xim_debug_log"; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "Timed out waiting for IBus XIM log marker: $marker" >&2
+    return 1
+}
+
 stage="waiting for XIM-enabled app readiness"
 wait_for_marker HOLONOMY_NATIVE_INPUT_READY
+stage="verifying IBus received XIM input-context focus"
+wait_for_ibus_log XIM_SET_IC_FOCUS
 stage="composing pinyin through the external XIM service"
 xdotool type --clearmodifiers --delay 100 nihao
 stage="checking XIM preedit and shaped caret geometry"
