@@ -393,7 +393,21 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        self.preview_bounds_for_range(range_utf16)
+        let bounds = self.preview_bounds_for_range(range_utf16.clone());
+        if std::env::var_os("HOLONOMY_NATIVE_XIM_SMOKE").is_some() {
+            if let Some(bounds) = bounds.as_ref() {
+                println!(
+                    "HOLONOMY_NATIVE_IME_BOUNDS range={}..{} x={} y={} width={} height={}",
+                    range_utf16.start,
+                    range_utf16.end,
+                    u32::from(bounds.origin.x),
+                    u32::from(bounds.origin.y),
+                    u32::from(bounds.size.width),
+                    u32::from(bounds.size.height)
+                );
+            }
+        }
+        bounds
     }
 
     fn selection_bounds_for_range(
