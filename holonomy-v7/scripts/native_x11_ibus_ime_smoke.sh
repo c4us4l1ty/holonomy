@@ -9,16 +9,22 @@ export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 export XMODIFIERS=@im=ibus
 
+xim_server_log="$private_home/x11-xim-servers.txt"
+engine_select_log="$private_home/ibus-engine-select.log"
+engine_query_log="$private_home/ibus-engine-query.log"
+engine_after_focus_log="$private_home/ibus-engine-after-focus.log"
+
 stage="starting the IBus XIM service"
 app_pid=""
-ibus_started=false
+ibus_pid=""
 cleanup() {
     if [[ -n "$app_pid" ]]; then
         kill -TERM "$app_pid" 2>/dev/null || true
         wait "$app_pid" 2>/dev/null || true
     fi
-    if [[ "$ibus_started" == true ]]; then
-        ibus exit --type=direct >/dev/null 2>&1 || true
+    if [[ -n "$ibus_pid" ]]; then
+        kill -TERM "$ibus_pid" 2>/dev/null || true
+        wait "$ibus_pid" 2>/dev/null || true
     fi
     if [[ -f "$service_log" ]]; then
         tail -n 60 "$service_log"
@@ -26,13 +32,19 @@ cleanup() {
     if [[ -f "$log" ]]; then
         cat "$log"
     fi
+    for diagnostic in "$xim_server_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log"; do
+        if [[ -s "$diagnostic" ]]; then
+            printf '\n--- %s ---\n' "$diagnostic"
+            cat "$diagnostic"
+        fi
+    done
 }
 on_exit() {
     local status=$?
     trap - EXIT
     if [[ "$status" -ne 0 ]]; then
         local detail
-        detail=$(tail -n 20 "$log" "$service_log" 2>/dev/null | tr '\r\n' ' ' || true)
+        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" 2>/dev/null | tr '\r\n' ' ' || true)
         detail=${detail//%/%25}
         echo "::error title=External XIM smoke failed::$stage (status $status). $detail"
     fi
@@ -53,8 +65,8 @@ if ! gsettings set org.freedesktop.ibus.general use-system-keyboard-layout true 
     exit 1
 fi
 stage="starting IBus and waiting for the libpinyin engine"
-ibus-daemon --daemonize --xim --replace >"$service_log" 2>&1
-ibus_started=true
+ibus-daemon --xim --replace --verbose >"$service_log" 2>&1 &
+ibus_pid=$!
 engine_list="$private_home/ibus-engines.txt"
 ready=false
 for _ in {1..100}; do
@@ -70,9 +82,23 @@ if [[ "$ready" != true ]]; then
     echo "IBus libpinyin engine did not become available" >&2
     exit 1
 fi
+stage="waiting for the IBus XIM server registration"
+xim_server_ready=false
+for _ in {1..100}; do
+    xprop -root _XIM_SERVERS >"$xim_server_log" 2>&1 || true
+    if grep -Fq 'ibus' "$xim_server_log"; then
+        xim_server_ready=true
+        break
+    fi
+    sleep 0.1
+done
+if [[ "$xim_server_ready" != true ]]; then
+    cat "$xim_server_log" >&2 || true
+    cat "$service_log" >&2 || true
+    echo "IBus did not publish an XIM server in the root _XIM_SERVERS property" >&2
+    exit 1
+fi
 stage="selecting and verifying the libpinyin global engine"
-engine_select_log="$private_home/ibus-engine-select.log"
-engine_query_log="$private_home/ibus-engine-query.log"
 engine_selected=false
 for _ in {1..100}; do
     if ibus engine libpinyin >"$engine_select_log" 2>&1; then
@@ -101,6 +127,14 @@ HOLONOMY_NATIVE_INPUT_SMOKE=1 HOLONOMY_NATIVE_XIM_SMOKE=1 "$binary" >"$log" 2>&1
 app_pid=$!
 window_id=$(timeout 15s xdotool search --sync --onlyvisible --name '^Holonomy Native Input Smoke$' | head -n 1)
 xdotool windowfocus --sync "$window_id"
+stage="verifying the selected engine after app focus"
+ibus engine >"$engine_after_focus_log" 2>&1 || true
+xprop -root _XIM_SERVERS >"$xim_server_log" 2>&1 || true
+if ! grep -Fxq libpinyin "$engine_after_focus_log"; then
+    cat "$engine_after_focus_log" >&2 || true
+    echo "IBus no longer reports libpinyin after the application receives focus" >&2
+    exit 1
+fi
 
 wait_for_marker() {
     local marker=$1
