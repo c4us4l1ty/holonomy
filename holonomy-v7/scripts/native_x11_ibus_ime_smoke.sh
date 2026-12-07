@@ -11,12 +11,15 @@ export XMODIFIERS=@im=ibus
 
 stage="starting the IBus XIM service"
 app_pid=""
+ibus_started=false
 cleanup() {
     if [[ -n "$app_pid" ]]; then
         kill -TERM "$app_pid" 2>/dev/null || true
         wait "$app_pid" 2>/dev/null || true
     fi
-    ibus exit >/dev/null 2>&1 || true
+    if [[ "$ibus_started" == true ]]; then
+        ibus exit --type=direct >/dev/null 2>&1 || true
+    fi
     if [[ -f "$service_log" ]]; then
         tail -n 60 "$service_log"
     fi
@@ -40,8 +43,18 @@ trap on_exit EXIT
 
 stage="configuring the X11 keyboard"
 setxkbmap -layout us
+stage="preserving the system keyboard layout in IBus"
+keyboard_layout_setting="$private_home/use-system-keyboard-layout.txt"
+if ! gsettings set org.freedesktop.ibus.general use-system-keyboard-layout true \
+    || ! gsettings get org.freedesktop.ibus.general use-system-keyboard-layout >"$keyboard_layout_setting" \
+    || ! grep -Fxq true "$keyboard_layout_setting"; then
+    cat "$keyboard_layout_setting" >&2 || true
+    echo "Could not configure IBus to retain the system keyboard layout" >&2
+    exit 1
+fi
 stage="starting IBus and waiting for the libpinyin engine"
 ibus-daemon --daemonize --xim --replace >"$service_log" 2>&1
+ibus_started=true
 engine_list="$private_home/ibus-engines.txt"
 ready=false
 for _ in {1..100}; do
@@ -57,20 +70,30 @@ if [[ "$ready" != true ]]; then
     echo "IBus libpinyin engine did not become available" >&2
     exit 1
 fi
-stage="selecting the libpinyin engine"
+stage="selecting and verifying the libpinyin global engine"
 engine_select_log="$private_home/ibus-engine-select.log"
+engine_query_log="$private_home/ibus-engine-query.log"
 engine_selected=false
 for _ in {1..100}; do
     if ibus engine libpinyin >"$engine_select_log" 2>&1; then
+        selection_status=0
+    else
+        selection_status=$?
+    fi
+    if ibus engine >"$engine_query_log" 2>&1 && grep -Fxq libpinyin "$engine_query_log"; then
         engine_selected=true
+        if [[ "$selection_status" -ne 0 ]]; then
+            echo "IBus reports libpinyin as the global engine despite ibus engine returning status $selection_status" >&2
+        fi
         break
     fi
     sleep 0.1
 done
 if [[ "$engine_selected" != true ]]; then
     cat "$engine_select_log" >&2 || true
+    cat "$engine_query_log" >&2 || true
     cat "$service_log" >&2 || true
-    echo "IBus did not accept the libpinyin engine selection" >&2
+    echo "IBus did not report libpinyin as its global engine after selection" >&2
     exit 1
 fi
 stage="launching the XIM-enabled application"
