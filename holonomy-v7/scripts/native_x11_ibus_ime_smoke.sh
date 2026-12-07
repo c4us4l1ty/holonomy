@@ -19,6 +19,7 @@ x11_window_info_log="$private_home/x11-ibus-window-info.txt"
 engine_select_log="$private_home/ibus-engine-select.log"
 engine_query_log="$private_home/ibus-engine-query.log"
 engine_after_focus_log="$private_home/ibus-engine-after-focus.log"
+engine_enabled_setting="$private_home/ibus-enable-by-default.txt"
 ibus_process_log="$private_home/ibus-processes.txt"
 
 stage="starting the IBus XIM service"
@@ -49,7 +50,7 @@ cleanup() {
     if [[ -f "$log" ]]; then
         cat "$log"
     fi
-    for diagnostic in "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log"; do
+    for diagnostic in "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$engine_enabled_setting" "$ibus_process_log"; do
         if [[ -s "$diagnostic" ]]; then
             printf '\n--- %s ---\n' "$diagnostic"
             cat "$diagnostic"
@@ -61,7 +62,7 @@ on_exit() {
     trap - EXIT
     if [[ "$status" -ne 0 ]]; then
         local detail
-        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log" 2>/dev/null | tr '\r\n' ' ' || true)
+        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$engine_enabled_setting" "$ibus_process_log" 2>/dev/null | tr '\r\n' ' ' || true)
         detail=${detail//%/%25}
         echo "::error title=External XIM smoke failed::$stage (status $status). $detail"
     fi
@@ -79,6 +80,14 @@ if ! gsettings set org.freedesktop.ibus.general use-system-keyboard-layout true 
     || ! grep -Fxq true "$keyboard_layout_setting"; then
     cat "$keyboard_layout_setting" >&2 || true
     echo "Could not configure IBus to retain the system keyboard layout" >&2
+    exit 1
+fi
+stage="enabling the selected IBus engine by default in focused contexts"
+if ! gsettings set org.freedesktop.ibus.general enable-by-default true \
+    || ! gsettings get org.freedesktop.ibus.general enable-by-default >"$engine_enabled_setting" \
+    || ! grep -Fxq true "$engine_enabled_setting"; then
+    cat "$engine_enabled_setting" >&2 || true
+    echo "Could not configure IBus to enable the selected engine by default" >&2
     exit 1
 fi
 stage="starting IBus and waiting for the libpinyin engine"
