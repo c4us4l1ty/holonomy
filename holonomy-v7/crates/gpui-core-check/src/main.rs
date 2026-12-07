@@ -1,3 +1,5 @@
+mod network_boundary;
+
 use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler,
@@ -1216,6 +1218,13 @@ mod tests {
 }
 
 fn main() {
+    if let Err(error) = network_boundary::require_isolated_network() {
+        eprintln!(
+            "FAIL: refusing to start the Holonomy shell without runtime network denial: {error}. Launch it through scripts/run_in_network_namespace.sh."
+        );
+        std::process::exit(1);
+    }
+
     let platform = gpui_linux::current_platform(false);
     Application::with_platform(platform).run(|cx: &mut App| {
         let native_input_smoke = std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some();

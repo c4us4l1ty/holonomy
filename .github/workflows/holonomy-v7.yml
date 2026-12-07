@@ -100,6 +100,23 @@ jobs:
           cargo metadata --locked --format-version 1 > target/holonomy-v7-metadata.json
           python3 scripts/export_sbom.py --metadata target/holonomy-v7-metadata.json --output target/holonomy-v7-sbom.cdx.json
           rm target/holonomy-v7-metadata.json
+      - name: Verify direct GPUI launch fails closed without network isolation
+        run: |
+          if python3 scripts/assert_network_namespace.py > /tmp/host-network-state.log 2>&1; then
+            cat /tmp/host-network-state.log
+            echo "Runner already satisfies the network-denial gate; direct startup is permitted."
+          else
+            set +e
+            timeout --signal=TERM 5s target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check > /tmp/holonomy-unisolated-launch.log 2>&1
+            status=$?
+            set -e
+            cat /tmp/holonomy-unisolated-launch.log
+            if [ "$status" -eq 0 ]; then
+              echo "FAIL: unisolated GPUI launch unexpectedly succeeded" >&2
+              exit 1
+            fi
+            grep -Fq "refusing to start the Holonomy shell without runtime network denial" /tmp/holonomy-unisolated-launch.log
+          fi
       - name: Verify fail-closed runtime network-denial boundary
         run: bash scripts/run_in_network_namespace.sh true
       - name: Launch Linux GPUI shell in isolated network namespace
