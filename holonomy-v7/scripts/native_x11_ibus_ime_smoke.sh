@@ -262,12 +262,12 @@ xdotool type --clearmodifiers --delay 100 nihao
 stage="checking XIM preedit and shaped caret geometry"
 wait_for_marker HOLONOMY_NATIVE_MARKED
 for _ in {1..100}; do
-    if grep -Eq '^HOLONOMY_NATIVE_MARKED=.*nihao.*range=Some\(' "$log"; then
+    if grep -Eq '^HOLONOMY_NATIVE_MARKED=.*你好.*range=Some\(' "$log"; then
         break
     fi
     sleep 0.1
 done
-grep -Eq '^HOLONOMY_NATIVE_MARKED=.*nihao.*range=Some\(' "$log"
+grep -Eq '^HOLONOMY_NATIVE_MARKED=.*你好.*range=Some\(' "$log"
 stage="checking IBus candidate popup placement"
 placement_report="$private_home/placement.log"
 placement_ready=false
@@ -285,13 +285,15 @@ if [[ "$placement_ready" != true ]]; then
 fi
 stage="committing the selected XIM candidate"
 xdotool key --clearmodifiers space
+# Marked preedit also contains 你好, so require the committed-text callback log.
+commit_marker='HOLONOMY_NATIVE_TEXT=A🙂éZ你好'
 for _ in {1..100}; do
-    if grep -Fq '你好' "$log"; then
+    if grep -Fq "$commit_marker" "$log"; then
         break
     fi
     sleep 0.1
 done
-grep -Fq '你好' "$log"
+grep -Fq "$commit_marker" "$log"
 stage="checking XIM focus-out and focus-in lifecycle"
 root_window=$(xwininfo -root | sed -n 's/^xwininfo: Window id: \([^ ]*\).*/\1/p')
 [[ -n "$root_window" ]]
