@@ -18,4 +18,4 @@ Run an interactive Linux session with Orca and the built GPUI shell. Record the 
 
 ## Gate status
 
-**Pending.** The automated AT-SPI smoke is useful as a structural baseline but cannot satisfy any spoken-announcement or screen-reader usability claim. Do not advance to the SBOM/license review or editor-scope expansion until this gate has an actual Orca observation record or an explicit documented decision that blocks/defers it.
+**Pending — explicitly deferred by the user.** The user cannot perform a real screen-reader test now and directed that this gate remain pending; no Orca observation or spoken-output evidence exists. The automated AT-SPI smoke is useful as a structural baseline but cannot satisfy any spoken-announcement or screen-reader usability claim. Per that decision, do not advance to the SBOM/license review, production confinement/security review, or editor-scope expansion until the user resumes this gate with actual Orca evidence.
