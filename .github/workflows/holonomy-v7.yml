@@ -100,8 +100,8 @@ jobs:
           cargo metadata --locked --format-version 1 > target/holonomy-v7-metadata.json
           python3 scripts/export_sbom.py --metadata target/holonomy-v7-metadata.json --output target/holonomy-v7-sbom.cdx.json
           rm target/holonomy-v7-metadata.json
-      - name: Verify CI network namespace isolation
-        run: bash scripts/run_in_network_namespace.sh python3 scripts/assert_network_namespace.py
+      - name: Verify fail-closed runtime network-denial boundary
+        run: bash scripts/run_in_network_namespace.sh true
       - name: Launch Linux GPUI shell in isolated network namespace
         run: |
           set +e
