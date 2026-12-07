@@ -1,1 +1,31 @@
-# holonomy
+# Holonomy
+
+Holonomy is a long-running secure-document editor project. The active v7 work lives in [`holonomy-v7/`](holonomy-v7/); `holonomy-old/`, `holonomy-v5-1-0/`, and `holonomy-v6/` are earlier prototypes and reference material.
+
+## Project status
+
+**v7 is an early feasibility prototype, not a finished editor or a security product.** It currently has an isolated Rust workspace, a small Linux GPUI shell/input-test target, and an in-memory bounded Markdown draft. It does not yet have encrypted document storage, protected file I/O, safe save/recovery, end-to-end process confinement, or Android qualification. Do not use it for sensitive or irreplaceable documents.
+
+The current implementation boundary, test evidence, and next qualification gates are in [`BUILD-PLAN.md`](BUILD-PLAN.md). The pinned GPUI source review and remaining offline/no-SVG audit are in [`holonomy-v7/UPSTREAM-AUDIT.md`](holonomy-v7/UPSTREAM-AUDIT.md). The product direction and unresolved decisions are in [`PRD.md`](PRD.md).
+
+## Checks
+
+From the repository root:
+
+```sh
+python3 -m unittest discover -s holonomy-v7/scripts -p 'test_*.py'
+python3 holonomy-v7/scripts/verify_gpui_patch.py
+python3 holonomy-v7/scripts/check_offline.py
+```
+
+With the pinned Rust toolchain and Linux GUI build dependencies installed, run the workspace checks from `holonomy-v7/`:
+
+```sh
+cargo fmt -p holonomy-v7-text-window -p holonomy-v7-gpui-core-check -- --check
+cargo test --locked --workspace
+cargo build --locked --target x86_64-unknown-linux-gnu -p holonomy-v7-gpui-core-check
+```
+
+The v7 workflow also exports a deterministic CycloneDX 1.5 dependency SBOM from locked `cargo metadata` and attaches it as a short-lived artifact. It records Cargo metadata and declared license expressions; it is not a manual license review or a final-binary inventory.
+
+These checks cover only the prototype paths they exercise. Passing them does not establish confidentiality, durability, network denial, release readiness, or security certification.

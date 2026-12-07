@@ -18,13 +18,14 @@ SPEC.loader.exec_module(reporter)
 
 
 class ShellSmokeReportTests(unittest.TestCase):
-    def run_report(self, log: str, status: str, trace: str) -> tuple[int, str]:
+    def run_report(self, log: str, status: str, trace: str | None) -> tuple[int, str]:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             log_path, status_path, trace_path = (root / name for name in ("log", "status", "trace"))
             log_path.write_text(log, encoding="utf-8")
             status_path.write_text(status, encoding="utf-8")
-            trace_path.write_text(trace, encoding="utf-8")
+            if trace is not None:
+                trace_path.write_text(trace, encoding="utf-8")
             output = io.StringIO()
             with patch.object(sys, "argv", [str(SCRIPT), str(log_path), str(status_path), str(trace_path)]):
                 with contextlib.redirect_stdout(output):
@@ -52,6 +53,11 @@ class ShellSmokeReportTests(unittest.TestCase):
         )
         self.assertEqual(result, 1)
         self.assertIn("internet sockets=1", output)
+
+    def test_fails_closed_when_syscall_trace_is_missing(self) -> None:
+        result, output = self.run_report("HOLONOMY_FRAME_PRESENTED\n", "0\n", None)
+        self.assertEqual(result, 1)
+        self.assertIn("could not read syscall trace", output)
 
 
 if __name__ == "__main__":

@@ -31,6 +31,7 @@ class OfflinePreflightTests(unittest.TestCase):
             (root / "Cargo.toml").write_text(
                 '[package]\nname = "sample"\nversion = "0.1.0"\n', encoding="utf-8"
             )
+            (root / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
             (root / "src").mkdir()
             (root / "src/lib.rs").write_text("pub fn offline() {}\n", encoding="utf-8")
 
@@ -39,12 +40,25 @@ class OfflinePreflightTests(unittest.TestCase):
         self.assertEqual(result, 0, stderr)
         self.assertIn("LIMIT:", stdout)
 
+    def test_missing_lockfile_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "sample"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+
+            result, _, stderr = self.run_guard(root)
+
+        self.assertEqual(result, 1)
+        self.assertIn("required resolved dependency lockfile is missing", stderr)
+
     def test_active_cargo_tree_network_dependency_is_flagged(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "Cargo.toml").write_text(
                 '[package]\nname = "sample"\nversion = "0.1.0"\n', encoding="utf-8"
             )
+            (root / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
             (root / "src").mkdir()
             (root / "src/lib.rs").write_text("pub fn offline() {}\n", encoding="utf-8")
             tree = root / "linux-dependencies.txt"

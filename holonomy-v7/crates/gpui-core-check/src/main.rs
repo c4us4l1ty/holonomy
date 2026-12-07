@@ -15,6 +15,7 @@ const TEXT: u32 = 0xe8ebf2;
 const MUTED: u32 = 0x929bad;
 const ACCENT: u32 = 0x8ac7b4;
 const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
+const SAMPLE_MARKDOWN_DRAFT: &str = "# Your notes\n\nClick here and start typing in Markdown.";
 
 struct OfflineShell {
     draft: MarkdownDraft,
@@ -802,6 +803,16 @@ mod tests {
     }
 
     #[test]
+    fn default_sample_is_valid_multiline_markdown_source() {
+        let draft = MarkdownDraft::from_markdown(SAMPLE_MARKDOWN_DRAFT).unwrap();
+        assert_eq!(
+            draft.as_markdown(),
+            "# Your notes\n\nClick here and start typing in Markdown."
+        );
+        assert_eq!(SAMPLE_MARKDOWN_DRAFT.lines().count(), 3);
+    }
+
+    #[test]
     fn layout_geometry_returns_a_fragment_for_each_wrapped_row() {
         let mut cx = TestAppContext::single();
         let text = "alpha beta gamma delta";
@@ -1214,7 +1225,7 @@ fn main() {
                     let source = if native_input_smoke {
                         "A🙂e\u{301}Z"
                     } else {
-                        "# Your notes\\n\\nClick here and start typing in Markdown."
+                        SAMPLE_MARKDOWN_DRAFT
                     };
                     let mut draft = MarkdownDraft::from_markdown(source)
                         .expect("sample draft is below the fixed byte limit");

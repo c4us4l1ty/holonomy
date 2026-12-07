@@ -20,19 +20,23 @@ def main() -> int:
         log = log_path.read_text(encoding="utf-8", errors="replace")
     except OSError as error:
         log = f"could not read smoke log: {error}"
+    trace_error = None
     try:
         trace = trace_path.read_text(encoding="utf-8", errors="replace")
     except OSError as error:
-        trace = f"could not read syscall trace: {error}"
+        trace = ""
+        trace_error = f"could not read syscall trace: {error}"
 
     internet_sockets = [line for line in trace.splitlines() if re.search(r"AF_INET6?", line)]
     frame_presented = "HOLONOMY_FRAME_PRESENTED" in log
-    if status or internet_sockets or not frame_presented:
+    if status or internet_sockets or not frame_presented or trace_error:
         excerpt = log if len(log) <= 3000 else log[:1500] + "\n... log excerpt ...\n" + log[-1450:]
         details = (
             f"exit status={status}; frame marker={frame_presented}; "
             f"internet sockets={len(internet_sockets)}\n{excerpt}"
         )
+        if trace_error:
+            details += "\n" + trace_error
         if internet_sockets:
             details += "\n" + "\n".join(internet_sockets[-10:])
         escaped = details.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")

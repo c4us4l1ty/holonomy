@@ -2,15 +2,18 @@ name: Holonomy v7 bootstrap
 
 on:
   push:
-    branches:
-      - arena/dd4aafab-holonomy
+    # Branch-agnostic: run the v7 gates on any active work branch.
     paths:
       - '.github/workflows/holonomy-v7.yml'
+      - 'README.md'
+      - 'PRD.md'
       - 'BUILD-PLAN.md'
       - 'holonomy-v7/**'
   pull_request:
     paths:
       - '.github/workflows/holonomy-v7.yml'
+      - 'README.md'
+      - 'PRD.md'
       - 'BUILD-PLAN.md'
       - 'holonomy-v7/**'
   workflow_dispatch:
@@ -20,7 +23,7 @@ permissions:
 
 jobs:
   v7-preflight:
-    name: Block 1 and offline-policy preflight
+    name: v7 prototype and offline-policy preflight
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -58,7 +61,7 @@ jobs:
       - name: Compile and test workspace, including the patched GPUI core
         run: |
           set +e
-          CARGO_BUILD_JOBS=2 cargo test --workspace --message-format short > /tmp/cargo-test.log 2>&1
+          CARGO_BUILD_JOBS=2 cargo test --locked --workspace --message-format short > /tmp/cargo-test.log 2>&1
           status=$?
           tail -n 120 /tmp/cargo-test.log
           if [ "$status" -ne 0 ]; then
@@ -92,6 +95,11 @@ jobs:
           exit "$status"
       - name: Build Linux GPUI shell executable
         run: cargo build --locked --target x86_64-unknown-linux-gnu -p holonomy-v7-gpui-core-check
+      - name: Export resolved Cargo dependency SBOM
+        run: |
+          cargo metadata --locked --format-version 1 > target/holonomy-v7-metadata.json
+          python3 scripts/export_sbom.py --metadata target/holonomy-v7-metadata.json --output target/holonomy-v7-sbom.cdx.json
+          rm target/holonomy-v7-metadata.json
       - name: Launch Linux GPUI shell under Xvfb
         run: |
           set +e
@@ -101,7 +109,7 @@ jobs:
           tail -n 80 /tmp/holonomy-smoke.log
           exit 0
       - name: Report Linux frame and syscall audit
-        if: always()
+        if: success()
         run: python3 scripts/report_shell_smoke.py /tmp/holonomy-smoke.log /tmp/holonomy-smoke.status /tmp/holonomy-network.trace
       - name: Exercise native X11 text input and selection
         run: timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
@@ -128,11 +136,19 @@ jobs:
       - name: Export Cargo.lock annotations, batch 5
         if: always() && github.event_name == 'workflow_dispatch'
         run: python3 scripts/export_lock_annotations.py 4
-      - name: Save generated lockfile for review
+      - name: Save pinned Cargo.lock for review
         if: always() && hashFiles('holonomy-v7/Cargo.lock') != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: holonomy-v7-cargo-lock
           path: holonomy-v7/Cargo.lock
+          if-no-files-found: error
+          retention-days: 3
+      - name: Save generated SBOM for review
+        if: always() && hashFiles('holonomy-v7/target/holonomy-v7-sbom.cdx.json') != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: holonomy-v7-cyclonedx-sbom
+          path: holonomy-v7/target/holonomy-v7-sbom.cdx.json
           if-no-files-found: error
           retention-days: 3
