@@ -5,14 +5,15 @@ binary=${1:?usage: native_x11_ibus_ime_smoke.sh BINARY LOG}
 log=${2:?usage: native_x11_ibus_ime_smoke.sh BINARY LOG}
 service_log="${log}.ibus.log"
 private_home=${HOME:?run with run_native_x11_ibus_ime_smoke.sh to provide an isolated HOME}
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-xim_trace_library="$private_home/trace-ibus-x11.so"
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 export XMODIFIERS=@im=ibus
 
+# IMdkit publishes XIM_SERVERS without a leading underscore.
+xim_server_property=XIM_SERVERS
 xim_server_log="$private_home/x11-xim-servers.txt"
 xim_debug_log="$private_home/ibus-x11-debug.log"
+xim_property_watch_log="$private_home/x11-xim-servers-watch.txt"
 x11_window_tree_log="$private_home/x11-window-tree.txt"
 x11_window_info_log="$private_home/x11-ibus-window-info.txt"
 engine_select_log="$private_home/ibus-engine-select.log"
@@ -24,6 +25,7 @@ stage="starting the IBus XIM service"
 app_pid=""
 ibus_pid=""
 ibus_x11_pid=""
+xim_property_watch_pid=""
 cleanup() {
     if [[ -n "$app_pid" ]]; then
         kill -TERM "$app_pid" 2>/dev/null || true
@@ -37,13 +39,17 @@ cleanup() {
         kill -TERM "$ibus_pid" 2>/dev/null || true
         wait "$ibus_pid" 2>/dev/null || true
     fi
+    if [[ -n "$xim_property_watch_pid" ]]; then
+        kill -TERM "$xim_property_watch_pid" 2>/dev/null || true
+        wait "$xim_property_watch_pid" 2>/dev/null || true
+    fi
     if [[ -f "$service_log" ]]; then
         tail -n 60 "$service_log"
     fi
     if [[ -f "$log" ]]; then
         cat "$log"
     fi
-    for diagnostic in "$xim_server_log" "$xim_debug_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log"; do
+    for diagnostic in "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log"; do
         if [[ -s "$diagnostic" ]]; then
             printf '\n--- %s ---\n' "$diagnostic"
             cat "$diagnostic"
@@ -55,7 +61,7 @@ on_exit() {
     trap - EXIT
     if [[ "$status" -ne 0 ]]; then
         local detail
-        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$xim_debug_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log" 2>/dev/null | tr '\r\n' ' ' || true)
+        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log" 2>/dev/null | tr '\r\n' ' ' || true)
         detail=${detail//%/%25}
         echo "::error title=External XIM smoke failed::$stage (status $status). $detail"
     fi
@@ -131,13 +137,16 @@ if [[ -z "$ibus_x11_bin" ]]; then
     echo "Could not locate the IBus XIM server executable" >&2
     exit 1
 fi
-stage="building the IBus XIM registration tracer"
-cc -std=c11 -Wall -Wextra -Werror -fPIC -shared \
-    "$script_dir/trace_ibus_xim_registration.c" \
-    -o "$xim_trace_library" -lX11 -ldl
+stage="watching root XIM server-property changes"
+xprop -root -spy "$xim_server_property" >"$xim_property_watch_log" 2>&1 &
+xim_property_watch_pid=$!
+sleep 0.1
+if ! kill -0 "$xim_property_watch_pid" 2>/dev/null; then
+    echo "xprop -spy exited before the XIM server was launched" >>"$xim_property_watch_log"
+    xim_property_watch_pid=""
+fi
 stage="starting IBus XIM server with verbose diagnostics"
-LD_PRELOAD="$xim_trace_library${LD_PRELOAD:+:$LD_PRELOAD}" \
-    G_MESSAGES_DEBUG=all "$ibus_x11_bin" --debug=5 >"$xim_debug_log" 2>&1 &
+G_MESSAGES_DEBUG=all "$ibus_x11_bin" --debug=5 >"$xim_debug_log" 2>&1 &
 ibus_x11_pid=$!
 stage="waiting for XIM server registration after selecting libpinyin"
 xim_server_ready=false
@@ -145,7 +154,7 @@ for _ in {1..100}; do
     if ! kill -0 "$ibus_x11_pid" 2>/dev/null; then
         break
     fi
-    xprop -root _XIM_SERVERS >"$xim_server_log" 2>&1 || true
+    xprop -root "$xim_server_property" >"$xim_server_log" 2>&1 || true
     if grep -Fq 'ibus' "$xim_server_log"; then
         xim_server_ready=true
         break
@@ -169,7 +178,7 @@ if [[ "$xim_server_ready" != true ]]; then
     cat "$engine_query_log" >&2 || true
     cat "$ibus_process_log" >&2 || true
     cat "$service_log" >&2 || true
-    echo "IBus did not publish an XIM server in the root _XIM_SERVERS property" >&2
+    echo "IBus did not publish an XIM server in the root XIM_SERVERS property" >&2
     exit 1
 fi
 stage="launching the XIM-enabled application"
@@ -179,7 +188,7 @@ window_id=$(timeout 15s xdotool search --sync --onlyvisible --name '^Holonomy Na
 xdotool windowfocus --sync "$window_id"
 stage="verifying the selected engine after app focus"
 ibus engine >"$engine_after_focus_log" 2>&1 || true
-xprop -root _XIM_SERVERS >"$xim_server_log" 2>&1 || true
+xprop -root "$xim_server_property" >"$xim_server_log" 2>&1 || true
 ps -eo pid,ppid,args | grep -E '[i]bus-(daemon|x11|ui-gtk3|engine-libpinyin)' >"$ibus_process_log" || true
 if ! grep -Fxq libpinyin "$engine_after_focus_log"; then
     cat "$engine_after_focus_log" >&2 || true
