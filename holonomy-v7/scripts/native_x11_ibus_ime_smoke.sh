@@ -60,7 +60,21 @@ if [[ "$ready" != true ]]; then
     exit 1
 fi
 stage="selecting the libpinyin engine"
-ibus engine libpinyin
+engine_select_log="$private_home/ibus-engine-select.log"
+engine_selected=false
+for _ in {1..100}; do
+    if ibus engine libpinyin >"$engine_select_log" 2>&1; then
+        engine_selected=true
+        break
+    fi
+    sleep 0.1
+done
+if [[ "$engine_selected" != true ]]; then
+    cat "$engine_select_log" >&2 || true
+    cat "$service_log" >&2 || true
+    echo "IBus did not accept the libpinyin engine selection" >&2
+    exit 1
+fi
 stage="launching the XIM-enabled application"
 HOLONOMY_NATIVE_INPUT_SMOKE=1 HOLONOMY_NATIVE_XIM_SMOKE=1 "$binary" >"$log" 2>&1 &
 app_pid=$!
