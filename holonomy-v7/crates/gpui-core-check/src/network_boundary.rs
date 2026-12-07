@@ -18,7 +18,10 @@ mod linux {
         }
 
         let names: Vec<String> = lines
-            .filter_map(|line| line.split_once(':').map(|(name, _)| name.trim().to_string()))
+            .filter_map(|line| {
+                line.split_once(':')
+                    .map(|(name, _)| name.trim().to_string())
+            })
             .collect();
         if names.is_empty() {
             return Err("network interface list is empty".to_string());
@@ -84,32 +87,33 @@ mod linux {
     mod tests {
         use super::{interface_names, validate_routes};
 
-        const PROC_NET_DEV_HEADER: &str = "Inter-| Receive | Transmit\n face |bytes packets|bytes packets\n";
+        const PROC_NET_DEV_HEADER: &str =
+            "Inter-| Receive | Transmit\n face |bytes packets|bytes packets\n";
         const IPV4_ROUTE_HEADER: &str =
             "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n";
 
         #[test]
         fn loopback_only_interface_table_parses() {
-            let contents = format!(
-                "{PROC_NET_DEV_HEADER}    lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
-            );
+            let contents =
+                format!("{PROC_NET_DEV_HEADER}    lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
             assert_eq!(interface_names(&contents).unwrap(), vec!["lo".to_string()]);
         }
 
         #[test]
         fn additional_interface_is_visible_to_the_gate() {
-            let contents = format!(
-                "{PROC_NET_DEV_HEADER}    eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+            let contents =
+                format!("{PROC_NET_DEV_HEADER}    eth0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+            assert_eq!(
+                interface_names(&contents).unwrap(),
+                vec!["eth0".to_string()]
             );
-            assert_eq!(interface_names(&contents).unwrap(), vec!["eth0".to_string()]);
         }
 
         #[test]
         fn empty_route_tables_are_valid_but_non_loopback_routes_are_not() {
             assert!(validate_routes("", "").is_ok());
-            let ipv4 = format!(
-                "{IPV4_ROUTE_HEADER}eth0 00000000 0100000A 0003 0 0 100 00000000 0 0 0\n"
-            );
+            let ipv4 =
+                format!("{IPV4_ROUTE_HEADER}eth0 00000000 0100000A 0003 0 0 100 00000000 0 0 0\n");
             assert!(validate_routes(&ipv4, "").is_err());
             let ipv6 = format!(
                 "20010db8000000000000000000000000 40 {} 00 {} 00000000 00 00000000 00000000 eth0\n",
