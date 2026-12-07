@@ -171,14 +171,7 @@ impl MarkdownDraft {
     /// Move the active head to the start or end of its source line.
     pub fn move_selection_to_line_boundary(&mut self, to_end: bool, extend: bool) {
         let head = self.selection_head_byte();
-        let line_start = self.source[..head]
-            .rfind('\n')
-            .map(|offset| offset + 1)
-            .unwrap_or(0);
-        let line_end = self.source[head..]
-            .find('\n')
-            .map(|offset| head + offset)
-            .unwrap_or(self.source.len());
+        let (line_start, line_end) = line_bounds(&self.source, head);
         let target = if to_end { line_end } else { line_start };
         if !extend {
             self.set_selection_bytes(target..target, false);
@@ -342,6 +335,37 @@ fn adjacent_grapheme_boundary(text: &str, byte_offset: usize, forward: bool) -> 
             .max()
             .unwrap_or(0)
     }
+}
+
+fn line_bounds(text: &str, byte_offset: usize) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    let mut line_start = 0;
+    let mut cursor = 0;
+
+    while cursor < bytes.len() {
+        if matches!(bytes[cursor], b'\r' | b'\n') {
+            let break_len = if bytes[cursor] == b'\r' && bytes.get(cursor + 1) == Some(&b'\n') {
+                2
+            } else {
+                1
+            };
+            let break_end = cursor + break_len;
+            if byte_offset < break_end {
+                return (line_start, cursor);
+            }
+            line_start = break_end;
+            cursor = break_end;
+        } else {
+            let character_len = text[cursor..]
+                .chars()
+                .next()
+                .expect("cursor is within a UTF-8 string")
+                .len_utf8();
+            cursor += character_len;
+        }
+    }
+
+    (line_start, text.len())
 }
 
 fn utf16_range_to_byte_range(text: &str, range: Range<usize>) -> Result<Range<usize>, DraftError> {
@@ -615,6 +639,29 @@ mod tests {
         assert_eq!(draft.as_markdown(), "first\nsrowd");
         assert_eq!(draft.selection_utf16(), 10..10);
         assert!(!draft.selection_reversed());
+    }
+
+    #[test]
+    fn line_boundary_navigation_handles_lf_crlf_and_cr_source() {
+        let mut crlf = MarkdownDraft::from_markdown("first\r\nsecond").unwrap();
+        crlf.set_selection_utf16(2..2).unwrap();
+        crlf.move_selection_to_line_boundary(true, false);
+        assert_eq!(crlf.selection_utf16(), 5..5);
+        crlf.move_selection_to_line_boundary(false, false);
+        assert_eq!(crlf.selection_utf16(), 0..0);
+
+        crlf.set_selection_utf16(8..8).unwrap();
+        crlf.move_selection_to_line_boundary(false, false);
+        assert_eq!(crlf.selection_utf16(), 7..7);
+        crlf.move_selection_to_line_boundary(true, false);
+        assert_eq!(crlf.selection_utf16(), 13..13);
+
+        let mut cr_only = MarkdownDraft::from_markdown("first\rsecond").unwrap();
+        cr_only.set_selection_utf16(8..8).unwrap();
+        cr_only.move_selection_to_line_boundary(false, false);
+        assert_eq!(cr_only.selection_utf16(), 6..6);
+        cr_only.move_selection_to_line_boundary(true, false);
+        assert_eq!(cr_only.selection_utf16(), 12..12);
     }
 
     #[test]

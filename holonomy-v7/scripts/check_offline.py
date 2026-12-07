@@ -102,7 +102,9 @@ def main(argv: list[str] | None = None) -> int:
         issues.extend(dependency_issues(parsed, manifest.relative_to(ROOT)))
 
     lockfile = ROOT / "Cargo.lock"
-    if lockfile.exists():
+    if not lockfile.is_file():
+        issues.append("Cargo.lock: required resolved dependency lockfile is missing")
+    else:
         try:
             lock = tomllib.loads(lockfile.read_text(encoding="utf-8"))
             for package in lock.get("package", []):
