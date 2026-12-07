@@ -61,7 +61,7 @@ jobs:
       - name: Compile and test workspace, including the patched GPUI core
         run: |
           set +e
-          CARGO_BUILD_JOBS=2 cargo test --locked --workspace --message-format short > /tmp/cargo-test.log 2>&1
+          CARGO_BUILD_JOBS=2 cargo test --workspace --message-format short > /tmp/cargo-test.log 2>&1
           status=$?
           tail -n 120 /tmp/cargo-test.log
           if [ "$status" -ne 0 ]; then
