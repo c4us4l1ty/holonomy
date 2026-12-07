@@ -805,7 +805,10 @@ mod tests {
     #[test]
     fn default_sample_is_valid_multiline_markdown_source() {
         let draft = MarkdownDraft::from_markdown(SAMPLE_MARKDOWN_DRAFT).unwrap();
-        assert_eq!(draft.as_markdown(), "# Your notes\n\nClick here and start typing in Markdown.");
+        assert_eq!(
+            draft.as_markdown(),
+            "# Your notes\n\nClick here and start typing in Markdown."
+        );
         assert_eq!(SAMPLE_MARKDOWN_DRAFT.lines().count(), 3);
     }
 
