@@ -208,22 +208,35 @@ wait_for_marker() {
     return 1
 }
 
-wait_for_ibus_log() {
+wait_for_ibus_log_count() {
     local marker=$1
+    local expected=$2
+    local count
     for _ in {1..100}; do
-        if grep -Fq "$marker" "$xim_debug_log"; then
+        count=$(grep -Fc "$marker" "$xim_debug_log" || true)
+        if [[ "$count" -ge "$expected" ]]; then
             return 0
         fi
         sleep 0.1
     done
-    echo "Timed out waiting for IBus XIM log marker: $marker" >&2
+    echo "Timed out waiting for $expected IBus XIM log entries: $marker" >&2
     return 1
+}
+
+assert_single_xim_ic() {
+    local count
+    count=$(grep -Fc XIM_CREATE_IC "$xim_debug_log" || true)
+    if [[ "$count" -ne 1 ]]; then
+        echo "Expected one XIM input context, observed $count" >&2
+        return 1
+    fi
 }
 
 stage="waiting for XIM-enabled app readiness"
 wait_for_marker HOLONOMY_NATIVE_INPUT_READY
 stage="verifying IBus received XIM input-context focus"
-wait_for_ibus_log XIM_SET_IC_FOCUS
+wait_for_ibus_log_count XIM_SET_IC_FOCUS 1
+assert_single_xim_ic
 stage="composing pinyin through the external XIM service"
 xdotool type --clearmodifiers --delay 100 nihao
 stage="checking XIM preedit and shaped caret geometry"
@@ -259,5 +272,15 @@ for _ in {1..100}; do
     sleep 0.1
 done
 grep -Fq '你好' "$log"
+stage="checking XIM focus-out and focus-in lifecycle"
+root_window=$(xwininfo -root | sed -n 's/^xwininfo: Window id: \([^ ]*\).*/\1/p')
+[[ -n "$root_window" ]]
+unset_focus_count=$(grep -Fc XIM_UNSET_IC_FOCUS "$xim_debug_log" || true)
+set_focus_count=$(grep -Fc XIM_SET_IC_FOCUS "$xim_debug_log" || true)
+xdotool windowfocus --sync "$root_window"
+wait_for_ibus_log_count XIM_UNSET_IC_FOCUS "$((unset_focus_count + 1))"
+xdotool windowfocus --sync "$window_id"
+wait_for_ibus_log_count XIM_SET_IC_FOCUS "$((set_focus_count + 1))"
+assert_single_xim_ic
 
-echo "PASS: external IBus XIM delivered preedit/commit and placed its candidate popup near the shaped caret spot"
+echo "PASS: external IBus XIM delivered preedit/commit, placed its candidate popup near the shaped caret spot, and reused one IC across focus changes"

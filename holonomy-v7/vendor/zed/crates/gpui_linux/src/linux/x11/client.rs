@@ -287,33 +287,31 @@ impl X11ClientStatePtr {
             log::error!("bug: xim connection not set");
             return;
         };
-        let Some(xim_handler) = state.xim_handler.take() else {
+        let Some(mut xim_handler) = state.xim_handler.take() else {
             log::error!("bug: xim handler not set");
             state.ximc = Some(ximc);
             return;
         };
         let scaled_bounds = bounds.scale(state.scale_factor);
-        let ic_attributes = ximc
-            .build_ic_attributes()
-            .push(
-                xim::AttributeName::InputStyle,
-                xim::InputStyle::PREEDIT_CALLBACKS,
-            )
-            .push(xim::AttributeName::ClientWindow, xim_handler.window)
-            .push(xim::AttributeName::FocusWindow, xim_handler.window)
-            .nested_list(xim::AttributeName::PreeditAttributes, |b| {
-                b.push(
-                    xim::AttributeName::SpotLocation,
-                    xim::Point {
-                        x: u32::from(scaled_bounds.origin.x + scaled_bounds.size.width) as i16,
-                        y: u32::from(scaled_bounds.origin.y + scaled_bounds.size.height) as i16,
-                    },
-                );
-            })
-            .build();
-        let _ = ximc
-            .set_ic_values(xim_handler.im_id, xim_handler.ic_id, ic_attributes)
-            .log_err();
+        let x = u32::from(scaled_bounds.origin.x + scaled_bounds.size.width) as i16;
+        let y = u32::from(scaled_bounds.origin.y + scaled_bounds.size.height) as i16;
+        xim_handler.spot_location = Some((x, y));
+        if xim_handler.connected {
+            let ic_attributes = ximc
+                .build_ic_attributes()
+                .push(
+                    xim::AttributeName::InputStyle,
+                    xim::InputStyle::PREEDIT_CALLBACKS,
+                )
+                .push(xim::AttributeName::ClientWindow, xim_handler.window)
+                .push(xim::AttributeName::FocusWindow, xim_handler.window)
+                .nested_list(xim::AttributeName::PreeditAttributes, |b| {
+                    b.push(xim::AttributeName::SpotLocation, xim::Point { x, y });
+                })
+                .build();
+            ximc.set_ic_values(xim_handler.im_id, xim_handler.ic_id, ic_attributes)
+                .log_err();
+        }
         state.ximc = Some(ximc);
         state.xim_handler = Some(xim_handler);
     }
@@ -823,7 +821,7 @@ impl X11Client {
             return;
         }
 
-        let Some((mut ximc, xim_handler)) = state.take_xim() else {
+        let Some((mut ximc, mut xim_handler)) = state.take_xim() else {
             return;
         };
         let mut ic_attributes = ximc
@@ -843,20 +841,41 @@ impl X11Client {
                 return;
             };
             if let Some(scaled_area) = window.get_ime_area() {
-                ic_attributes =
-                    ic_attributes.nested_list(xim::AttributeName::PreeditAttributes, |b| {
-                        b.push(
-                            xim::AttributeName::SpotLocation,
-                            xim::Point {
-                                x: u32::from(scaled_area.origin.x + scaled_area.size.width) as i16,
-                                y: u32::from(scaled_area.origin.y + scaled_area.size.height) as i16,
-                            },
-                        );
-                    });
+                let x = u32::from(scaled_area.origin.x + scaled_area.size.width) as i16;
+                let y = u32::from(scaled_area.origin.y + scaled_area.size.height) as i16;
+                xim_handler.spot_location = Some((x, y));
+                ic_attributes = ic_attributes.nested_list(
+                    xim::AttributeName::PreeditAttributes,
+                    |b| {
+                        b.push(xim::AttributeName::SpotLocation, xim::Point { x, y });
+                    },
+                );
             }
         }
-        ximc.create_ic(xim_handler.im_id, ic_attributes.build())
-            .ok();
+        if xim_handler.connected {
+            let attributes_updated = ximc
+                .set_ic_values(
+                    xim_handler.im_id,
+                    xim_handler.ic_id,
+                    ic_attributes.build(),
+                )
+                .context("X11: Failed to update XIM input-context attributes")
+                .log_err()
+                .is_some();
+            if attributes_updated && xim_handler.focused && !xim_handler.ic_focused {
+                xim_handler.ic_focused = ximc
+                    .set_focus(xim_handler.im_id, xim_handler.ic_id)
+                    .context("X11: Failed to set XIM input-context focus")
+                    .log_err()
+                    .is_some();
+            }
+        } else if xim_handler.im_ready && !xim_handler.creating_ic {
+            xim_handler.creating_ic = ximc
+                .create_ic(xim_handler.im_id, ic_attributes.build())
+                .context("X11: Failed to create XIM input context")
+                .log_err()
+                .is_some();
+        }
         let mut state = self.0.borrow_mut();
         state.restore_xim(ximc, xim_handler);
     }
@@ -867,7 +886,8 @@ impl X11Client {
             return;
         };
         xim_handler.focused = false;
-        if xim_handler.connected {
+        if xim_handler.connected && xim_handler.ic_focused {
+            xim_handler.ic_focused = false;
             ximc.unset_focus(xim_handler.im_id, xim_handler.ic_id)
                 .context("X11: Failed to unset XIM input-context focus")
                 .log_err();
@@ -1592,12 +1612,15 @@ impl X11Client {
         };
 
         let mut state = self.0.borrow_mut();
-        let (mut ximc, xim_handler) = state.take_xim()?;
+        let (mut ximc, mut xim_handler) = state.take_xim()?;
         state.composing = !text.is_empty();
         drop(state);
         window.handle_ime_preedit(text);
 
         if let Some(scaled_area) = window.get_ime_area() {
+            let x = u32::from(scaled_area.origin.x + scaled_area.size.width) as i16;
+            let y = u32::from(scaled_area.origin.y + scaled_area.size.height) as i16;
+            xim_handler.spot_location = Some((x, y));
             let ic_attributes = ximc
                 .build_ic_attributes()
                 .push(
@@ -1607,13 +1630,7 @@ impl X11Client {
                 .push(xim::AttributeName::ClientWindow, xim_handler.window)
                 .push(xim::AttributeName::FocusWindow, xim_handler.window)
                 .nested_list(xim::AttributeName::PreeditAttributes, |b| {
-                    b.push(
-                        xim::AttributeName::SpotLocation,
-                        xim::Point {
-                            x: u32::from(scaled_area.origin.x + scaled_area.size.width) as i16,
-                            y: u32::from(scaled_area.origin.y + scaled_area.size.height) as i16,
-                        },
-                    );
+                    b.push(xim::AttributeName::SpotLocation, xim::Point { x, y });
                 })
                 .build();
             ximc.set_ic_values(xim_handler.im_id, xim_handler.ic_id, ic_attributes)
