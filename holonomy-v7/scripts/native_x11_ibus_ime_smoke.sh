@@ -4,8 +4,7 @@ set -euo pipefail
 binary=${1:?usage: native_x11_ibus_ime_smoke.sh BINARY LOG}
 log=${2:?usage: native_x11_ibus_ime_smoke.sh BINARY LOG}
 service_log="${log}.ibus.log"
-private_home=$(mktemp -d)
-export HOME="$private_home"
+private_home=${HOME:?run with run_native_x11_ibus_ime_smoke.sh to provide an isolated HOME}
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 export XMODIFIERS=@im=ibus
@@ -24,7 +23,6 @@ cleanup() {
     if [[ -f "$log" ]]; then
         cat "$log"
     fi
-    rm -rf "$private_home"
 }
 on_exit() {
     local status=$?
