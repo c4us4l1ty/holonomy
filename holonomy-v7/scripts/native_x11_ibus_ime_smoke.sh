@@ -119,6 +119,10 @@ for _ in {1..100}; do
 done
 if [[ "$xim_server_ready" != true ]]; then
     ps -eo pid,ppid,args | grep -E '[i]bus-(daemon|x11|ui-gtk3|engine-libpinyin)' >"$ibus_process_log" || true
+    for pid in $(ps -eo pid=,comm= | awk '$2 == "ibus-x11" { print $1 }'); do
+        printf '\nIBus X11 process %s environment:\n' "$pid" >>"$ibus_process_log"
+        tr '\0' '\n' <"/proc/$pid/environ" | grep -E '^(DISPLAY|XAUTHORITY|HOME|XDG_RUNTIME_DIR|XMODIFIERS)=' >>"$ibus_process_log" || true
+    done
     cat "$xim_server_log" >&2 || true
     cat "$engine_query_log" >&2 || true
     cat "$ibus_process_log" >&2 || true
