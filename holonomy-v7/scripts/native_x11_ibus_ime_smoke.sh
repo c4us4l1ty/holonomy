@@ -5,12 +5,16 @@ binary=${1:?usage: native_x11_ibus_ime_smoke.sh BINARY LOG}
 log=${2:?usage: native_x11_ibus_ime_smoke.sh BINARY LOG}
 service_log="${log}.ibus.log"
 private_home=${HOME:?run with run_native_x11_ibus_ime_smoke.sh to provide an isolated HOME}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+xim_trace_library="$private_home/trace-ibus-x11.so"
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 export XMODIFIERS=@im=ibus
 
 xim_server_log="$private_home/x11-xim-servers.txt"
 xim_debug_log="$private_home/ibus-x11-debug.log"
+x11_window_tree_log="$private_home/x11-window-tree.txt"
+x11_window_info_log="$private_home/x11-ibus-window-info.txt"
 engine_select_log="$private_home/ibus-engine-select.log"
 engine_query_log="$private_home/ibus-engine-query.log"
 engine_after_focus_log="$private_home/ibus-engine-after-focus.log"
@@ -39,7 +43,7 @@ cleanup() {
     if [[ -f "$log" ]]; then
         cat "$log"
     fi
-    for diagnostic in "$xim_server_log" "$xim_debug_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log"; do
+    for diagnostic in "$xim_server_log" "$xim_debug_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log"; do
         if [[ -s "$diagnostic" ]]; then
             printf '\n--- %s ---\n' "$diagnostic"
             cat "$diagnostic"
@@ -51,7 +55,7 @@ on_exit() {
     trap - EXIT
     if [[ "$status" -ne 0 ]]; then
         local detail
-        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$xim_debug_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log" 2>/dev/null | tr '\r\n' ' ' || true)
+        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$xim_debug_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log" 2>/dev/null | tr '\r\n' ' ' || true)
         detail=${detail//%/%25}
         echo "::error title=External XIM smoke failed::$stage (status $status). $detail"
     fi
@@ -127,7 +131,13 @@ if [[ -z "$ibus_x11_bin" ]]; then
     echo "Could not locate the IBus XIM server executable" >&2
     exit 1
 fi
-G_MESSAGES_DEBUG=all "$ibus_x11_bin" --debug=5 >"$xim_debug_log" 2>&1 &
+stage="building the IBus XIM registration tracer"
+cc -std=c11 -Wall -Wextra -Werror -fPIC -shared \
+    "$script_dir/trace_ibus_xim_registration.c" \
+    -o "$xim_trace_library" -lX11 -ldl
+stage="starting IBus XIM server with verbose diagnostics"
+LD_PRELOAD="$xim_trace_library${LD_PRELOAD:+:$LD_PRELOAD}" \
+    G_MESSAGES_DEBUG=all "$ibus_x11_bin" --debug=5 >"$xim_debug_log" 2>&1 &
 ibus_x11_pid=$!
 stage="waiting for XIM server registration after selecting libpinyin"
 xim_server_ready=false
@@ -144,6 +154,13 @@ for _ in {1..100}; do
 done
 if [[ "$xim_server_ready" != true ]]; then
     ps -eo pid,ppid,args | grep -E '[i]bus-(daemon|x11|ui-gtk3|engine-libpinyin)' >"$ibus_process_log" || true
+    ps -o pid,ppid,stat,wchan:32,args -p "$ibus_x11_pid" >>"$ibus_process_log" 2>&1 || true
+    xwininfo -root -tree >"$x11_window_tree_log" 2>&1 || true
+    if x11_server_window=$(awk '/"ibus-xim"/ { print $1; exit }' "$x11_window_tree_log") && [[ -n "$x11_server_window" ]]; then
+        xwininfo -id "$x11_server_window" >"$x11_window_info_log" 2>&1 || true
+    else
+        echo "No ibus-xim window found in the X11 root window tree" >"$x11_window_info_log"
+    fi
     for pid in $(ps -eo pid=,comm= | awk '$2 == "ibus-x11" { print $1 }'); do
         printf '\nIBus X11 process %s environment:\n' "$pid" >>"$ibus_process_log"
         tr '\0' '\n' <"/proc/$pid/environ" | grep -E '^(DISPLAY|XAUTHORITY|HOME|XDG_RUNTIME_DIR|XMODIFIERS)=' >>"$ibus_process_log" || true
