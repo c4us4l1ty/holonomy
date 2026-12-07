@@ -63,7 +63,8 @@ on_exit() {
     trap - EXIT
     if [[ "$status" -ne 0 ]]; then
         local detail
-        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$engine_after_focus_select_log" "$engine_enabled_setting" "$ibus_process_log" 2>/dev/null | tr '\r\n' ' ' || true)
+        # Keep the workflow annotation ASCII-only; raw app/IBus logs are still printed below.
+        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$xim_debug_log" "$xim_property_watch_log" "$x11_window_tree_log" "$x11_window_info_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$engine_after_focus_select_log" "$engine_enabled_setting" "$ibus_process_log" 2>/dev/null | LC_ALL=C tr -cd '\11\12\15\40-\176' | tr '\r\n' ' ' || true)
         detail=${detail//%/%25}
         echo "::error title=External XIM smoke failed::$stage (status $status). $detail"
     fi
