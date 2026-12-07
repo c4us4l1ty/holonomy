@@ -94,7 +94,7 @@ jobs:
           fi
           exit "$status"
       - name: Export regenerated Cargo lock to review annotations
-        if: github.event_name == 'workflow_dispatch'
+        if: success()
         run: |
           python3 - <<'PY'
           import base64
@@ -102,8 +102,8 @@ jobs:
           from pathlib import Path
 
           encoded = base64.b64encode(gzip.compress(Path('Cargo.lock').read_bytes(), mtime=0)).decode('ascii')
-          for index, start in enumerate(range(0, len(encoded), 5000), start=1):
-              print(f'::notice file=holonomy-v7/Cargo.lock,title=lockfile-chunk-{index:02d}::{encoded[start:start + 5000]}')
+          for index, start in enumerate(range(0, len(encoded), 3000), start=1):
+              print(f'::notice file=holonomy-v7/Cargo.lock,title=lockfile-chunk-{index:02d}::{encoded[start:start + 3000]}')
           PY
       - name: Build Linux GPUI shell executable
         run: cargo build --locked --target x86_64-unknown-linux-gnu -p holonomy-v7-gpui-core-check
