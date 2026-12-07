@@ -1,10 +1,10 @@
 # Holonomy v7 — Product Requirements Document
 
-**Status:** Draft for product discussion; not implementation authorization
+**Status:** Draft for product discussion; limited feasibility implementation exists, but product decisions remain open
 
 **Version:** 0.1
 
-**Date:** 2026-12-05
+**Date:** 2026-12-07
 
 **Product direction:** Fork Quiet MD; preserve its writing behavior and document model where appropriate; use GPUI; implement the entire product in Rust; add H1-inspired process isolation; incorporate selected v5.1.0/v6 corrections. Target platforms: Linux and Android.
 
@@ -14,20 +14,20 @@
 
 ---
 
-## Current v7 implementation status (2026-12-05)
+## Current v7 implementation status (2026-12-07)
 
-**Nothing described here is implemented as v7 yet.** This checkout contains the historical H1/v3, v5.1.0, and v6 directories plus this v7 PRD draft; it has no v7 application code, GPUI fork, Linux/Android build, or v7 security controls. The items below are requirements and design decisions, not delivered features. `git diff --check` only validates this document's whitespace; it is not a product or security test.
+This discussion draft began on 2026-12-05. Since then, `holonomy-v7/` has gained an isolated Rust workspace, a pinned and locally patched GPUI source snapshot, a small Linux shell/input-test target, and a bounded in-memory Markdown draft. These are feasibility spikes, not a complete v7 application or security controls. See `BUILD-PLAN.md` and `holonomy-v7/UPSTREAM-AUDIT.md` for the detailed evidence and limitations. There is no protected-document format, encrypted file I/O, save/recovery flow, end-to-end process confinement, or Android-qualified product. Test results apply only to the named paths; they are not security certification.
 
 | Capability | v7 status today | Intended v7 requirement |
 | --- | --- | --- |
-| Quiet MD fork and GPUI frontend | Not started | Fork a pinned upstream revision; keep the actual writing behavior and qualify on Linux and Android. |
-| Rust-only product implementation | Not started | Product logic and UI in Rust; no Kotlin/Java/Swift/C++ product implementation. Any unavoidable declarative packaging or OS bridge must be documented. |
-| Network denial / no AI-agent integration | Not implemented in v7 | Remove network clients and deny app network access at the OS boundary; no sync, telemetry, updates, remote fonts, cloud, or agent endpoints. |
-| Post-quantum cryptography (PQC) | Not implemented in v7 | Mandatory for encrypted `.wavefunction` and release authenticity; exact key envelope and algorithms require review. Plain `.md` interchange stays unencrypted. |
-| No-SVG policy / H1-style bundled fonts | Not implemented in v7 | No SVG parser or SVG assets in runtime/user content; bundle compressed, subsetted, licensed fonts with sufficient multilingual coverage and no downloads. |
-| Android platform confinement | Not implemented in v7 | Use Android's app sandbox and explicit Storage Access Framework grants; qualify it independently. |
-| Markdown and variable-length `.wavefunction` storage | Not implemented in v7 | Markdown is the logical content model; variable-length `.wavefunction` is the encrypted on-disk format; `.md` is explicit plaintext import/export. |
-| Bounded plaintext, safe saves, update compatibility | Not implemented in v7 | Implement and pass the separate gates in this PRD before claiming protection or durability. |
+| Quiet MD fork and GPUI frontend | Pinned source and patched GPUI are present; the local shell is a small input/layout prototype, not Quiet MD integration or feature parity. | Fork a pinned upstream revision; keep the actual writing behavior and qualify on Linux and Android. |
+| Rust-only product implementation | Prototype crates and shell are Rust; no complete product exists. | Product logic and UI in Rust; no Kotlin/Java/Swift/C++ product implementation. Any unavoidable declarative packaging or OS bridge must be documented. |
+| Network denial / no AI-agent integration | Static source/dependency preflight and a Linux smoke check for Internet-domain socket attempts exist. They do not deny network access or prove the final artifact is offline. | Remove network clients and deny app network access at the OS boundary; no sync, telemetry, updates, remote fonts, cloud, or agent endpoints. |
+| Post-quantum cryptography (PQC) | Not implemented; protocol and recovery design require independent review. | Mandatory for encrypted `.wavefunction` and release authenticity; exact key envelope and algorithms require review. Plain `.md` interchange stays unencrypted. |
+| No-SVG policy / H1-style bundled fonts | GPUI has a source patch and static source/dependency checks; final-binary and full asset review remain open. Bundled-font coverage is not qualified. | No SVG parser or SVG assets in runtime/user content; bundle compressed, subsetted, licensed fonts with sufficient multilingual coverage and no downloads. |
+| Android platform confinement | Not started or device-qualified. | Use Android's app sandbox and explicit Storage Access Framework grants; qualify it independently. |
+| Markdown and variable-length `.wavefunction` storage | Only an in-memory, bounded Markdown draft exists; there is no file flow or `.wavefunction` implementation. | Markdown is the logical content model; variable-length `.wavefunction` is the encrypted on-disk format; `.md` is explicit plaintext import/export. |
+| Bounded plaintext, safe saves, update compatibility | The prototype caps its own draft at 64 KiB and native text queries at 4 KiB. This is not an all-copy plaintext guarantee; secure scrolling, safe saves, and update compatibility are unimplemented. | Implement and pass the separate gates in this PRD before claiming protection or durability. |
 
 ## 1. Purpose
 
@@ -553,7 +553,7 @@ Run full save crash/fault tests, portability and accessibility checks, high-DPI 
 
 ## 15. Open decisions for the user
 
-The following directions are settled for this draft: fork Quiet MD; use GPUI; write product/UI logic in Rust; target Linux and Android; follow Quiet MD's editing behavior; use Markdown as the core text representation; use variable-length encrypted `.wavefunction` as protected storage; keep `.md` as plaintext interchange; require PQC; prohibit SVG; bundle offline fonts; and ship no network, cloud, telemetry, or AI-agent integration. The proposed secure-first default is **New document → `.wavefunction`**, with `.md` a deliberate plaintext choice/import/export. These remaining details should be confirmed before implementation begins:
+The following directions are settled for this draft: fork Quiet MD; use GPUI; write product/UI logic in Rust; target Linux and Android; follow Quiet MD's editing behavior; use Markdown as the core text representation; use variable-length encrypted `.wavefunction` as protected storage; keep `.md` as plaintext interchange; require PQC; prohibit SVG; bundle offline fonts; and ship no network, cloud, telemetry, or AI-agent integration. The proposed secure-first default is **New document → `.wavefunction`**, with `.md` a deliberate plaintext choice/import/export. The remaining details below should be confirmed before implementing the dependent product, storage, or security features. Existing v7 work is limited to the feasibility spikes recorded in `BUILD-PLAN.md` and does not settle these choices:
 
 1. **Upgrade invariance:** I interpret “keep the text inside `.wavefunction` invariant during updates” to mean an app update must leave all previously saved content exactly recoverable and must never rewrite or migrate a document without an explicit, verified, non-destructive operation. Is that what you mean?
 2. **Rich-document payload:** The draft proposes adopting Quiet MD's `.xml` rich-document model and encrypting that payload inside `.wavefunction`, while keeping `.md` for Markdown documents and exports. Confirm this model after schema/security review.
