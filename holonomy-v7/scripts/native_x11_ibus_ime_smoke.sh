@@ -10,6 +10,7 @@ export LC_ALL=C.UTF-8
 export XMODIFIERS=@im=ibus
 
 xim_server_log="$private_home/x11-xim-servers.txt"
+xim_debug_log="$private_home/ibus-x11-debug.log"
 engine_select_log="$private_home/ibus-engine-select.log"
 engine_query_log="$private_home/ibus-engine-query.log"
 engine_after_focus_log="$private_home/ibus-engine-after-focus.log"
@@ -18,10 +19,15 @@ ibus_process_log="$private_home/ibus-processes.txt"
 stage="starting the IBus XIM service"
 app_pid=""
 ibus_pid=""
+ibus_x11_pid=""
 cleanup() {
     if [[ -n "$app_pid" ]]; then
         kill -TERM "$app_pid" 2>/dev/null || true
         wait "$app_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$ibus_x11_pid" ]]; then
+        kill -TERM "$ibus_x11_pid" 2>/dev/null || true
+        wait "$ibus_x11_pid" 2>/dev/null || true
     fi
     if [[ -n "$ibus_pid" ]]; then
         kill -TERM "$ibus_pid" 2>/dev/null || true
@@ -33,7 +39,7 @@ cleanup() {
     if [[ -f "$log" ]]; then
         cat "$log"
     fi
-    for diagnostic in "$xim_server_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log"; do
+    for diagnostic in "$xim_server_log" "$xim_debug_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log"; do
         if [[ -s "$diagnostic" ]]; then
             printf '\n--- %s ---\n' "$diagnostic"
             cat "$diagnostic"
@@ -45,7 +51,7 @@ on_exit() {
     trap - EXIT
     if [[ "$status" -ne 0 ]]; then
         local detail
-        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log" 2>/dev/null | tr '\r\n' ' ' || true)
+        detail=$(tail -n 20 "$log" "$service_log" "$xim_server_log" "$xim_debug_log" "$engine_select_log" "$engine_query_log" "$engine_after_focus_log" "$ibus_process_log" 2>/dev/null | tr '\r\n' ' ' || true)
         detail=${detail//%/%25}
         echo "::error title=External XIM smoke failed::$stage (status $status). $detail"
     fi
@@ -66,7 +72,7 @@ if ! gsettings set org.freedesktop.ibus.general use-system-keyboard-layout true 
     exit 1
 fi
 stage="starting IBus and waiting for the libpinyin engine"
-ibus-daemon --xim --replace --verbose >"$service_log" 2>&1 &
+ibus-daemon --replace --verbose >"$service_log" 2>&1 &
 ibus_pid=$!
 engine_list="$private_home/ibus-engines.txt"
 ready=false
@@ -107,9 +113,28 @@ if [[ "$engine_selected" != true ]]; then
     echo "IBus did not report libpinyin as its global engine after selection" >&2
     exit 1
 fi
+stage="starting IBus XIM server with verbose diagnostics"
+ibus_x11_bin=$(command -v ibus-x11 || true)
+if [[ -z "$ibus_x11_bin" ]]; then
+    for candidate in /usr/libexec/ibus-x11 /usr/lib/ibus/ibus-x11; do
+        if [[ -x "$candidate" ]]; then
+            ibus_x11_bin=$candidate
+            break
+        fi
+    done
+fi
+if [[ -z "$ibus_x11_bin" ]]; then
+    echo "Could not locate the IBus XIM server executable" >&2
+    exit 1
+fi
+G_MESSAGES_DEBUG=all "$ibus_x11_bin" --debug=5 >"$xim_debug_log" 2>&1 &
+ibus_x11_pid=$!
 stage="waiting for XIM server registration after selecting libpinyin"
 xim_server_ready=false
 for _ in {1..100}; do
+    if ! kill -0 "$ibus_x11_pid" 2>/dev/null; then
+        break
+    fi
     xprop -root _XIM_SERVERS >"$xim_server_log" 2>&1 || true
     if grep -Fq 'ibus' "$xim_server_log"; then
         xim_server_ready=true
