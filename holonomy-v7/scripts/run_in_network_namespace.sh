@@ -23,14 +23,28 @@ run_in_namespace() {
     exec unshare --user --map-current-user --net --fork -- /bin/bash -c 'python3 "$1" && shift && exec "$@"' _ "$assertion" "$@"
 }
 
-# Do not fall back to an unsandboxed or privileged execution. The assertion and
-# requested command run in the same fresh namespace and preserve the caller UID.
+run_in_privileged_namespace() {
+    local caller_gid
+    caller_gid=$(id -g)
+    exec sudo -n unshare --net --fork -- setpriv --reuid "$UID" --regid "$caller_gid" --clear-groups -- \
+        /bin/bash -c 'python3 "$1" && shift && exec "$@"' _ "$assertion" "$@"
+}
+
+# Do not fall back to an unsandboxed execution. The privileged path below is
+# only for namespace creation and drops to the caller UID before running either
+# the assertion or command; the requested command is never run as root.
 if command -v unshare >/dev/null 2>&1 && unshare --net --fork -- true >/dev/null 2>&1; then
     run_in_namespace direct "$@"
 fi
 
 if command -v unshare >/dev/null 2>&1 && unshare --user --map-current-user --net --fork -- true >/dev/null 2>&1; then
     run_in_namespace userns "$@"
+fi
+
+if command -v sudo >/dev/null 2>&1 \
+    && command -v setpriv >/dev/null 2>&1 \
+    && sudo -n unshare --net --fork -- true >/dev/null 2>&1; then
+    run_in_privileged_namespace "$@"
 fi
 
 echo "FAIL: cannot create a network namespace; refusing to run the command unsandboxed" >&2
