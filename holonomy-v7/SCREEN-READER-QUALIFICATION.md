@@ -4,7 +4,7 @@ This checklist is preparation for the next qualification gate, not test evidence
 
 ## Required evidence
 
-Run an interactive Linux session with Orca and the built GPUI shell. Record the OS/session type, Orca version, speech synthesizer/output device, app commit, test date, and any screen/audio recording reference. Do not include private document content in the recording. If testing only in CI with a silent/dummy output, label it protocol/announcement-text evidence, not usability or spoken-output qualification.
+Run an interactive Linux session with Orca and the built GPUI shell. Start from the current active branch revision and its committed `holonomy-v7/Cargo.lock`; do not regenerate or commit a lockfile from an unlocked `cargo run`. The workspace pins Rust `1.99.1` in `rust-toolchain.toml`, matching CI, so check `rustc --version` after entering `holonomy-v7`. Launch with `cargo run --locked -p holonomy-v7-gpui-core-check`. If registry packages are not cached, the first locked build may need registry access; after dependencies are cached, you can try `--offline --locked`. Record the OS/session type, Orca version, speech synthesizer/output device, app commit, test date, and any screen/audio recording reference. Do not include private document content in the recording. If testing only in CI with a silent/dummy output, label it protocol/announcement-text evidence, not usability or spoken-output qualification.
 
 | Check | Procedure | Record |
 | --- | --- | --- |
