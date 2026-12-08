@@ -606,7 +606,11 @@ impl OfflineShell {
         }
 
         let previous = self.preview_window.clone();
-        let start = previous.bytes.start.min(self.draft.len_bytes());
+        let last_full_window_start = self
+            .draft
+            .len_bytes()
+            .saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
+        let start = previous.bytes.start.min(last_full_window_start);
         let mut window = PreviewWindow::from_start(&self.draft, start)
             .expect("preview window start remains inside the draft");
         let selection = self.draft.selection_utf16();
@@ -2017,6 +2021,66 @@ mod tests {
             resized_caret.bottom() <= resized_viewport.bottom(),
             "resized caret bounds {resized_caret:?} exceed viewport {resized_viewport:?}; offset {resized_offset:?}, max {resized_max_offset:?}"
         );
+    }
+
+    #[test]
+    fn preview_refills_from_preceding_text_after_deleting_the_tail_window() {
+        let mut app = TestAppContext::single();
+        let source = "x".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
+        let source_len = source.len();
+        let end = source.encode_utf16().count();
+        let (view, cx) = app.add_window_view(move |_, cx| {
+            let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+            draft.set_selection_utf16(end..end).unwrap();
+            OfflineShell {
+                draft,
+                focus_handle: cx.focus_handle(),
+                preview_layout: TextLayout::default(),
+                preview_scroll_handle: ScrollHandle::new(),
+                preview_window: PreviewWindow::default(),
+                last_preview_reveal: None,
+                selection_drag_anchor_utf16: None,
+            }
+        });
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.run_until_parked();
+
+        let tail_window = cx.update(|_, app| view.read(app).preview_window.clone());
+        assert!(tail_window.bytes.start > 0);
+        assert_eq!(tail_window.bytes.end, source_len);
+        assert!(tail_window.bytes.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                replace_native_text(
+                    &mut shell.draft,
+                    &shell.preview_window,
+                    Some(tail_window.utf16.clone()),
+                    "",
+                )
+                .unwrap();
+                shell.refresh_preview_window();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        let (draft_len, preview_window, preview_len) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.draft.len_bytes(),
+                shell.preview_window.clone(),
+                accessibility_preview_value(&shell.draft, &shell.preview_window).len(),
+            )
+        });
+        assert!(draft_len > 0, "deleting the tail window must retain prior text");
+        assert!(
+            preview_window.bytes.start < preview_window.bytes.end,
+            "the preview must not become empty when prior draft content remains"
+        );
+        assert_eq!(preview_window.bytes.end, draft_len);
+        assert_eq!(preview_len, preview_window.bytes.len());
+        assert!(preview_len <= MAX_NATIVE_TEXT_QUERY_BYTES);
     }
 
     #[test]
