@@ -59,10 +59,19 @@ fn apply_format_action(
     draft: &mut MarkdownDraft,
     action: FormatAction,
 ) -> Result<bool, DraftError> {
-    match action {
-        FormatAction::Bold => draft.surround_selection("**", "**"),
-        FormatAction::Italic => draft.surround_selection("_", "_"),
-    }
+    let (prefix, suffix) = match action {
+        FormatAction::Bold => ("**", "**"),
+        FormatAction::Italic => ("_", "_"),
+    };
+    let selection = draft.selection_utf16();
+    let selected_bytes = draft.utf16_range_to_bytes(selection.clone())?;
+    let replacement_len = prefix
+        .len()
+        .checked_add(selected_bytes.len())
+        .and_then(|length| length.checked_add(suffix.len()))
+        .ok_or(DraftError::ExceedsLimit)?;
+    check_preview_edit_size_for_len(draft, selection, replacement_len)?;
+    draft.surround_selection(prefix, suffix)
 }
 
 struct OfflineShell {
@@ -178,11 +187,19 @@ fn check_preview_edit_size(
     range: Range<usize>,
     replacement: &str,
 ) -> Result<(), DraftError> {
+    check_preview_edit_size_for_len(draft, range, replacement.len())
+}
+
+fn check_preview_edit_size_for_len(
+    draft: &MarkdownDraft,
+    range: Range<usize>,
+    replacement_len: usize,
+) -> Result<(), DraftError> {
     let replaced = draft.utf16_range_to_bytes(range)?;
     let final_bytes = draft
         .len_bytes()
         .checked_sub(replaced.len())
-        .and_then(|remaining| remaining.checked_add(replacement.len()))
+        .and_then(|remaining| remaining.checked_add(replacement_len))
         .ok_or(DraftError::ExceedsLimit)?;
     if final_bytes > MAX_NATIVE_TEXT_QUERY_BYTES {
         return Err(DraftError::ExceedsLimit);
@@ -1905,6 +1922,44 @@ mod tests {
         assert_eq!(source, "A");
         assert_eq!(selection, 1..1);
         assert!(!reversed);
+    }
+
+    #[test]
+    fn markdown_formatting_respects_the_rendered_preview_edit_limit() {
+        let visible = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
+        let mut draft = MarkdownDraft::from_markdown(&visible).unwrap();
+        draft
+            .set_selection_utf16(
+                MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES,
+            )
+            .unwrap();
+        assert_eq!(
+            apply_format_action(&mut draft, FormatAction::Bold),
+            Err(DraftError::ExceedsLimit)
+        );
+        assert_eq!(draft.as_markdown(), visible);
+        assert_eq!(
+            draft.selection_utf16(),
+            MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES
+        );
+        assert!(!draft.can_undo());
+
+        let source = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 4);
+        let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+        let selection = MAX_NATIVE_TEXT_QUERY_BYTES - 5..MAX_NATIVE_TEXT_QUERY_BYTES - 4;
+        draft.set_selection_utf16(selection.clone()).unwrap();
+        assert_eq!(
+            apply_format_action(&mut draft, FormatAction::Bold),
+            Ok(true)
+        );
+        assert_eq!(draft.len_bytes(), MAX_NATIVE_TEXT_QUERY_BYTES);
+        assert_eq!(
+            draft.selection_utf16(),
+            MAX_NATIVE_TEXT_QUERY_BYTES - 3..MAX_NATIVE_TEXT_QUERY_BYTES - 2
+        );
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), source);
+        assert_eq!(draft.selection_utf16(), selection);
     }
 
     #[test]
