@@ -220,7 +220,7 @@ struct OfflineShell {
     preview_layout: TextLayout,
     preview_scroll_handle: ScrollHandle,
     preview_window: PreviewWindow,
-    last_preview_reveal: Option<(usize, Range<usize>, String)>,
+    last_preview_reveal: Option<(usize, Range<usize>, String, (u32, u32))>,
     selection_drag_anchor_utf16: Option<usize>,
 }
 
@@ -879,10 +879,17 @@ impl Render for OfflineShell {
             .unwrap_or_default();
         let selection_reversed = self.draft.selection_reversed();
         let caret_head = self.draft.selection_head_utf16();
+        // A resize can reflow the caret or shrink the viewport without changing
+        // source or selection, so include the window size in the reveal key.
+        let window_bounds = window.bounds();
         let reveal_key = (
             caret_head,
             self.preview_window.bytes.clone(),
             source.clone(),
+            (
+                u32::from(window_bounds.size.width),
+                u32::from(window_bounds.size.height),
+            ),
         );
         let reveal_caret = self.last_preview_reveal.as_ref() != Some(&reveal_key);
         self.last_preview_reveal = Some(reveal_key.clone());
@@ -1969,6 +1976,46 @@ mod tests {
         assert!(
             caret_bounds.bottom() <= viewport.bottom(),
             "caret bounds {caret_bounds:?} exceed viewport {viewport:?}; offset {scroll_offset:?}, max {max_scroll_offset:?}"
+        );
+
+        let previous_reveal_key = cx.update(|_, app| {
+            view.read(app)
+                .last_preview_reveal
+                .clone()
+                .expect("the first caret reveal was recorded")
+        });
+        cx.simulate_resize(size(px(640.), px(420.)));
+        cx.run_until_parked();
+        let resized_reveal_key = cx.update(|_, app| {
+            view.read(app)
+                .last_preview_reveal
+                .clone()
+                .expect("the resized caret reveal was recorded")
+        });
+        assert_ne!(
+            resized_reveal_key, previous_reveal_key,
+            "window size changes must schedule a fresh caret reveal"
+        );
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            assert!(window.simulate_next_frame(app) > 0);
+            window.draw(app).clear(app);
+        });
+        cx.run_until_parked();
+        let (resized_caret, resized_viewport, resized_offset, resized_max_offset) =
+            cx.update(|_, app| {
+                let shell = view.read(app);
+                (
+                    shell.preview_bounds_for_range(far_caret.clone()).unwrap(),
+                    shell.preview_scroll_handle.bounds(),
+                    shell.preview_scroll_handle.offset(),
+                    shell.preview_scroll_handle.max_offset(),
+                )
+            });
+        assert!(resized_caret.origin.y >= resized_viewport.top());
+        assert!(
+            resized_caret.bottom() <= resized_viewport.bottom(),
+            "resized caret bounds {resized_caret:?} exceed viewport {resized_viewport:?}; offset {resized_offset:?}, max {resized_max_offset:?}"
         );
     }
 
