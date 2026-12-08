@@ -88,8 +88,9 @@ jobs:
               report = '\n'.join(lines[i][:500] for i in selected)
           else:
               report = '\n'.join(line[:500] for line in lines[-80:])
-          report = report[-7000:]
           escaped = report.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          # GitHub check annotations truncate near 4 KiB; preserve the useful tail.
+          escaped = escaped[-3500:]
           print(f'::error title=cargo test failure::{escaped}')
           with open('/tmp/cargo-summary.md', 'w') as summary:
               summary.write('### Cargo workspace compile/test failure\n\n```text\n')
