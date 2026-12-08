@@ -1321,7 +1321,13 @@ mod tests {
             scroll_bounds.origin.x + px(20.),
             scroll_bounds.origin.y + px(20.),
         );
-        cx.simulate_scroll(scroll_point, point(px(0.), px(-160.)));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: scroll_point,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-160.))),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
         cx.run_until_parked();
         assert!(scroll_handle.offset().y < px(0.));
 
