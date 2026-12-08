@@ -26,6 +26,12 @@ enum HistoryAction {
     Redo,
 }
 
+#[derive(Clone, Copy)]
+enum FormatAction {
+    Bold,
+    Italic,
+}
+
 fn history_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<HistoryAction> {
     if modifiers.alt || modifiers.function || !modifiers.secondary(cx) {
         return None;
@@ -36,6 +42,36 @@ fn history_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<His
         "y" if !modifiers.shift => Some(HistoryAction::Redo),
         _ => None,
     }
+}
+
+fn format_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<FormatAction> {
+    if modifiers.alt || modifiers.function || modifiers.shift || !modifiers.secondary(cx) {
+        return None;
+    }
+    match key {
+        "b" => Some(FormatAction::Bold),
+        "i" => Some(FormatAction::Italic),
+        _ => None,
+    }
+}
+
+fn apply_format_action(
+    draft: &mut MarkdownDraft,
+    action: FormatAction,
+) -> Result<bool, DraftError> {
+    let (prefix, suffix) = match action {
+        FormatAction::Bold => ("**", "**"),
+        FormatAction::Italic => ("_", "_"),
+    };
+    let selection = draft.selection_utf16();
+    let selected_bytes = draft.utf16_range_to_bytes(selection.clone())?;
+    let replacement_len = prefix
+        .len()
+        .checked_add(selected_bytes.len())
+        .and_then(|length| length.checked_add(suffix.len()))
+        .ok_or(DraftError::ExceedsLimit)?;
+    check_preview_edit_size_for_len(draft, selection, replacement_len)?;
+    draft.surround_selection(prefix, suffix)
 }
 
 struct OfflineShell {
@@ -151,11 +187,19 @@ fn check_preview_edit_size(
     range: Range<usize>,
     replacement: &str,
 ) -> Result<(), DraftError> {
+    check_preview_edit_size_for_len(draft, range, replacement.len())
+}
+
+fn check_preview_edit_size_for_len(
+    draft: &MarkdownDraft,
+    range: Range<usize>,
+    replacement_len: usize,
+) -> Result<(), DraftError> {
     let replaced = draft.utf16_range_to_bytes(range)?;
     let final_bytes = draft
         .len_bytes()
         .checked_sub(replaced.len())
-        .and_then(|remaining| remaining.checked_add(replacement.len()))
+        .and_then(|remaining| remaining.checked_add(replacement_len))
         .ok_or(DraftError::ExceedsLimit)?;
     if final_bytes > MAX_NATIVE_TEXT_QUERY_BYTES {
         return Err(DraftError::ExceedsLimit);
@@ -687,6 +731,86 @@ fn nav_item(glyph: &'static str, label: &'static str, selected: bool) -> impl In
         .child(div().text_size(px(12.)).child(label))
 }
 
+fn formatting_action_button(
+    id: &'static str,
+    label: &'static str,
+    accessible_name: &'static str,
+    shortcuts: &'static str,
+    action: FormatAction,
+    view: Entity<OfflineShell>,
+    focus_handle: FocusHandle,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .accessibility_id(id)
+        .aria_label(accessible_name)
+        .aria_keyshortcuts(shortcuts)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            let changed = view.update(cx, |shell, cx| {
+                match apply_format_action(&mut shell.draft, action) {
+                    Ok(changed) => {
+                        if changed {
+                            cx.notify();
+                        }
+                        changed
+                    }
+                    Err(error) => {
+                        eprintln!("Failed to apply Markdown formatting: {error:?}");
+                        false
+                    }
+                }
+            });
+            window.focus(&focus_handle, cx);
+            if changed {
+                window.notify_text_input_changed(&focus_handle);
+                window.notify_text_selection_changed(&focus_handle);
+            }
+        })
+        .px_3()
+        .py_1()
+        .bg(rgb(SURFACE_HIGHLIGHT))
+        .border_1()
+        .border_color(rgb(LINE))
+        .text_color(rgb(TEXT))
+        .font_weight(FontWeight(700.))
+        .child(label)
+}
+
+fn formatting_toolbar(view: Entity<OfflineShell>, focus_handle: FocusHandle) -> impl IntoElement {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .child(formatting_action_button(
+            "markdown-bold-action",
+            "B",
+            "Bold Markdown source",
+            "Control+B Meta+B",
+            FormatAction::Bold,
+            view.clone(),
+            focus_handle.clone(),
+        ))
+        .child(div().w(px(6.)))
+        .child(formatting_action_button(
+            "markdown-italic-action",
+            "I",
+            "Italic Markdown source",
+            "Control+I Meta+I",
+            FormatAction::Italic,
+            view,
+            focus_handle,
+        ))
+        .child(div().w(px(10.)))
+        .child(
+            div()
+                .text_color(rgb(MUTED))
+                .text_size(px(11.))
+                .child("Wrap selected source as Markdown"),
+        )
+}
+
 fn workspace(
     view: Entity<OfflineShell>,
     focus_handle: FocusHandle,
@@ -721,6 +845,8 @@ fn workspace(
                         .child("A small, local Markdown draft. Click the source area to edit."),
                 )
                 .child(div().h(px(22.)))
+                .child(formatting_toolbar(view.clone(), focus_handle.clone()))
+                .child(div().h(px(8.)))
                 .child(
                     div()
                         .id("markdown-source-editor")
@@ -781,6 +907,30 @@ fn workspace(
                                             cx.notify();
                                         }
                                         changed
+                                    });
+                                    if text_changed {
+                                        window.notify_text_input_changed(&keyboard_focus);
+                                        window.notify_text_selection_changed(&keyboard_focus);
+                                    }
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                                if let Some(action) = format_action(key, modifiers, cx) {
+                                    let text_changed = keyboard_view.update(cx, |shell, cx| {
+                                        match apply_format_action(&mut shell.draft, action) {
+                                            Ok(changed) => {
+                                                if changed {
+                                                    cx.notify();
+                                                }
+                                                changed
+                                            }
+                                            Err(error) => {
+                                                eprintln!(
+                                                    "Failed to apply Markdown formatting: {error:?}"
+                                                );
+                                                false
+                                            }
+                                        }
                                     });
                                     if text_changed {
                                         window.notify_text_input_changed(&keyboard_focus);
@@ -1621,6 +1771,91 @@ mod tests {
     }
 
     #[test]
+    fn dispatched_markdown_format_shortcuts_update_selection_and_history() {
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown("A🙂Z").unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell
+                    .draft
+                    .set_selection_utf16_oriented(1..3, true)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        let (source, selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (
+                draft.as_markdown().to_owned(),
+                draft.selection_utf16(),
+                draft.selection_reversed(),
+            )
+        });
+        assert_eq!(source, "A**🙂**Z");
+        assert_eq!(selection, 3..5);
+        assert!(reversed);
+        let update = cx
+            .accessibility_tree_update()
+            .expect("bold shortcut must update the accessible source");
+        let text_input = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .map(|(_, node)| node)
+            .expect("formatted source remains a TextInput");
+        assert_eq!(text_input.value(), Some("A**🙂**Z"));
+        let accessible_selection = text_input
+            .text_selection()
+            .expect("formatting keeps the reversed selection accessible");
+        assert_eq!(accessible_selection.anchor.character_index, 4);
+        assert_eq!(accessible_selection.focus.character_index, 3);
+
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let (source, selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (
+                draft.as_markdown().to_owned(),
+                draft.selection_utf16(),
+                draft.selection_reversed(),
+            )
+        });
+        assert_eq!(source, "A🙂Z");
+        assert_eq!(selection, 1..3);
+        assert!(reversed);
+
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft.set_selection_utf16(0..1).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-i");
+        cx.run_until_parked();
+        let (source, selection) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.as_markdown().to_owned(), draft.selection_utf16())
+        });
+        assert_eq!(source, "_A_**🙂**Z");
+        assert_eq!(selection, 1..2);
+    }
+
+    #[test]
     fn dispatched_deletion_keys_edit_graphemes_and_update_accessibility() {
         let mut app = TestAppContext::single();
         let text = "A🙂e\u{301}Z";
@@ -1687,6 +1922,42 @@ mod tests {
         assert_eq!(source, "A");
         assert_eq!(selection, 1..1);
         assert!(!reversed);
+    }
+
+    #[test]
+    fn markdown_formatting_respects_the_rendered_preview_edit_limit() {
+        let visible = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
+        let mut draft = MarkdownDraft::from_markdown(&visible).unwrap();
+        draft
+            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap();
+        assert_eq!(
+            apply_format_action(&mut draft, FormatAction::Bold),
+            Err(DraftError::ExceedsLimit)
+        );
+        assert_eq!(draft.as_markdown(), visible);
+        assert_eq!(
+            draft.selection_utf16(),
+            MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES
+        );
+        assert!(!draft.can_undo());
+
+        let source = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 4);
+        let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+        let selection = MAX_NATIVE_TEXT_QUERY_BYTES - 5..MAX_NATIVE_TEXT_QUERY_BYTES - 4;
+        draft.set_selection_utf16(selection.clone()).unwrap();
+        assert_eq!(
+            apply_format_action(&mut draft, FormatAction::Bold),
+            Ok(true)
+        );
+        assert_eq!(draft.len_bytes(), MAX_NATIVE_TEXT_QUERY_BYTES);
+        assert_eq!(
+            draft.selection_utf16(),
+            MAX_NATIVE_TEXT_QUERY_BYTES - 3..MAX_NATIVE_TEXT_QUERY_BYTES - 2
+        );
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), source);
+        assert_eq!(draft.selection_utf16(), selection);
     }
 
     #[test]

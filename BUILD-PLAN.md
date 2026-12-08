@@ -34,6 +34,12 @@ These are staged qualifications, not claims that the current shell is an editor:
 
 Each stage must retain the offline/no-network and no-SVG gates, keep text returned to GPUI bounded, and update this plan with named hosted test evidence. Do not fold undo/redo, Markdown formatting, file I/O, or long-document scrolling into the geometry stage.
 
+## Bounded Markdown formatting slice
+
+The shell now exposes basic **bold** and _italic_ source wrapping through labeled toolbar actions and Ctrl/Command+B and Ctrl/Command+I. A non-empty selection is wrapped while preserving its direction; a collapsed caret gets a delimiter pair with the caret between markers. The operation uses the draft's 64 KiB hard limit and reversible history. The shell adapter additionally checks that the resulting source still fits its visible 4 KiB preview, so formatting cannot move the active selection beyond rendered text. Model and GPUI TestPlatform tests cover Unicode selection, caret placement, undo/redo, accessible value/selection updates, the preview boundary, and atomic rejection at the edge. The complete hosted workflow passed at [48028441187](https://github.com/c4us4l1ty/holonomy/actions/runs/48028441187).
+
+This is only source wrapping, not a Markdown parser or rendered rich-text preview; it does not toggle existing formatting or establish Quiet MD feature parity. The toolbar publishes role, label, and shortcut metadata, but native screen-reader and toolbar activation behavior remain unqualified. Search, file/document workflows, and long-document scrolling/performance remain open.
+
 ## Current build boundary
 
 `holonomy-v7/` is a new, isolated workspace. It does not change `holonomy-old/`, `holonomy-v5-1-0/`, or `holonomy-v6/`. Block 1's window primitive and the Block 3 `MarkdownDraft` are engineering spikes, not the final secure scroll lease: a Rust callback or GPUI adapter can still copy plaintext, and neither primitive integrates a production editor, encryption, or document storage. The 64 KiB draft cap applies only to its own source buffer; GPUI/OS copies and allocation behavior elsewhere are not covered. No complete v7 application or end-to-end security control is yet proven. The Linux shell binary now rejects ordinary direct launches unless network isolation checks pass; this startup gate is not a product release mechanism and does not qualify Unix-domain IPC or non-Linux platforms.

@@ -522,6 +522,78 @@ impl MarkdownDraft {
         }
 
         self.finish_pending_composition();
+        self.replace_range_recorded(
+            range,
+            replacement,
+            replacement.len()..replacement.len(),
+            false,
+        )?;
+        Ok(())
+    }
+
+    /// Surround the current selection, or place a delimiter pair at the caret.
+    ///
+    /// The selection direction is preserved around selected source. When the
+    /// caret is collapsed, it is placed between the inserted delimiters. Both
+    /// resulting selection states are captured for undo and redo.
+    pub fn surround_selection(&mut self, prefix: &str, suffix: &str) -> Result<bool, DraftError> {
+        if prefix.is_empty() && suffix.is_empty() {
+            return Ok(false);
+        }
+
+        let range = self.selection.clone();
+        self.validate_replacement(&range, "")?;
+        let selected = self
+            .source
+            .get(range.clone())
+            .ok_or(DraftError::RangeOutOfBounds)?;
+        let replacement_len = prefix
+            .len()
+            .checked_add(selected.len())
+            .and_then(|length| length.checked_add(suffix.len()))
+            .ok_or(DraftError::ExceedsLimit)?;
+        let final_len = self
+            .source
+            .len()
+            .checked_sub(range.len())
+            .and_then(|length| length.checked_add(replacement_len))
+            .ok_or(DraftError::ExceedsLimit)?;
+        if final_len > MAX_MARKDOWN_DRAFT_BYTES {
+            return Err(DraftError::ExceedsLimit);
+        }
+
+        let mut replacement = String::with_capacity(replacement_len);
+        replacement.push_str(prefix);
+        replacement.push_str(selected);
+        replacement.push_str(suffix);
+        self.validate_replacement(&range, &replacement)?;
+
+        let inner_start = prefix.len();
+        let inner_end = inner_start + selected.len();
+        let reversed = self.selection_reversed;
+        self.finish_pending_composition();
+        self.replace_range_recorded(range, &replacement, inner_start..inner_end, reversed)
+    }
+
+    fn replace_range_recorded(
+        &mut self,
+        range: Range<usize>,
+        replacement: &str,
+        selection_after_in_replacement: Range<usize>,
+        selection_after_reversed: bool,
+    ) -> Result<bool, DraftError> {
+        self.validate_replacement(&range, replacement)?;
+        if selection_after_in_replacement.start > selection_after_in_replacement.end
+            || selection_after_in_replacement.end > replacement.len()
+        {
+            return Err(DraftError::RangeOutOfBounds);
+        }
+        if !replacement.is_char_boundary(selection_after_in_replacement.start)
+            || !replacement.is_char_boundary(selection_after_in_replacement.end)
+        {
+            return Err(DraftError::NotCharBoundary);
+        }
+
         let selection_before = self.selection_state();
         let payload_bytes = range.len().saturating_add(replacement.len());
         let (text_changed, recordable, removed, inserted) = {
@@ -540,7 +612,10 @@ impl MarkdownDraft {
             };
             (text_changed, recordable, removed, inserted)
         };
-        self.replace_range_untracked(range.clone(), replacement)?;
+        let inserted_range = self.replace_range_untracked(range.clone(), replacement)?;
+        self.selection = (inserted_range.start + selection_after_in_replacement.start)
+            ..(inserted_range.start + selection_after_in_replacement.end);
+        self.selection_reversed = selection_after_reversed && !self.selection.is_empty();
         let selection_after = self.selection_state();
         if text_changed && recordable {
             self.record_edit(EditRecord {
@@ -554,7 +629,7 @@ impl MarkdownDraft {
             self.history.undo.clear();
             self.history.redo.clear();
         }
-        Ok(())
+        Ok(text_changed)
     }
 
     fn selection_state(&self) -> SelectionState {
@@ -1185,6 +1260,60 @@ mod tests {
         assert_eq!(draft.selection_utf16(), 2..2);
         assert!(!draft.selection_reversed());
         assert!(!draft.redo());
+    }
+
+    #[test]
+    fn markdown_delimiter_wrapping_preserves_selection_direction_through_history() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
+        draft.set_selection_utf16_oriented(1..3, true).unwrap();
+
+        assert!(draft.surround_selection("**", "**").unwrap());
+        assert_eq!(draft.as_markdown(), "A**🙂**Z");
+        assert_eq!(draft.selection_utf16(), 3..5);
+        assert!(draft.selection_reversed());
+
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.selection_utf16(), 1..3);
+        assert!(draft.selection_reversed());
+
+        assert!(draft.redo());
+        assert_eq!(draft.as_markdown(), "A**🙂**Z");
+        assert_eq!(draft.selection_utf16(), 3..5);
+        assert!(draft.selection_reversed());
+    }
+
+    #[test]
+    fn markdown_delimiter_pair_at_caret_is_undoable_and_redoable() {
+        let mut draft = MarkdownDraft::from_markdown("ab").unwrap();
+        draft.set_selection_utf16(1..1).unwrap();
+
+        assert!(draft.surround_selection("*", "*").unwrap());
+        assert_eq!(draft.as_markdown(), "a**b");
+        assert_eq!(draft.selection_utf16(), 2..2);
+
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "ab");
+        assert_eq!(draft.selection_utf16(), 1..1);
+
+        assert!(draft.redo());
+        assert_eq!(draft.as_markdown(), "a**b");
+        assert_eq!(draft.selection_utf16(), 2..2);
+    }
+
+    #[test]
+    fn over_limit_markdown_wrapping_is_atomic() {
+        let source = "x".repeat(MAX_MARKDOWN_DRAFT_BYTES);
+        let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+        draft.set_selection_utf16(0..0).unwrap();
+
+        assert_eq!(
+            draft.surround_selection("**", "**"),
+            Err(DraftError::ExceedsLimit)
+        );
+        assert_eq!(draft.as_markdown(), source);
+        assert_eq!(draft.selection_utf16(), 0..0);
+        assert!(!draft.can_undo());
     }
 
     #[test]
