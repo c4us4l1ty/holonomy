@@ -1698,7 +1698,10 @@ mod tests {
             .unwrap();
         assert_eq!(apply_enter_key(&mut draft, "enter").unwrap(), (true, false));
         assert_eq!(draft.as_markdown(), visible);
-        assert!(!draft.can_undo(), "rejected boundary input creates no history");
+        assert!(
+            !draft.can_undo(),
+            "rejected boundary input creates no history"
+        );
         assert_eq!(
             draft.selection_utf16(),
             MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES
@@ -1724,7 +1727,10 @@ mod tests {
             .unwrap();
         assert!(delete_native_text(&mut draft, false).is_ok());
         assert_eq!(draft.as_markdown(), hidden);
-        assert!(!draft.can_undo(), "hidden text at the preview edge is not editable");
+        assert!(
+            !draft.can_undo(),
+            "hidden text at the preview edge is not editable"
+        );
 
         let split_cluster = format!("{}e\u{301}Z", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
         let mut draft = MarkdownDraft::from_markdown(&split_cluster).unwrap();
@@ -1733,7 +1739,10 @@ mod tests {
             .unwrap();
         assert!(delete_native_text(&mut draft, true).is_ok());
         assert_eq!(draft.as_markdown(), split_cluster);
-        assert!(!draft.can_undo(), "a grapheme crossing the preview edge is not editable");
+        assert!(
+            !draft.can_undo(),
+            "a grapheme crossing the preview edge is not editable"
+        );
     }
 
     #[test]
@@ -1829,7 +1838,11 @@ mod tests {
         assert_eq!(draft.as_markdown(), "A🙂Z仮名");
         assert_eq!(draft.marked_range_utf16(), None);
         assert_eq!(draft.selection_utf16(), 6..6);
-        assert_eq!(draft.history.undo.len(), 1, "all IME updates form one edit group");
+        assert_eq!(
+            draft.history.undo.len(),
+            1,
+            "all IME updates form one edit group"
+        );
 
         assert!(draft.undo());
         assert_eq!(draft.as_markdown(), "A🙂Z");

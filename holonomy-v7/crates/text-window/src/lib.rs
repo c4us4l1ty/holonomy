@@ -177,13 +177,16 @@ impl MarkdownDraft {
 
     /// Whether an accepted edit or active marked-text composition can be undone.
     pub fn can_undo(&self) -> bool {
-        let pending_edit = self.pending_composition.as_ref().is_some_and(|composition| {
-            composition.undoable
-                && self
-                    .source
-                    .get(composition.current_range.clone())
-                    .is_some_and(|inserted| inserted != composition.removed.as_str())
-        });
+        let pending_edit = self
+            .pending_composition
+            .as_ref()
+            .is_some_and(|composition| {
+                composition.undoable
+                    && self
+                        .source
+                        .get(composition.current_range.clone())
+                        .is_some_and(|inserted| inserted != composition.removed.as_str())
+            });
         pending_edit || !self.history.undo.is_empty()
     }
 
@@ -203,10 +206,7 @@ impl MarkdownDraft {
             self.history.undo.push_back(edit);
             return false;
         }
-        if self
-            .replace_range_untracked(range, &edit.removed)
-            .is_err()
-        {
+        if self.replace_range_untracked(range, &edit.removed).is_err() {
             self.history.undo.push_back(edit);
             return false;
         }
@@ -226,10 +226,7 @@ impl MarkdownDraft {
             self.history.redo.push(edit);
             return false;
         }
-        if self
-            .replace_range_untracked(range, &edit.inserted)
-            .is_err()
-        {
+        if self.replace_range_untracked(range, &edit.inserted).is_err() {
             self.history.redo.push(edit);
             return false;
         }
