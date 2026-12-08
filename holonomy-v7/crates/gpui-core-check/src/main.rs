@@ -901,20 +901,11 @@ impl Render for OfflineShell {
             window.on_next_frame(move |window, cx| {
                 let is_current =
                     reveal_view.read(cx).last_preview_reveal.as_ref() == Some(&reveal_key);
-                if !is_current {
-                    return;
+                if is_current
+                    && scroll_preview_caret_into_view(&layout, &scroll_handle, local_caret_byte)
+                {
+                    window.refresh();
                 }
-                let expected_reveal_key = reveal_key.clone();
-                let reveal_view = reveal_view.clone();
-                window.on_next_frame(move |window, cx| {
-                    let is_current = reveal_view.read(cx).last_preview_reveal.as_ref()
-                        == Some(&expected_reveal_key);
-                    if is_current
-                        && scroll_preview_caret_into_view(&layout, &scroll_handle, local_caret_byte)
-                    {
-                        window.refresh();
-                    }
-                });
             });
         }
         div()
@@ -1944,6 +1935,12 @@ mod tests {
                 shell.refresh_preview_window();
                 cx.notify();
             });
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            assert!(window.simulate_next_frame(app) > 0);
+            window.draw(app).clear(app);
         });
         cx.run_until_parked();
         let (window_start, contains_caret, preview_len) = cx.update(|_, app| {
