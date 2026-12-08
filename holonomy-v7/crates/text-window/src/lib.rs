@@ -5,6 +5,7 @@
 //! callback from retaining/copying the borrowed text. The caller must keep
 //! callbacks short and account for every copy it creates.
 
+use std::collections::VecDeque;
 use std::io::{self, Error, ErrorKind, Read};
 use std::ops::{ControlFlow, Range};
 use unicode_segmentation::UnicodeSegmentation;
@@ -20,19 +21,30 @@ pub const TARGET_WINDOW_BYTES: usize = 64 * 1024;
 /// caller-owned buffers, and allocator behavior are outside this model's bound.
 pub const MAX_MARKDOWN_DRAFT_BYTES: usize = TARGET_WINDOW_BYTES;
 
+/// Maximum UTF-8 text payload retained across undo, redo, and active composition.
+/// This is a logical text-byte limit, not a total allocator or process-memory bound.
+pub const MAX_UNDO_HISTORY_BYTES: usize = TARGET_WINDOW_BYTES;
+
+/// Maximum number of edit records retained across both history directions.
+pub const MAX_UNDO_HISTORY_ENTRIES: usize = 128;
+
 /// A small UTF-8 Markdown draft with a fixed-capacity text buffer.
 ///
 /// It preserves Markdown as source text and performs byte-range edits only at
-/// UTF-8 character boundaries. It has no parser, file I/O, undo history, or
-/// claim that copies made elsewhere in the application are erased. The backing
-/// allocation is reserved once to the draft limit, so accepted edits do not
-/// need to grow the buffer.
+/// UTF-8 character boundaries. It has no parser or file I/O, and it does not
+/// claim that copies made elsewhere in the application are erased. Its undo
+/// history stores bounded plaintext edit records, not full-document snapshots;
+/// allocator overhead and copies outside this model remain outside the logical
+/// history-byte budget. The backing allocation is reserved once to the draft
+/// limit, so accepted edits do not need to grow the buffer.
 #[derive(Debug, Eq, PartialEq)]
 pub struct MarkdownDraft {
     source: String,
     selection: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
+    history: EditHistory,
+    pending_composition: Option<PendingComposition>,
 }
 
 impl Default for MarkdownDraft {
@@ -52,6 +64,43 @@ pub enum DraftError {
     ExceedsLimit,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SelectionState {
+    range: Range<usize>,
+    reversed: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct EditRecord {
+    start: usize,
+    removed: String,
+    inserted: String,
+    selection_before: SelectionState,
+    selection_after: SelectionState,
+}
+
+impl EditRecord {
+    fn payload_bytes(&self) -> usize {
+        self.removed.len().saturating_add(self.inserted.len())
+    }
+}
+
+#[derive(Debug, Default, Eq, PartialEq)]
+struct EditHistory {
+    undo: VecDeque<EditRecord>,
+    redo: Vec<EditRecord>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct PendingComposition {
+    start: usize,
+    current_range: Range<usize>,
+    removed: String,
+    selection_before: SelectionState,
+    reserved_bytes: usize,
+    undoable: bool,
+}
+
 impl MarkdownDraft {
     /// Create an empty draft with storage reserved up to its hard byte limit.
     pub fn new() -> Self {
@@ -60,6 +109,8 @@ impl MarkdownDraft {
             selection: 0..0,
             selection_reversed: false,
             marked_range: None,
+            history: EditHistory::default(),
+            pending_composition: None,
         }
     }
 
@@ -124,6 +175,84 @@ impl MarkdownDraft {
         })
     }
 
+    /// Whether an accepted edit or active marked-text composition can be undone.
+    pub fn can_undo(&self) -> bool {
+        let pending_composition = self
+            .pending_composition
+            .as_ref()
+            .is_some_and(|composition| {
+                self.source
+                    .get(composition.current_range.clone())
+                    .is_some_and(|inserted| {
+                        composition.undoable || inserted == composition.removed.as_str()
+                    })
+            });
+        pending_composition || !self.history.undo.is_empty()
+    }
+
+    /// Whether a committed edit can be redone.
+    pub fn can_redo(&self) -> bool {
+        self.pending_composition.is_none() && !self.history.redo.is_empty()
+    }
+
+    /// Undo the most recent bounded text edit and restore its prior selection.
+    pub fn undo(&mut self) -> bool {
+        let cancels_unchanged_composition =
+            self.pending_composition
+                .as_ref()
+                .is_some_and(|composition| {
+                    self.source
+                        .get(composition.current_range.clone())
+                        .is_some_and(|inserted| inserted == composition.removed.as_str())
+                });
+        if cancels_unchanged_composition {
+            let composition = self
+                .pending_composition
+                .take()
+                .expect("unchanged composition is present");
+            self.marked_range = None;
+            self.restore_selection(composition.selection_before);
+            return true;
+        }
+
+        self.finish_pending_composition();
+        let Some(edit) = self.history.undo.pop_back() else {
+            return false;
+        };
+        let range = edit.start..edit.start + edit.inserted.len();
+        if self.source.get(range.clone()) != Some(edit.inserted.as_str()) {
+            self.history.undo.push_back(edit);
+            return false;
+        }
+        if self.replace_range_untracked(range, &edit.removed).is_err() {
+            self.history.undo.push_back(edit);
+            return false;
+        }
+        self.restore_selection(edit.selection_before.clone());
+        self.history.redo.push(edit);
+        true
+    }
+
+    /// Redo the most recently undone bounded text edit.
+    pub fn redo(&mut self) -> bool {
+        self.finish_pending_composition();
+        let Some(edit) = self.history.redo.pop() else {
+            return false;
+        };
+        let range = edit.start..edit.start + edit.removed.len();
+        if self.source.get(range.clone()) != Some(edit.removed.as_str()) {
+            self.history.redo.push(edit);
+            return false;
+        }
+        if self.replace_range_untracked(range, &edit.inserted).is_err() {
+            self.history.redo.push(edit);
+            return false;
+        }
+        self.restore_selection(edit.selection_after.clone());
+        self.history.undo.push_back(edit);
+        true
+    }
+
     /// Set the selection using native UTF-16 offsets.
     ///
     /// If an endpoint lands inside a surrogate pair, it is expanded to the
@@ -139,6 +268,7 @@ impl MarkdownDraft {
         reversed: bool,
     ) -> Result<(), DraftError> {
         let byte_range = self.utf16_range_to_bytes(range)?;
+        self.finish_pending_composition();
         self.selection_reversed = reversed && byte_range.start != byte_range.end;
         self.selection = byte_range;
         self.marked_range = None;
@@ -182,6 +312,44 @@ impl MarkdownDraft {
         self.set_selection_bytes(anchor.min(target)..anchor.max(target), target < anchor);
     }
 
+    /// Return the UTF-16 range removed by a Backspace (`backward = true`) or
+    /// Delete (`backward = false`) operation.
+    ///
+    /// A non-empty selection is removed in either direction. A collapsed caret
+    /// deletes one whole extended grapheme cluster; if a native selection lands
+    /// inside a grapheme, that entire cluster is returned rather than splitting
+    /// a combining sequence or CRLF newline.
+    pub fn grapheme_deletion_range_utf16(&self, backward: bool) -> Range<usize> {
+        let byte_range = if self.selection.is_empty() {
+            grapheme_deletion_range(&self.source, self.selection_head_byte(), backward)
+        } else {
+            let selection = self
+                .utf16_range_to_bytes(self.selection_utf16())
+                .expect("draft selection is a valid UTF-16 range");
+            expand_to_grapheme_boundaries(&self.source, selection)
+        };
+        self.byte_range_to_utf16(byte_range)
+            .expect("grapheme deletion range is UTF-8 aligned")
+    }
+
+    /// Delete the selection or the preceding grapheme cluster.
+    pub fn delete_backward(&mut self) -> Result<(), DraftError> {
+        self.delete_grapheme(true)
+    }
+
+    /// Delete the selection or the following grapheme cluster.
+    pub fn delete_forward(&mut self) -> Result<(), DraftError> {
+        self.delete_grapheme(false)
+    }
+
+    fn delete_grapheme(&mut self, backward: bool) -> Result<(), DraftError> {
+        let range = self.grapheme_deletion_range_utf16(backward);
+        if range.is_empty() {
+            return Ok(());
+        }
+        self.replace_utf16_range(range, "")
+    }
+
     /// Borrow at most `max_bytes` from a requested native UTF-16 range.
     ///
     /// Returns the actual UTF-16 range alongside the borrowed text. The caller
@@ -214,6 +382,7 @@ impl MarkdownDraft {
     }
 
     /// Replace a native range and mark inserted text for an active IME composition.
+    /// Consecutive updates to the marked range become one undoable edit.
     pub fn replace_and_mark_utf16_range(
         &mut self,
         range: Range<usize>,
@@ -223,23 +392,69 @@ impl MarkdownDraft {
         let replacement_selection =
             utf16_range_to_byte_range(replacement, selected_range_in_replacement)?;
         let replace_bytes = self.utf16_range_to_bytes(range)?;
-        let inserted_start = replace_bytes.start;
-        self.replace_range(replace_bytes, replacement)?;
-        let inserted_end = inserted_start + replacement.len();
-        let selection = (inserted_start + replacement_selection.start)
-            ..(inserted_start + replacement_selection.end);
-        if selection.start > inserted_end || selection.end > inserted_end {
-            return Err(DraftError::RangeOutOfBounds);
+        self.validate_replacement(&replace_bytes, replacement)?;
+        let continuing = self
+            .pending_composition
+            .as_ref()
+            .is_some_and(|composition| composition.current_range == replace_bytes);
+        if self.pending_composition.is_some() && !continuing {
+            self.finish_pending_composition();
         }
-        self.selection = selection;
+
+        let mut composition = if continuing {
+            self.pending_composition
+                .take()
+                .expect("continuing composition is present")
+        } else {
+            let selection_before = self.selection_state();
+            self.history.redo.clear();
+            let reserved_bytes = replace_bytes.len().saturating_add(replacement.len());
+            let undoable = self.reserve_composition_payload(reserved_bytes);
+            let removed = if undoable {
+                self.source[replace_bytes.clone()].to_owned()
+            } else {
+                self.history.undo.clear();
+                String::new()
+            };
+            PendingComposition {
+                start: replace_bytes.start,
+                current_range: replace_bytes.clone(),
+                removed,
+                selection_before,
+                reserved_bytes: if undoable { reserved_bytes } else { 0 },
+                undoable,
+            }
+        };
+
+        if composition.undoable {
+            let reserved_bytes = composition.removed.len().saturating_add(replacement.len());
+            if self.reserve_composition_payload(reserved_bytes) {
+                composition.reserved_bytes = reserved_bytes;
+            } else {
+                self.history.undo.clear();
+                self.history.redo.clear();
+                composition.removed = String::new();
+                composition.reserved_bytes = 0;
+                composition.undoable = false;
+            }
+        }
+
+        let inserted_range = self.replace_range_untracked(replace_bytes, replacement)?;
+        self.selection = (inserted_range.start + replacement_selection.start)
+            ..(inserted_range.start + replacement_selection.end);
         self.selection_reversed = false;
-        self.marked_range = (inserted_start < inserted_end).then_some(inserted_start..inserted_end);
+        self.marked_range = (!inserted_range.is_empty()).then_some(inserted_range.clone());
+        composition.current_range = inserted_range;
+        self.pending_composition = Some(composition);
+        if self.marked_range.is_none() {
+            self.finish_pending_composition();
+        }
         Ok(())
     }
 
-    /// Clear the IME composition mark without changing source text.
+    /// Clear the IME composition mark and commit its updates as one edit.
     pub fn unmark_text(&mut self) {
-        self.marked_range = None;
+        self.finish_pending_composition();
     }
 
     /// Convert a native UTF-16 range to a UTF-8 byte range in the draft.
@@ -272,6 +487,7 @@ impl MarkdownDraft {
     }
 
     fn set_selection_bytes(&mut self, range: Range<usize>, reversed: bool) {
+        self.finish_pending_composition();
         self.selection = range;
         self.selection_reversed = reversed && self.selection.start != self.selection.end;
         self.marked_range = None;
@@ -291,31 +507,184 @@ impl MarkdownDraft {
         range: Range<usize>,
         replacement: &str,
     ) -> Result<(), DraftError> {
+        self.validate_replacement(&range, replacement)?;
+        let commits_composition = self
+            .pending_composition
+            .as_ref()
+            .is_some_and(|composition| composition.current_range == range);
+        if commits_composition {
+            let inserted_range = self.replace_range_untracked(range, replacement)?;
+            if let Some(composition) = self.pending_composition.as_mut() {
+                composition.current_range = inserted_range;
+            }
+            self.finish_pending_composition();
+            return Ok(());
+        }
+
+        self.finish_pending_composition();
+        let selection_before = self.selection_state();
+        let payload_bytes = range.len().saturating_add(replacement.len());
+        let (text_changed, recordable, removed, inserted) = {
+            let previous = &self.source[range.clone()];
+            let text_changed = previous != replacement;
+            let recordable = payload_bytes <= MAX_UNDO_HISTORY_BYTES;
+            let removed = if text_changed && recordable {
+                previous.to_owned()
+            } else {
+                String::new()
+            };
+            let inserted = if text_changed && recordable {
+                replacement.to_owned()
+            } else {
+                String::new()
+            };
+            (text_changed, recordable, removed, inserted)
+        };
+        self.replace_range_untracked(range.clone(), replacement)?;
+        let selection_after = self.selection_state();
+        if text_changed && recordable {
+            self.record_edit(EditRecord {
+                start: range.start,
+                removed,
+                inserted,
+                selection_before,
+                selection_after,
+            });
+        } else if text_changed {
+            self.history.undo.clear();
+            self.history.redo.clear();
+        }
+        Ok(())
+    }
+
+    fn selection_state(&self) -> SelectionState {
+        SelectionState {
+            range: self.selection.clone(),
+            reversed: self.selection_reversed,
+        }
+    }
+
+    fn restore_selection(&mut self, selection: SelectionState) {
+        self.selection = selection.range;
+        self.selection_reversed = selection.reversed && !self.selection.is_empty();
+        self.marked_range = None;
+    }
+
+    fn history_payload_bytes(&self) -> usize {
+        let retained = self
+            .history
+            .undo
+            .iter()
+            .chain(self.history.redo.iter())
+            .fold(0usize, |total, edit| {
+                total.saturating_add(edit.payload_bytes())
+            });
+        retained.saturating_add(
+            self.pending_composition
+                .as_ref()
+                .map_or(0, |composition| composition.reserved_bytes),
+        )
+    }
+
+    fn reserve_composition_payload(&mut self, desired_bytes: usize) -> bool {
+        if desired_bytes > MAX_UNDO_HISTORY_BYTES {
+            return false;
+        }
+        while self.history.undo.len() + self.history.redo.len() >= MAX_UNDO_HISTORY_ENTRIES
+            || self.history_payload_bytes().saturating_add(desired_bytes) > MAX_UNDO_HISTORY_BYTES
+        {
+            if self.history.undo.pop_front().is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn record_edit(&mut self, edit: EditRecord) {
+        self.history.redo.clear();
+        let payload_bytes = edit.payload_bytes();
+        if payload_bytes > MAX_UNDO_HISTORY_BYTES {
+            self.history.undo.clear();
+            return;
+        }
+        while self.history.undo.len() >= MAX_UNDO_HISTORY_ENTRIES
+            || self.history_payload_bytes().saturating_add(payload_bytes) > MAX_UNDO_HISTORY_BYTES
+        {
+            if self.history.undo.pop_front().is_none() {
+                self.history.undo.clear();
+                return;
+            }
+        }
+        self.history.undo.push_back(edit);
+    }
+
+    fn finish_pending_composition(&mut self) {
+        let Some(composition) = self.pending_composition.take() else {
+            return;
+        };
+        self.marked_range = None;
+        if !composition.undoable {
+            self.history.undo.clear();
+            self.history.redo.clear();
+            return;
+        }
+        let Some(inserted) = self
+            .source
+            .get(composition.current_range.clone())
+            .map(str::to_owned)
+        else {
+            self.history.undo.clear();
+            self.history.redo.clear();
+            return;
+        };
+        if inserted == composition.removed {
+            return;
+        }
+        self.record_edit(EditRecord {
+            start: composition.start,
+            removed: composition.removed,
+            inserted,
+            selection_before: composition.selection_before,
+            selection_after: self.selection_state(),
+        });
+    }
+
+    fn validate_replacement(
+        &self,
+        range: &Range<usize>,
+        replacement: &str,
+    ) -> Result<(), DraftError> {
         if range.start > range.end || range.end > self.source.len() {
             return Err(DraftError::RangeOutOfBounds);
         }
         if !self.source.is_char_boundary(range.start) || !self.source.is_char_boundary(range.end) {
             return Err(DraftError::NotCharBoundary);
         }
-
-        let replaced_bytes = range.end - range.start;
         let final_bytes = self
             .source
             .len()
-            .checked_sub(replaced_bytes)
+            .checked_sub(range.len())
             .and_then(|remaining| remaining.checked_add(replacement.len()))
             .ok_or(DraftError::ExceedsLimit)?;
         if final_bytes > MAX_MARKDOWN_DRAFT_BYTES {
             return Err(DraftError::ExceedsLimit);
         }
+        Ok(())
+    }
 
-        let caret = range.start + replacement.len();
+    fn replace_range_untracked(
+        &mut self,
+        range: Range<usize>,
+        replacement: &str,
+    ) -> Result<Range<usize>, DraftError> {
+        self.validate_replacement(&range, replacement)?;
+        let inserted_range = range.start..range.start + replacement.len();
         self.source.replace_range(range, replacement);
-        self.selection = caret..caret;
+        self.selection = inserted_range.end..inserted_range.end;
         self.selection_reversed = false;
         self.marked_range = None;
         debug_assert!(self.source.len() <= MAX_MARKDOWN_DRAFT_BYTES);
-        Ok(())
+        Ok(inserted_range)
     }
 }
 
@@ -335,6 +704,44 @@ fn adjacent_grapheme_boundary(text: &str, byte_offset: usize, forward: bool) -> 
             .max()
             .unwrap_or(0)
     }
+}
+
+fn grapheme_deletion_range(text: &str, byte_offset: usize, backward: bool) -> Range<usize> {
+    let mut previous = byte_offset..byte_offset;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let end = start + grapheme.len();
+        if byte_offset > start && byte_offset < end {
+            return start..end;
+        }
+        if backward {
+            if byte_offset < end {
+                return previous;
+            }
+            previous = start..end;
+        } else if byte_offset <= start {
+            return start..end;
+        }
+    }
+
+    if backward {
+        previous
+    } else {
+        text.len()..text.len()
+    }
+}
+
+fn expand_to_grapheme_boundaries(text: &str, range: Range<usize>) -> Range<usize> {
+    let mut expanded = range;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let end = start + grapheme.len();
+        if expanded.start > start && expanded.start < end {
+            expanded.start = start;
+        }
+        if expanded.end > start && expanded.end < end {
+            expanded.end = end;
+        }
+    }
+    expanded
 }
 
 fn line_bounds(text: &str, byte_offset: usize) -> (usize, usize) {
@@ -623,6 +1030,75 @@ mod tests {
     }
 
     #[test]
+    fn backward_and_forward_deletion_remove_whole_graphemes_and_selections() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂e\u{301}Z").unwrap();
+        draft.set_selection_utf16(5..5).unwrap();
+        assert_eq!(draft.grapheme_deletion_range_utf16(true), 3..5);
+        draft.delete_backward().unwrap();
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.selection_utf16(), 3..3);
+
+        assert_eq!(draft.grapheme_deletion_range_utf16(false), 3..4);
+        draft.delete_forward().unwrap();
+        assert_eq!(draft.as_markdown(), "A🙂");
+        assert_eq!(draft.selection_utf16(), 3..3);
+
+        draft.set_selection_utf16_oriented(1..3, true).unwrap();
+        assert_eq!(draft.grapheme_deletion_range_utf16(true), 1..3);
+        assert_eq!(draft.grapheme_deletion_range_utf16(false), 1..3);
+        draft.delete_forward().unwrap();
+        assert_eq!(draft.as_markdown(), "A");
+        assert_eq!(draft.selection_utf16(), 1..1);
+        assert!(!draft.selection_reversed());
+
+        draft.delete_backward().unwrap();
+        assert_eq!(draft.as_markdown(), "");
+        assert_eq!(draft.selection_utf16(), 0..0);
+        draft.delete_backward().unwrap();
+        draft.delete_forward().unwrap();
+        assert_eq!(draft.as_markdown(), "");
+        assert_eq!(draft.selection_utf16(), 0..0);
+    }
+
+    #[test]
+    fn deletion_inside_a_grapheme_or_crlf_removes_the_complete_cluster() {
+        let mut combining = MarkdownDraft::from_markdown("e\u{301}X").unwrap();
+        combining.set_selection_utf16(1..1).unwrap();
+        assert_eq!(combining.grapheme_deletion_range_utf16(true), 0..2);
+        assert_eq!(combining.grapheme_deletion_range_utf16(false), 0..2);
+        combining.delete_backward().unwrap();
+        assert_eq!(combining.as_markdown(), "X");
+        assert_eq!(combining.selection_utf16(), 0..0);
+
+        let mut crlf = MarkdownDraft::from_markdown("a\r\nb").unwrap();
+        crlf.set_selection_utf16(1..1).unwrap();
+        assert_eq!(crlf.grapheme_deletion_range_utf16(false), 1..3);
+        crlf.delete_forward().unwrap();
+        assert_eq!(crlf.as_markdown(), "ab");
+        assert_eq!(crlf.selection_utf16(), 1..1);
+
+        let mut partial_grapheme_selection = MarkdownDraft::from_markdown("e\u{301}X").unwrap();
+        partial_grapheme_selection
+            .set_selection_utf16(1..2)
+            .unwrap();
+        assert_eq!(
+            partial_grapheme_selection.grapheme_deletion_range_utf16(false),
+            0..2
+        );
+        partial_grapheme_selection.delete_forward().unwrap();
+        assert_eq!(partial_grapheme_selection.as_markdown(), "X");
+
+        let mut partial_crlf_selection = MarkdownDraft::from_markdown("a\r\nb").unwrap();
+        partial_crlf_selection.set_selection_utf16(1..2).unwrap();
+        assert_eq!(
+            partial_crlf_selection.grapheme_deletion_range_utf16(false),
+            1..3
+        );
+        partial_crlf_selection.delete_backward().unwrap();
+        assert_eq!(partial_crlf_selection.as_markdown(), "ab");
+    }
+
+    #[test]
     fn line_boundary_navigation_and_replacement_reset_selection_direction() {
         let mut draft = MarkdownDraft::from_markdown("first\nsecond").unwrap();
         draft.set_selection_utf16(8..8).unwrap();
@@ -686,6 +1162,216 @@ mod tests {
             draft.text_for_utf16_range(0..99, 100),
             Err(DraftError::RangeOutOfBounds)
         );
+    }
+
+    #[test]
+    fn undo_redo_restore_text_caret_and_reversed_selection() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
+        draft.set_selection_utf16_oriented(1..3, true).unwrap();
+        draft.replace_utf16_range(1..3, "Q").unwrap();
+        assert_eq!(draft.as_markdown(), "AQZ");
+        assert_eq!(draft.selection_utf16(), 2..2);
+        assert!(draft.can_undo());
+        assert!(!draft.can_redo());
+
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.selection_utf16(), 1..3);
+        assert!(draft.selection_reversed());
+        assert!(draft.can_redo());
+
+        assert!(draft.redo());
+        assert_eq!(draft.as_markdown(), "AQZ");
+        assert_eq!(draft.selection_utf16(), 2..2);
+        assert!(!draft.selection_reversed());
+        assert!(!draft.redo());
+    }
+
+    #[test]
+    fn separate_replacement_callbacks_remain_separate_undo_groups() {
+        let mut draft = MarkdownDraft::from_markdown("ab").unwrap();
+        draft.set_selection_utf16(2..2).unwrap();
+        draft.replace_utf16_range(1..2, "B").unwrap();
+        draft.replace_utf16_range(2..2, "C").unwrap();
+        assert_eq!(draft.as_markdown(), "aBC");
+        assert_eq!(draft.history.undo.len(), 2);
+
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "aB");
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "ab");
+        assert!(!draft.undo());
+    }
+
+    #[test]
+    fn undo_redo_preserve_grapheme_safe_deletion() {
+        let original = "A🙂e\u{301}Z";
+        let mut draft = MarkdownDraft::from_markdown(original).unwrap();
+        draft.set_selection_utf16(5..5).unwrap();
+        draft.delete_backward().unwrap();
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.selection_utf16(), 3..3);
+
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), original);
+        assert_eq!(draft.selection_utf16(), 5..5);
+        assert!(draft.redo());
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.selection_utf16(), 3..3);
+    }
+
+    #[test]
+    fn no_op_replacement_does_not_create_a_record_but_can_end_composition() {
+        let mut draft = MarkdownDraft::from_markdown("abc").unwrap();
+        draft.set_selection_utf16(1..1).unwrap();
+        draft.replace_utf16_range(1..1, "").unwrap();
+        assert!(!draft.can_undo());
+        assert!(draft.history.undo.is_empty());
+
+        draft.replace_and_mark_utf16_range(1..1, "x", 1..1).unwrap();
+        assert!(draft.can_undo());
+        draft.replace_utf16_range(2..2, "").unwrap();
+        assert_eq!(draft.marked_range_utf16(), None);
+        assert_eq!(
+            draft.history.undo.len(),
+            1,
+            "the no-op adds no second record"
+        );
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "abc");
+    }
+
+    #[test]
+    fn undo_cancels_unchanged_ime_preedit_before_older_edits() {
+        let mut draft = MarkdownDraft::from_markdown("abc").unwrap();
+        draft.replace_range(0..0, "x").unwrap();
+        draft.set_selection_utf16(1..1).unwrap();
+        draft.replace_and_mark_utf16_range(1..2, "a", 0..1).unwrap();
+        assert_eq!(draft.as_markdown(), "xabc");
+        assert_eq!(draft.marked_range_utf16(), Some(1..2));
+        assert!(draft.can_undo());
+
+        assert!(draft.undo(), "the first undo cancels the unchanged preedit");
+        assert_eq!(draft.as_markdown(), "xabc");
+        assert_eq!(draft.selection_utf16(), 1..1);
+        assert_eq!(draft.marked_range_utf16(), None);
+        assert!(draft.can_undo(), "the older text edit remains available");
+
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "abc");
+    }
+
+    #[test]
+    fn undo_during_ime_preedit_clears_mark_and_redo_restores_committed_text() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
+        draft.set_selection_utf16_oriented(1..3, true).unwrap();
+        draft
+            .replace_and_mark_utf16_range(1..3, "かな", 2..2)
+            .unwrap();
+        assert_eq!(draft.marked_range_utf16(), Some(1..3));
+
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.selection_utf16(), 1..3);
+        assert!(draft.selection_reversed());
+        assert_eq!(draft.marked_range_utf16(), None);
+        assert!(draft.can_redo());
+
+        assert!(draft.redo());
+        assert_eq!(draft.as_markdown(), "AかなZ");
+        assert_eq!(draft.selection_utf16(), 3..3);
+        assert!(!draft.selection_reversed());
+        assert_eq!(draft.marked_range_utf16(), None);
+    }
+
+    #[test]
+    fn ime_preedit_updates_and_commit_form_one_undoable_edit() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
+        draft.set_selection_utf16_oriented(1..3, true).unwrap();
+
+        draft
+            .replace_and_mark_utf16_range(1..3, "かな", 2..2)
+            .unwrap();
+        assert_eq!(draft.as_markdown(), "AかなZ");
+        assert!(draft.can_undo());
+        draft
+            .replace_and_mark_utf16_range(1..3, "かな🙂", 2..4)
+            .unwrap();
+        assert_eq!(draft.as_markdown(), "Aかな🙂Z");
+        draft.replace_utf16_range(1..5, "仮名").unwrap();
+        assert_eq!(draft.as_markdown(), "A仮名Z");
+        assert_eq!(draft.marked_range_utf16(), None);
+        assert_eq!(
+            draft.history.undo.len(),
+            1,
+            "the IME session is one edit group"
+        );
+
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.selection_utf16(), 1..3);
+        assert!(draft.selection_reversed());
+        assert!(draft.redo());
+        assert_eq!(draft.as_markdown(), "A仮名Z");
+        assert_eq!(draft.selection_utf16(), 3..3);
+    }
+
+    #[test]
+    fn undo_history_obeys_byte_and_entry_budgets_and_clears_redo_on_new_edits() {
+        let half = MAX_UNDO_HISTORY_BYTES / 2;
+        let original = "a".repeat(half * 2);
+        let mut draft = MarkdownDraft::from_markdown(&original).unwrap();
+        let first_half = "b".repeat(half);
+        let second_half = "c".repeat(half);
+        draft.replace_range(0..half, &first_half).unwrap();
+        draft.replace_range(half..half * 2, &second_half).unwrap();
+        assert!(draft.history_payload_bytes() <= MAX_UNDO_HISTORY_BYTES);
+        assert_eq!(draft.history.undo.len(), 1, "the oldest record is evicted");
+        assert!(draft.undo());
+        assert_eq!(
+            draft.as_markdown(),
+            format!("{first_half}{}", "a".repeat(half))
+        );
+        assert!(!draft.undo(), "an evicted operation cannot be undone");
+        assert!(draft.redo());
+        assert_eq!(draft.as_markdown(), format!("{first_half}{second_half}"));
+
+        let mut entries = MarkdownDraft::from_markdown("").unwrap();
+        for _ in 0..=MAX_UNDO_HISTORY_ENTRIES {
+            let end = entries.len_bytes();
+            entries.replace_range(end..end, "x").unwrap();
+        }
+        assert_eq!(entries.history.undo.len(), MAX_UNDO_HISTORY_ENTRIES);
+        for _ in 0..MAX_UNDO_HISTORY_ENTRIES {
+            assert!(entries.undo());
+        }
+        assert_eq!(entries.as_markdown(), "x");
+        assert!(!entries.undo());
+
+        let mut branched = MarkdownDraft::from_markdown("ab").unwrap();
+        branched.replace_range(2..2, "c").unwrap();
+        assert!(branched.undo());
+        assert!(branched.can_redo());
+        branched.replace_range(1..1, "x").unwrap();
+        assert!(
+            !branched.can_redo(),
+            "a new edit invalidates the redo branch"
+        );
+    }
+
+    #[test]
+    fn unrecordable_large_edit_clears_history_without_rejecting_the_edit() {
+        let source = "a".repeat(MAX_UNDO_HISTORY_BYTES / 2 + 1);
+        let replacement = "b".repeat(source.len());
+        let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+        draft.replace_range(0..1, "x").unwrap();
+        assert!(draft.can_undo());
+
+        draft.replace_range(0..source.len(), &replacement).unwrap();
+        assert_eq!(draft.as_markdown(), replacement);
+        assert!(!draft.can_undo());
+        assert!(!draft.can_redo());
+        assert!(draft.history_payload_bytes() <= MAX_UNDO_HISTORY_BYTES);
     }
 
     #[test]

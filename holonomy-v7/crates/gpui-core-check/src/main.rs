@@ -2,9 +2,10 @@ mod network_boundary;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, FontWeight, IntoElement, MouseButton, Pixels, Render, Role, StyledText,
-    TextLayout, UTF16Selection, Window, WindowOptions, canvas, div, px, rgb,
+    App, Application, Bounds, Context, DispatchPhase, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, FontWeight, IntoElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, Render, Role, StyledText, TextLayout, UTF16Selection, Window,
+    WindowOptions, canvas, div, px, rgb,
 };
 use holonomy_v7_text_window::{DraftError, MarkdownDraft};
 use std::ops::Range;
@@ -19,10 +20,29 @@ const ACCENT: u32 = 0x8ac7b4;
 const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
 const SAMPLE_MARKDOWN_DRAFT: &str = "# Your notes\n\nClick here and start typing in Markdown.";
 
+#[derive(Clone, Copy)]
+enum HistoryAction {
+    Undo,
+    Redo,
+}
+
+fn history_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<HistoryAction> {
+    if modifiers.alt || modifiers.function || !modifiers.secondary(cx) {
+        return None;
+    }
+    match key {
+        "z" if modifiers.shift => Some(HistoryAction::Redo),
+        "z" => Some(HistoryAction::Undo),
+        "y" if !modifiers.shift => Some(HistoryAction::Redo),
+        _ => None,
+    }
+}
+
 struct OfflineShell {
     draft: MarkdownDraft,
     focus_handle: FocusHandle,
     preview_layout: TextLayout,
+    selection_drag_anchor_utf16: Option<usize>,
 }
 
 fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> bool {
@@ -34,6 +54,47 @@ fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> b
         _ => return false,
     }
     true
+}
+
+fn delete_native_text(draft: &mut MarkdownDraft, backward: bool) -> Result<(), DraftError> {
+    let text_length = draft.as_markdown().encode_utf16().count();
+    let (editable_range, _) =
+        draft.text_for_utf16_range(0..text_length, MAX_NATIVE_TEXT_QUERY_BYTES)?;
+    let deletion_range = draft.grapheme_deletion_range_utf16(backward);
+    if deletion_range.is_empty() || deletion_range.end > editable_range.end {
+        return Ok(());
+    }
+    draft.replace_utf16_range(deletion_range, "")
+}
+
+fn apply_delete_key(draft: &mut MarkdownDraft, key: &str) -> Result<bool, DraftError> {
+    let backward = match key {
+        "backspace" => true,
+        "delete" => false,
+        _ => return Ok(false),
+    };
+    delete_native_text(draft, backward)?;
+    Ok(true)
+}
+
+fn apply_enter_key(draft: &mut MarkdownDraft, key: &str) -> Result<(bool, bool), DraftError> {
+    if key != "enter" || draft.marked_range_utf16().is_some() {
+        return Ok((false, false));
+    }
+
+    let text_length = draft.as_markdown().encode_utf16().count();
+    let (editable_range, _) =
+        draft.text_for_utf16_range(0..text_length, MAX_NATIVE_TEXT_QUERY_BYTES)?;
+    let selection = draft.selection_utf16();
+    let mut text_changed = false;
+    if selection.end <= editable_range.end
+        && check_preview_edit_size(draft, selection.clone(), "\n").is_ok()
+    {
+        let selected_bytes = draft.utf16_range_to_bytes(selection.clone())?;
+        text_changed = &draft.as_markdown()[selected_bytes] != "\n";
+        draft.replace_utf16_range(selection, "\n")?;
+    }
+    Ok((true, text_changed))
 }
 
 fn accessibility_preview_value(draft: &MarkdownDraft) -> String {
@@ -348,6 +409,15 @@ impl EntityInputHandler for OfflineShell {
         {
             if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
                 println!("HOLONOMY_NATIVE_TEXT={}", self.draft.as_markdown());
+                if text.contains('\n') {
+                    let selection = self.draft.selection_utf16();
+                    println!(
+                        "HOLONOMY_NATIVE_NEWLINE source={:?} selection={}..{}",
+                        self.draft.as_markdown(),
+                        selection.start,
+                        selection.end
+                    );
+                }
             }
             window.notify_text_input_changed(&self.focus_handle);
             window.notify_text_selection_changed(&self.focus_handle);
@@ -700,6 +770,25 @@ fn workspace(
                             move |event, window, cx| {
                                 let stroke = &event.keystroke;
                                 let modifiers = stroke.modifiers;
+                                let key = stroke.key.as_str();
+                                if let Some(action) = history_action(key, modifiers, cx) {
+                                    let text_changed = keyboard_view.update(cx, |shell, cx| {
+                                        let changed = match action {
+                                            HistoryAction::Undo => shell.draft.undo(),
+                                            HistoryAction::Redo => shell.draft.redo(),
+                                        };
+                                        if changed {
+                                            cx.notify();
+                                        }
+                                        changed
+                                    });
+                                    if text_changed {
+                                        window.notify_text_input_changed(&keyboard_focus);
+                                        window.notify_text_selection_changed(&keyboard_focus);
+                                    }
+                                    cx.stop_propagation();
+                                    return;
+                                }
                                 if modifiers.control
                                     || modifiers.alt
                                     || modifiers.platform
@@ -707,32 +796,86 @@ fn workspace(
                                 {
                                     return;
                                 }
-                                let key = stroke.key.as_str();
-                                let changed = keyboard_view.update(cx, |shell, cx| {
-                                    let handled = apply_navigation_key(
+                                let (handled, text_changed) = keyboard_view.update(cx, |shell, cx| {
+                                    let previous_length = shell.draft.len_bytes();
+                                    let mut text_changed = false;
+                                    let mut handled = apply_navigation_key(
                                         &mut shell.draft,
                                         key,
                                         modifiers.shift,
                                     );
+                                    if !handled {
+                                        handled = apply_delete_key(&mut shell.draft, key)
+                                            .unwrap_or_else(|error| {
+                                                eprintln!(
+                                                    "Failed to apply native text deletion: {error:?}"
+                                                );
+                                                false
+                                            });
+                                        text_changed = shell.draft.len_bytes() != previous_length;
+                                    }
+                                    if !handled {
+                                        match apply_enter_key(&mut shell.draft, key) {
+                                            Ok((enter_handled, enter_changed)) => {
+                                                handled = enter_handled;
+                                                text_changed = enter_changed;
+                                            }
+                                            Err(error) => {
+                                                eprintln!(
+                                                    "Failed to insert native newline: {error:?}"
+                                                );
+                                                handled = true;
+                                            }
+                                        }
+                                    }
                                     if handled {
                                         cx.notify();
                                     }
-                                    handled
+                                    (handled, text_changed)
                                 });
-                                if changed {
+                                if handled {
                                     if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
                                         let shell = keyboard_view.read(cx);
                                         let selection = shell.draft.selection_utf16();
                                         let reversed = shell.draft.selection_reversed();
                                         let bounds = shell
                                             .preview_selection_bounds_for_range(selection.clone());
+                                        let head = shell.draft.selection_head_utf16();
+                                        let (head_x, head_y) = shell
+                                            .preview_bounds_for_range(head..head)
+                                            .map(|bounds| {
+                                                (
+                                                    u32::from(bounds.origin.x + px(1.)),
+                                                    u32::from(bounds.origin.y + px(1.)),
+                                                )
+                                            })
+                                            .unwrap_or((0, 0));
                                         println!(
-                                            "HOLONOMY_NATIVE_SELECTION={}..{} reversed={} bounds={}",
+                                            "HOLONOMY_NATIVE_SELECTION={}..{} reversed={} bounds={} head_x={} head_y={}",
                                             selection.start,
                                             selection.end,
                                             reversed,
-                                            bounds.len()
+                                            bounds.len(),
+                                            head_x,
+                                            head_y
                                         );
+                                    }
+                                    if text_changed
+                                        && key == "enter"
+                                        && std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE")
+                                            .is_some()
+                                    {
+                                        let shell = keyboard_view.read(cx);
+                                        let selection = shell.draft.selection_utf16();
+                                        println!(
+                                            "HOLONOMY_NATIVE_NEWLINE source={:?} selection={}..{}",
+                                            shell.draft.as_markdown(),
+                                            selection.start,
+                                            selection.end
+                                        );
+                                    }
+                                    if text_changed {
+                                        window.notify_text_input_changed(&keyboard_focus);
                                     }
                                     window.notify_text_selection_changed(&keyboard_focus);
                                     cx.stop_propagation();
@@ -749,8 +892,17 @@ fn workspace(
                                     .preview_index_for_point(event.position)
                                     .unwrap_or(0);
                                 click_view.update(cx, |shell, cx| {
-                                    let _ = shell.draft.set_selection_utf16(caret..caret);
-                                    cx.notify();
+                                    match shell.draft.set_selection_utf16(caret..caret) {
+                                        Ok(()) => {
+                                            shell.selection_drag_anchor_utf16 = Some(caret);
+                                            cx.notify();
+                                        }
+                                        Err(error) => {
+                                            eprintln!(
+                                                "Failed to place mouse selection caret: {error:?}"
+                                            );
+                                        }
+                                    }
                                 });
                                 window.request_virtual_keyboard();
                                 window.notify_text_selection_changed(&focus_handle);
@@ -770,8 +922,86 @@ fn workspace(
                             move |bounds, _, window, cx| {
                                 window.handle_input(
                                     &focus_handle,
-                                    ElementInputHandler::new(bounds, view),
+                                    ElementInputHandler::new(bounds, view.clone()),
                                     cx,
+                                );
+
+                                let drag_view = view.clone();
+                                let drag_focus = focus_handle.clone();
+                                window.on_mouse_event(
+                                    move |event: &MouseMoveEvent, phase, window, cx| {
+                                        if phase != DispatchPhase::Bubble || !event.dragging() {
+                                            return;
+                                        }
+                                        let Some(head) = drag_view
+                                            .read(cx)
+                                            .preview_index_for_point(event.position)
+                                        else {
+                                            return;
+                                        };
+                                        let changed = drag_view.update(cx, |shell, cx| {
+                                            let Some(anchor) = shell.selection_drag_anchor_utf16
+                                            else {
+                                                return false;
+                                            };
+                                            let range = anchor.min(head)..anchor.max(head);
+                                            let reversed = head < anchor;
+                                            if shell.draft.selection_utf16() == range
+                                                && shell.draft.selection_reversed() == reversed
+                                            {
+                                                return false;
+                                            }
+                                            match shell
+                                                .draft
+                                                .set_selection_utf16_oriented(range, reversed)
+                                            {
+                                                Ok(()) => {
+                                                    cx.notify();
+                                                    true
+                                                }
+                                                Err(error) => {
+                                                    eprintln!(
+                                                        "Failed to update mouse text selection: {error:?}"
+                                                    );
+                                                    false
+                                                }
+                                            }
+                                        });
+                                        if changed {
+                                            window.notify_text_selection_changed(&drag_focus);
+                                            if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE")
+                                                .is_some()
+                                            {
+                                                let shell = drag_view.read(cx);
+                                                let selection = shell.draft.selection_utf16();
+                                                let reversed = shell.draft.selection_reversed();
+                                                let bounds = shell
+                                                    .preview_selection_bounds_for_range(
+                                                        selection.clone(),
+                                                    );
+                                                println!(
+                                                    "HOLONOMY_NATIVE_POINTER_SELECTION={}..{} reversed={} bounds={}",
+                                                    selection.start,
+                                                    selection.end,
+                                                    reversed,
+                                                    bounds.len()
+                                                );
+                                            }
+                                        }
+                                    },
+                                );
+
+                                let drag_view = view.clone();
+                                window.on_mouse_event(
+                                    move |event: &MouseUpEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Bubble
+                                            && event.button == MouseButton::Left
+                                        {
+                                            drag_view.update(cx, |shell, _| {
+                                                shell.selection_drag_anchor_utf16 = None;
+                                            });
+                                        }
+                                    },
                                 );
                             },
                         ))),
@@ -904,6 +1134,7 @@ mod tests {
             draft: MarkdownDraft::from_markdown("A🙂é").unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
         });
         assert!(cx.simulate_accessibility_activation().is_some());
 
@@ -1024,6 +1255,7 @@ mod tests {
             draft: MarkdownDraft::from_markdown(text).unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -1097,6 +1329,423 @@ mod tests {
     }
 
     #[test]
+    fn mouse_drag_selects_text_and_updates_accessibility_orientation() {
+        let mut app = TestAppContext::single();
+        let text = "A🙂e\u{301}Z";
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown(text).unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
+        });
+        assert!(cx.simulate_accessibility_activation().is_some());
+
+        let (after_a, after_e_combining) = cx.update(|_, app| {
+            let layout = &view.read(app).preview_layout;
+            (
+                layout.position_for_index("A".len()).unwrap(),
+                layout.position_for_index("A🙂e\u{301}".len()).unwrap(),
+            )
+        });
+        cx.simulate_mouse_down(after_a, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(
+            after_e_combining,
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        let (selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.selection_utf16(), draft.selection_reversed())
+        });
+        assert_eq!(selection, 1..5);
+        assert!(!reversed);
+        let forward_update = cx
+            .accessibility_tree_update()
+            .expect("drag selection must update the accessibility tree");
+        let forward_selection = forward_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.text_selection())
+            .expect("TextInput must expose the forward mouse selection");
+        assert_eq!(forward_selection.anchor.character_index, 1);
+        assert_eq!(forward_selection.focus.character_index, 4);
+
+        cx.simulate_mouse_up(
+            after_e_combining,
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_down(
+            after_e_combining,
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(after_a, Some(MouseButton::Left), gpui::Modifiers::none());
+        let (selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.selection_utf16(), draft.selection_reversed())
+        });
+        assert_eq!(selection, 1..5);
+        assert!(reversed);
+        let reverse_update = cx
+            .accessibility_tree_update()
+            .expect("reverse drag must update accessibility selection orientation");
+        let reverse_selection = reverse_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.text_selection())
+            .expect("TextInput must expose the reversed mouse selection");
+        assert_eq!(reverse_selection.anchor.character_index, 4);
+        assert_eq!(reverse_selection.focus.character_index, 1);
+
+        cx.simulate_mouse_up(after_a, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(
+            after_e_combining,
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.selection_utf16()),
+            1..5,
+            "a mouse-up ends the drag anchor"
+        );
+    }
+
+    #[test]
+    fn enter_inserts_newlines_and_replaces_the_current_selection() {
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown("A🙂Z").unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft.set_selection_utf16(3..3).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let (source, selection, marked) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (
+                draft.as_markdown().to_owned(),
+                draft.selection_utf16(),
+                draft.marked_range_utf16(),
+            )
+        });
+        assert_eq!(source, "A🙂\nZ");
+        assert_eq!(selection, 4..4, "the caret follows the inserted LF");
+        assert_eq!(marked, None, "a plain Enter is not IME preedit");
+        let update = cx
+            .accessibility_tree_update()
+            .expect("Enter must update the editor accessibility value");
+        let input_value = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.value());
+        assert_eq!(input_value, Some("A🙂\nZ"));
+
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let (source, selection) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.as_markdown().to_owned(), draft.selection_utf16())
+        });
+        assert_eq!(source, "A🙂Z");
+        assert_eq!(selection, 3..3, "undo restores the pre-Enter caret");
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "A🙂\nZ",
+            "redo restores the plain Enter edit"
+        );
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
+                shell
+                    .draft
+                    .set_selection_utf16_oriented(1..3, true)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let (source, selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (
+                draft.as_markdown().to_owned(),
+                draft.selection_utf16(),
+                draft.selection_reversed(),
+            )
+        });
+        assert_eq!(source, "A\nZ", "Enter replaces the selected emoji");
+        assert_eq!(selection, 2..2);
+        assert!(!reversed);
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft = MarkdownDraft::from_markdown("AZ").unwrap();
+                shell.draft.set_selection_utf16(1..2).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (source, selection) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.as_markdown().to_owned(), draft.selection_utf16())
+        });
+        assert_eq!(source, "A\n", "Enter updates a same-byte-length selection");
+        assert_eq!(selection, 2..2);
+        let update = cx
+            .accessibility_tree_update()
+            .expect("same-length text replacement must update accessibility");
+        let input_value = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.value());
+        assert_eq!(input_value, Some("A\n"));
+    }
+
+    #[test]
+    fn dispatched_undo_redo_keys_restore_selection_and_accessibility() {
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown("A🙂Z").unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell
+                    .draft
+                    .set_selection_utf16_oriented(1..3, true)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_input("q");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "AqZ"
+        );
+
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let (source, selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (
+                draft.as_markdown().to_owned(),
+                draft.selection_utf16(),
+                draft.selection_reversed(),
+            )
+        });
+        assert_eq!(source, "A🙂Z");
+        assert_eq!(selection, 1..3);
+        assert!(reversed);
+        let update = cx
+            .accessibility_tree_update()
+            .expect("undo must update accessibility value and selection");
+        let text_input = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .map(|(_, node)| node)
+            .expect("focused editor should remain a TextInput");
+        assert_eq!(text_input.value(), Some("A🙂Z"));
+        let selection = text_input
+            .text_selection()
+            .expect("undo must restore the reversed accessible selection");
+        assert_eq!(selection.anchor.character_index, 2);
+        assert_eq!(selection.focus.character_index, 1);
+
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "AqZ",
+            "Ctrl-Shift-Z redoes the edit"
+        );
+
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        cx.simulate_input("r");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "ArZ"
+        );
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "ArZ",
+            "a fresh edit invalidates the redo branch"
+        );
+
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-y");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "ArZ",
+            "Ctrl-Y is also accepted as redo"
+        );
+    }
+
+    #[test]
+    fn dispatched_deletion_keys_edit_graphemes_and_update_accessibility() {
+        let mut app = TestAppContext::single();
+        let text = "A🙂e\u{301}Z";
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown(text).unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft.set_selection_utf16(5..5).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        let (source, selection) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.as_markdown().to_owned(), draft.selection_utf16())
+        });
+        assert_eq!(source, "A🙂Z");
+        assert_eq!(selection, 3..3);
+        let update = cx
+            .accessibility_tree_update()
+            .expect("Backspace must emit an updated accessibility tree");
+        let input_value = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.value());
+        assert_eq!(input_value, Some("A🙂Z"));
+
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        let source = cx.update(|_, app| view.read(app).draft.as_markdown().to_owned());
+        assert_eq!(source, "A🙂");
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell
+                    .draft
+                    .set_selection_utf16_oriented(1..3, true)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        let (source, selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (
+                draft.as_markdown().to_owned(),
+                draft.selection_utf16(),
+                draft.selection_reversed(),
+            )
+        });
+        assert_eq!(source, "A");
+        assert_eq!(selection, 1..1);
+        assert!(!reversed);
+    }
+
+    #[test]
+    fn enter_does_not_cross_or_extend_the_rendered_preview_edge() {
+        let visible = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
+        let mut draft = MarkdownDraft::from_markdown(&visible).unwrap();
+        draft
+            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap();
+        assert_eq!(apply_enter_key(&mut draft, "enter").unwrap(), (true, false));
+        assert_eq!(draft.as_markdown(), visible);
+        assert!(
+            !draft.can_undo(),
+            "rejected boundary input creates no history"
+        );
+        assert_eq!(
+            draft.selection_utf16(),
+            MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES
+        );
+
+        let hidden = format!("{visible}Z");
+        let mut draft = MarkdownDraft::from_markdown(&hidden).unwrap();
+        draft
+            .set_selection_utf16(hidden.len()..hidden.len())
+            .unwrap();
+        assert_eq!(apply_enter_key(&mut draft, "enter").unwrap(), (true, false));
+        assert_eq!(draft.as_markdown(), hidden);
+        assert!(!draft.can_undo(), "hidden suffix remains outside history");
+        assert_eq!(draft.selection_utf16(), hidden.len()..hidden.len());
+    }
+
+    #[test]
+    fn native_deletion_never_crosses_the_rendered_preview_edge() {
+        let hidden = format!("{}Z", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES));
+        let mut draft = MarkdownDraft::from_markdown(&hidden).unwrap();
+        draft
+            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap();
+        assert!(delete_native_text(&mut draft, false).is_ok());
+        assert_eq!(draft.as_markdown(), hidden);
+        assert!(
+            !draft.can_undo(),
+            "hidden text at the preview edge is not editable"
+        );
+
+        let split_cluster = format!("{}e\u{301}Z", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
+        let mut draft = MarkdownDraft::from_markdown(&split_cluster).unwrap();
+        draft
+            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap();
+        assert!(delete_native_text(&mut draft, true).is_ok());
+        assert_eq!(draft.as_markdown(), split_cluster);
+        assert!(
+            !draft.can_undo(),
+            "a grapheme crossing the preview edge is not editable"
+        );
+    }
+
+    #[test]
     fn accessibility_selection_maps_utf16_orientation_to_text_run_characters() {
         let text = "A🙂é";
         assert_eq!(
@@ -1157,6 +1806,16 @@ mod tests {
         assert_eq!(draft.as_markdown(), "Aかな🙂Z");
         assert_eq!(draft.marked_range_utf16(), Some(1..5));
         assert_eq!(draft.selection_utf16(), 3..5);
+        draft.unmark_text();
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "AéZ");
+        assert_eq!(draft.marked_range_utf16(), None);
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert!(
+            !draft.undo(),
+            "the replacement and composition are distinct groups"
+        );
     }
 
     #[test]
@@ -1178,6 +1837,15 @@ mod tests {
         assert_eq!(draft.as_markdown(), "A🙂Z仮名");
         assert_eq!(draft.marked_range_utf16(), None);
         assert_eq!(draft.selection_utf16(), 6..6);
+
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.marked_range_utf16(), None);
+        assert_eq!(draft.selection_utf16(), 4..4);
+        assert!(!draft.undo(), "all IME updates form one edit group");
+        assert!(draft.redo());
+        assert_eq!(draft.as_markdown(), "A🙂Z仮名");
+        assert_eq!(draft.marked_range_utf16(), None);
     }
 
     #[test]
@@ -1261,6 +1929,7 @@ fn main() {
                         draft,
                         focus_handle: cx.focus_handle(),
                         preview_layout: TextLayout::default(),
+                        selection_drag_anchor_utf16: None,
                     }
                 })
             })
