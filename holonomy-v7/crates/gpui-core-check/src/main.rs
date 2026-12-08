@@ -1929,9 +1929,7 @@ mod tests {
         let visible = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
         let mut draft = MarkdownDraft::from_markdown(&visible).unwrap();
         draft
-            .set_selection_utf16(
-                MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES,
-            )
+            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES)
             .unwrap();
         assert_eq!(
             apply_format_action(&mut draft, FormatAction::Bold),
