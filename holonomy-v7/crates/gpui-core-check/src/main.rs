@@ -112,27 +112,22 @@ impl PreviewWindow {
         {
             return None;
         }
-        let local_utf16 = (range_utf16.start - self.utf16.start)
-            ..(range_utf16.end - self.utf16.start);
+        let local_utf16 =
+            (range_utf16.start - self.utf16.start)..(range_utf16.end - self.utf16.start);
         let preview = self.text(draft);
         let start = local_utf16_offset_to_byte(preview, local_utf16.start, false)?;
         let end = local_utf16_offset_to_byte(preview, local_utf16.end, true)?;
         Some(start..end)
     }
 
-    fn global_utf16_range_to_local_utf16(
-        &self,
-        range_utf16: Range<usize>,
-    ) -> Option<Range<usize>> {
+    fn global_utf16_range_to_local_utf16(&self, range_utf16: Range<usize>) -> Option<Range<usize>> {
         if range_utf16.start > range_utf16.end
             || range_utf16.start < self.utf16.start
             || range_utf16.end > self.utf16.end
         {
             return None;
         }
-        Some(
-            (range_utf16.start - self.utf16.start)..(range_utf16.end - self.utf16.start),
-        )
+        Some((range_utf16.start - self.utf16.start)..(range_utf16.end - self.utf16.start))
     }
 
     fn local_byte_range_to_global_utf16(
@@ -336,8 +331,8 @@ fn native_text_for_preview_window_range(
     {
         return Err(DraftError::RangeOutOfBounds);
     }
-    let bounded_range = range.start.max(preview_window.utf16.start)
-        ..range.end.min(preview_window.utf16.end);
+    let bounded_range =
+        range.start.max(preview_window.utf16.start)..range.end.min(preview_window.utf16.end);
     let local_range = preview_window
         .global_utf16_range_to_local_bytes(draft, bounded_range)
         .ok_or(DraftError::RangeOutOfBounds)?;
@@ -345,8 +340,7 @@ fn native_text_for_preview_window_range(
         .text(draft)
         .get(local_range.clone())
         .ok_or(DraftError::NotCharBoundary)?;
-    let actual_range =
-        preview_window.local_byte_range_to_global_utf16(draft, local_range)?;
+    let actual_range = preview_window.local_byte_range_to_global_utf16(draft, local_range)?;
     if text.len() > MAX_NATIVE_TEXT_QUERY_BYTES {
         return Err(DraftError::ExceedsLimit);
     }
@@ -539,7 +533,11 @@ fn preview_index_for_point(
         .map(|range| range.start)
 }
 
-fn scroll_preview_caret_into_view(layout: &TextLayout, scroll_handle: &ScrollHandle, byte_index: usize) {
+fn scroll_preview_caret_into_view(
+    layout: &TextLayout,
+    scroll_handle: &ScrollHandle,
+    byte_index: usize,
+) {
     let Some(position) = layout.position_for_index(byte_index) else {
         return;
     };
@@ -677,12 +675,8 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let (actual, text) = native_text_for_preview_window_range(
-            &self.draft,
-            &self.preview_window,
-            range,
-        )
-        .ok()?;
+        let (actual, text) =
+            native_text_for_preview_window_range(&self.draft, &self.preview_window, range).ok()?;
         *adjusted_range = Some(actual);
         Some(text)
     }
@@ -891,10 +885,7 @@ impl Render for OfflineShell {
         self.last_preview_reveal = Some(reveal_key.clone());
         let local_caret_byte = self
             .preview_window
-            .global_utf16_range_to_local_bytes(
-                &self.draft,
-                caret_head..caret_head,
-            )
+            .global_utf16_range_to_local_bytes(&self.draft, caret_head..caret_head)
             .expect("the active caret is always inside the bounded preview")
             .start;
         let rendered_source = StyledText::new(source.clone());
@@ -905,14 +896,18 @@ impl Render for OfflineShell {
             let scroll_handle = preview_scroll_handle.clone();
             let reveal_view = view.clone();
             window.on_next_frame(move |window, cx| {
-                let is_current = reveal_view.read(cx).last_preview_reveal.as_ref() == Some(&reveal_key);
+                let is_current =
+                    reveal_view.read(cx).last_preview_reveal.as_ref() == Some(&reveal_key);
                 if !is_current {
                     return;
                 }
                 let expected_reveal_key = reveal_key.clone();
                 let reveal_view = reveal_view.clone();
                 window.on_next_frame(move |_, cx| {
-                    let is_current = reveal_view.read(cx).last_preview_reveal.as_ref()
+                    let is_current = reveal_view
+                        .read(cx)
+                        .last_preview_reveal
+                        .as_ref()
                         == Some(&expected_reveal_key);
                     if is_current {
                         scroll_preview_caret_into_view(
@@ -1197,7 +1192,9 @@ fn workspace(
                         .role(Role::TextInput)
                         .accessibility_id("markdown-source-editor")
                         .aria_label("Markdown source editor")
-                        .aria_description("Edits the visible 4 KiB window through the bounded Markdown draft.")
+                        .aria_description(
+                            "Edits the visible 4 KiB window through the bounded Markdown draft.",
+                        )
                         .aria_value(source.clone())
                         .a11y_synthetic_children({
                             let text = source.clone();
@@ -1319,7 +1316,11 @@ fn workspace(
                                         text_changed = shell.draft.len_bytes() != previous_length;
                                     }
                                     if !handled {
-                                        match apply_enter_key(&mut shell.draft, &shell.preview_window, key) {
+                                        match apply_enter_key(
+                                            &mut shell.draft,
+                                            &shell.preview_window,
+                                            key,
+                                        ) {
                                             Ok((enter_handled, enter_changed)) => {
                                                 handled = enter_handled;
                                                 text_changed = enter_changed;
@@ -1679,7 +1680,11 @@ mod tests {
 
     #[test]
     fn moving_preview_window_maps_global_utf16_geometry_across_the_4k_boundary() {
-        let source = format!("{}🙂{}", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2), "z".repeat(5000));
+        let source = format!(
+            "{}🙂{}",
+            "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2),
+            "z".repeat(5000)
+        );
         let draft = MarkdownDraft::from_markdown(&source).unwrap();
         let first = first_preview_window(&draft);
         assert_eq!(first.bytes, 0..MAX_NATIVE_TEXT_QUERY_BYTES - 2);
