@@ -197,14 +197,14 @@ impl MarkdownDraft {
 
     /// Undo the most recent bounded text edit and restore its prior selection.
     pub fn undo(&mut self) -> bool {
-        let cancels_unchanged_composition = self
-            .pending_composition
-            .as_ref()
-            .is_some_and(|composition| {
-                self.source
-                    .get(composition.current_range.clone())
-                    .is_some_and(|inserted| inserted == composition.removed.as_str())
-            });
+        let cancels_unchanged_composition =
+            self.pending_composition
+                .as_ref()
+                .is_some_and(|composition| {
+                    self.source
+                        .get(composition.current_range.clone())
+                        .is_some_and(|inserted| inserted == composition.removed.as_str())
+                });
         if cancels_unchanged_composition {
             let composition = self
                 .pending_composition
@@ -1246,17 +1246,12 @@ mod tests {
         let mut draft = MarkdownDraft::from_markdown("abc").unwrap();
         draft.replace_range(0..0, "x").unwrap();
         draft.set_selection_utf16(1..1).unwrap();
-        draft
-            .replace_and_mark_utf16_range(1..2, "a", 0..1)
-            .unwrap();
+        draft.replace_and_mark_utf16_range(1..2, "a", 0..1).unwrap();
         assert_eq!(draft.as_markdown(), "xabc");
         assert_eq!(draft.marked_range_utf16(), Some(1..2));
         assert!(draft.can_undo());
 
-        assert!(
-            draft.undo(),
-            "the first undo cancels the unchanged preedit"
-        );
+        assert!(draft.undo(), "the first undo cancels the unchanged preedit");
         assert_eq!(draft.as_markdown(), "xabc");
         assert_eq!(draft.selection_utf16(), 1..1);
         assert_eq!(draft.marked_range_utf16(), None);
