@@ -1905,8 +1905,14 @@ mod tests {
             )
         });
         assert!(window.bytes.start > 0);
-        assert_eq!(local_selection.start, global_selection.start - window.utf16.start);
-        assert_eq!(local_selection.end, global_selection.end - window.utf16.start);
+        assert_eq!(
+            local_selection.start,
+            global_selection.start - window.utf16.start
+        );
+        assert_eq!(
+            local_selection.end,
+            global_selection.end - window.utf16.start
+        );
         assert_eq!(value.len(), window.bytes.len());
         assert!(value.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
 
@@ -2707,7 +2713,10 @@ mod tests {
         let selection = MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES;
         draft.set_selection_utf16(selection.clone()).unwrap();
         let window = first_preview_window(&draft);
-        assert_eq!(apply_format_action(&mut draft, &window, FormatAction::Bold), Ok(true));
+        assert_eq!(
+            apply_format_action(&mut draft, &window, FormatAction::Bold),
+            Ok(true)
+        );
         let formatted = format!("{}**x**", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
         assert_eq!(draft.as_markdown(), formatted);
         assert!(draft.len_bytes() > MAX_NATIVE_TEXT_QUERY_BYTES);
@@ -2724,10 +2733,16 @@ mod tests {
         draft.set_selection_utf16(selection.clone()).unwrap();
         let window = PreviewWindow::for_global_range(&draft, selection.clone()).unwrap();
         assert!(window.bytes.start > 0);
-        assert_eq!(apply_format_action(&mut draft, &window, FormatAction::Bold), Ok(true));
+        assert_eq!(
+            apply_format_action(&mut draft, &window, FormatAction::Bold),
+            Ok(true)
+        );
         assert_eq!(
             draft.as_markdown(),
-            format!("{}**🙂**{tail}", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2))
+            format!(
+                "{}**🙂**{tail}",
+                "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2)
+            )
         );
         assert!(draft.undo());
         assert_eq!(draft.as_markdown(), source);
@@ -2745,7 +2760,10 @@ mod tests {
             .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
             .unwrap();
         let window = first_preview_window(&draft);
-        assert_eq!(apply_enter_key(&mut draft, &window, "enter").unwrap(), (true, true));
+        assert_eq!(
+            apply_enter_key(&mut draft, &window, "enter").unwrap(),
+            (true, true)
+        );
         assert_eq!(draft.as_markdown(), format!("{visible}\nZ"));
         assert_eq!(
             draft.selection_utf16(),
@@ -2757,7 +2775,10 @@ mod tests {
         let caret = hidden.len();
         draft.set_selection_utf16(caret..caret).unwrap();
         let window = PreviewWindow::for_global_range(&draft, caret..caret).unwrap();
-        assert_eq!(apply_enter_key(&mut draft, &window, "enter").unwrap(), (true, true));
+        assert_eq!(
+            apply_enter_key(&mut draft, &window, "enter").unwrap(),
+            (true, true)
+        );
         assert_eq!(draft.as_markdown(), format!("{hidden}\n"));
         assert_eq!(draft.selection_utf16(), caret + 1..caret + 1);
     }
@@ -2772,7 +2793,10 @@ mod tests {
         let first = first_preview_window(&draft);
         assert!(delete_native_text(&mut draft, &first, false).is_ok());
         assert_eq!(draft.as_markdown(), hidden);
-        assert!(!draft.can_undo(), "hidden text at the window edge is not editable");
+        assert!(
+            !draft.can_undo(),
+            "hidden text at the window edge is not editable"
+        );
 
         let split_cluster = format!("{}e\u{301}Z", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
         let mut draft = MarkdownDraft::from_markdown(&split_cluster).unwrap();
@@ -2782,7 +2806,10 @@ mod tests {
         let first = first_preview_window(&draft);
         assert!(delete_native_text(&mut draft, &first, true).is_ok());
         assert_eq!(draft.as_markdown(), split_cluster);
-        assert!(!draft.can_undo(), "a grapheme crossing the window edge is not editable");
+        assert!(
+            !draft.can_undo(),
+            "a grapheme crossing the window edge is not editable"
+        );
     }
 
     #[test]
