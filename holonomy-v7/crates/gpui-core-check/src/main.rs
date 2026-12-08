@@ -761,10 +761,7 @@ fn formatting_action_button(
         .child(label)
 }
 
-fn formatting_toolbar(
-    view: Entity<OfflineShell>,
-    focus_handle: FocusHandle,
-) -> impl IntoElement {
+fn formatting_toolbar(view: Entity<OfflineShell>, focus_handle: FocusHandle) -> impl IntoElement {
     div()
         .w_full()
         .flex()

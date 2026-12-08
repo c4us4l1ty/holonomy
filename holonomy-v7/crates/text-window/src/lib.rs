@@ -536,11 +536,7 @@ impl MarkdownDraft {
     /// The selection direction is preserved around selected source. When the
     /// caret is collapsed, it is placed between the inserted delimiters. Both
     /// resulting selection states are captured for undo and redo.
-    pub fn surround_selection(
-        &mut self,
-        prefix: &str,
-        suffix: &str,
-    ) -> Result<bool, DraftError> {
+    pub fn surround_selection(&mut self, prefix: &str, suffix: &str) -> Result<bool, DraftError> {
         if prefix.is_empty() && suffix.is_empty() {
             return Ok(false);
         }
@@ -576,12 +572,7 @@ impl MarkdownDraft {
         let inner_end = inner_start + selected.len();
         let reversed = self.selection_reversed;
         self.finish_pending_composition();
-        self.replace_range_recorded(
-            range,
-            &replacement,
-            inner_start..inner_end,
-            reversed,
-        )
+        self.replace_range_recorded(range, &replacement, inner_start..inner_end, reversed)
     }
 
     fn replace_range_recorded(
