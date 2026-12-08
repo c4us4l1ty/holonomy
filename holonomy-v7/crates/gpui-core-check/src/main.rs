@@ -2073,7 +2073,10 @@ mod tests {
                 accessibility_preview_value(&shell.draft, &shell.preview_window).len(),
             )
         });
-        assert!(draft_len > 0, "deleting the tail window must retain prior text");
+        assert!(
+            draft_len > 0,
+            "deleting the tail window must retain prior text"
+        );
         assert!(
             preview_window.bytes.start < preview_window.bytes.end,
             "the preview must not become empty when prior draft content remains"
