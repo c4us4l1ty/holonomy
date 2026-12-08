@@ -904,17 +904,10 @@ impl Render for OfflineShell {
                 let expected_reveal_key = reveal_key.clone();
                 let reveal_view = reveal_view.clone();
                 window.on_next_frame(move |_, cx| {
-                    let is_current = reveal_view
-                        .read(cx)
-                        .last_preview_reveal
-                        .as_ref()
+                    let is_current = reveal_view.read(cx).last_preview_reveal.as_ref()
                         == Some(&expected_reveal_key);
                     if is_current {
-                        scroll_preview_caret_into_view(
-                            &layout,
-                            &scroll_handle,
-                            local_caret_byte,
-                        );
+                        scroll_preview_caret_into_view(&layout, &scroll_handle, local_caret_byte);
                     }
                 });
             });
@@ -1643,7 +1636,12 @@ mod tests {
         );
         let after_emoji = unicode_layout.position_for_index("A🙂".len()).unwrap();
         assert_eq!(
-            preview_index_for_point(&unicode_draft, &unicode_window, &unicode_layout, after_emoji),
+            preview_index_for_point(
+                &unicode_draft,
+                &unicode_window,
+                &unicode_layout,
+                after_emoji
+            ),
             Some(3)
         );
 
@@ -1669,13 +1667,7 @@ mod tests {
         let end = preview.encode_utf16().count();
         assert!(preview_byte_range(&draft, &preview_window, &layout, end..end).is_some());
         assert!(preview_byte_range(&draft, &preview_window, &layout, end..end + 1).is_none());
-        assert!(preview_bounds_for_range(
-            &draft,
-            &preview_window,
-            &layout,
-            end..end + 1
-        )
-        .is_none());
+        assert!(preview_bounds_for_range(&draft, &preview_window, &layout, end..end + 1).is_none());
     }
 
     #[test]
@@ -1692,10 +1684,17 @@ mod tests {
 
         let selection = MAX_NATIVE_TEXT_QUERY_BYTES - 2..MAX_NATIVE_TEXT_QUERY_BYTES + 6;
         let window = PreviewWindow::for_global_range(&draft, selection.clone()).unwrap();
-        assert!(window.bytes.start > 0, "the preview must move past byte zero");
+        assert!(
+            window.bytes.start > 0,
+            "the preview must move past byte zero"
+        );
         assert!(window.bytes.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
         assert!(window.contains_global_range(&draft, selection.clone()));
-        assert!(first.global_utf16_range_to_local_bytes(&draft, selection.clone()).is_none());
+        assert!(
+            first
+                .global_utf16_range_to_local_bytes(&draft, selection.clone())
+                .is_none()
+        );
 
         let local_bytes = window
             .global_utf16_range_to_local_bytes(&draft, selection.clone())
@@ -1706,17 +1705,12 @@ mod tests {
         );
         assert_eq!(
             window.global_utf16_range_to_local_utf16(selection.clone()),
-            Some(
-                (selection.start - window.utf16.start)..(selection.end - window.utf16.start)
-            )
+            Some((selection.start - window.utf16.start)..(selection.end - window.utf16.start))
         );
 
-        let (actual, text) = native_text_for_preview_window_range(
-            &draft,
-            &window,
-            0..source.encode_utf16().count(),
-        )
-        .unwrap();
+        let (actual, text) =
+            native_text_for_preview_window_range(&draft, &window, 0..source.encode_utf16().count())
+                .unwrap();
         assert_eq!(actual, window.utf16);
         assert_eq!(text, window.text(&draft));
         assert!(text.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
