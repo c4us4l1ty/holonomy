@@ -537,13 +537,13 @@ fn scroll_preview_caret_into_view(
     layout: &TextLayout,
     scroll_handle: &ScrollHandle,
     byte_index: usize,
-) {
+) -> bool {
     let Some(position) = layout.position_for_index(byte_index) else {
-        return;
+        return false;
     };
     let viewport = scroll_handle.bounds();
     if viewport.size.height <= px(0.) {
-        return;
+        return false;
     }
 
     let caret_bottom = position.y + layout.line_height();
@@ -555,16 +555,19 @@ fn scroll_preview_caret_into_view(
         px(0.)
     };
     if adjustment == px(0.) {
-        return;
+        return false;
     }
 
     let offset = scroll_handle.offset();
     let new_y = (offset.y + adjustment)
         .max(-scroll_handle.max_offset().y)
         .min(px(0.));
-    if new_y != offset.y {
-        scroll_handle.set_offset(gpui::point(offset.x, new_y));
+    if new_y == offset.y {
+        return false;
     }
+
+    scroll_handle.set_offset(gpui::point(offset.x, new_y));
+    true
 }
 
 fn clamp_selection_to_preview_bytes(draft: &mut MarkdownDraft) -> Result<(), DraftError> {
@@ -903,11 +906,17 @@ impl Render for OfflineShell {
                 }
                 let expected_reveal_key = reveal_key.clone();
                 let reveal_view = reveal_view.clone();
-                window.on_next_frame(move |_, cx| {
+                window.on_next_frame(move |window, cx| {
                     let is_current = reveal_view.read(cx).last_preview_reveal.as_ref()
                         == Some(&expected_reveal_key);
-                    if is_current {
-                        scroll_preview_caret_into_view(&layout, &scroll_handle, local_caret_byte);
+                    if is_current
+                        && scroll_preview_caret_into_view(
+                            &layout,
+                            &scroll_handle,
+                            local_caret_byte,
+                        )
+                    {
+                        window.refresh();
                     }
                 });
             });
