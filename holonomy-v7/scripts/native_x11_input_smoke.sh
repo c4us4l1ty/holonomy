@@ -33,13 +33,40 @@ wait_for_marker() {
 
 stage="waiting for app readiness"
 wait_for_marker HOLONOMY_NATIVE_INPUT_READY
+read_head_coordinates() {
+    local marker=$1
+    local line
+    line=$(grep -F "$marker" "$log" | tail -n 1)
+    local coordinates
+    coordinates=$(sed -nE 's/.*head_x=([0-9]+) head_y=([0-9]+).*/\1 \2/p' <<< "$line")
+    if [[ -z "$coordinates" ]]; then
+        echo "Could not read shaped caret coordinates for marker: $marker" >&2
+        return 1
+    fi
+    printf '%s\n' "$coordinates"
+}
+
 stage="sending caret navigation"
 xdotool key --clearmodifiers Left
-wait_for_marker 'HOLONOMY_NATIVE_SELECTION=5..5 reversed=false bounds=1'
+wait_for_marker 'HOLONOMY_NATIVE_SELECTION=5..5 reversed=false bounds=1 head_x='
+read -r offset_5_x offset_5_y < <(read_head_coordinates 'HOLONOMY_NATIVE_SELECTION=5..5 reversed=false bounds=1 head_x=')
 stage="sending reversed selection"
 xdotool key --clearmodifiers Shift+Left
-wait_for_marker 'HOLONOMY_NATIVE_SELECTION=3..5 reversed=true bounds=1'
-stage="replacing the reversed selection"
+wait_for_marker 'HOLONOMY_NATIVE_SELECTION=3..5 reversed=true bounds=1 head_x='
+read -r offset_3_x offset_3_y < <(read_head_coordinates 'HOLONOMY_NATIVE_SELECTION=3..5 reversed=true bounds=1 head_x=')
+stage="drag selecting forward with native X11 pointer events"
+xdotool mousemove --sync --window "$window_id" "$offset_3_x" "$offset_3_y"
+xdotool mousedown 1
+xdotool mousemove --sync --window "$window_id" "$offset_5_x" "$offset_5_y"
+xdotool mouseup 1
+wait_for_marker 'HOLONOMY_NATIVE_POINTER_SELECTION=3..5 reversed=false bounds=1'
+stage="drag selecting backward with native X11 pointer events"
+xdotool mousemove --sync --window "$window_id" "$offset_5_x" "$offset_5_y"
+xdotool mousedown 1
+xdotool mousemove --sync --window "$window_id" "$offset_3_x" "$offset_3_y"
+xdotool mouseup 1
+wait_for_marker 'HOLONOMY_NATIVE_POINTER_SELECTION=3..5 reversed=true bounds=1'
+stage="replacing the reversed mouse selection"
 xdotool type --clearmodifiers q
 wait_for_marker 'HOLONOMY_NATIVE_TEXT=A🙂qZ'
 stage="starting XKB dead-key composition"
@@ -51,4 +78,4 @@ xdotool key --clearmodifiers e
 stage="checking committed composition"
 wait_for_marker 'HOLONOMY_NATIVE_TEXT=A🙂qéZ'
 
-echo "PASS: X11 key/compose events exercised native caret, reversed-selection bounds, Unicode replacement, preedit, and commit"
+echo "PASS: X11 key/pointer/compose events exercised caret, forward/reversed drag selection, Unicode replacement, preedit, and commit"

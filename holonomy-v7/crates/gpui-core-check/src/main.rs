@@ -762,12 +762,24 @@ fn workspace(
                                         let reversed = shell.draft.selection_reversed();
                                         let bounds = shell
                                             .preview_selection_bounds_for_range(selection.clone());
+                                        let head = shell.draft.selection_head_utf16();
+                                        let (head_x, head_y) = shell
+                                            .preview_bounds_for_range(head..head)
+                                            .map(|bounds| {
+                                                (
+                                                    u32::from(bounds.origin.x + px(1.)),
+                                                    u32::from(bounds.origin.y + px(1.)),
+                                                )
+                                            })
+                                            .unwrap_or((0, 0));
                                         println!(
-                                            "HOLONOMY_NATIVE_SELECTION={}..{} reversed={} bounds={}",
+                                            "HOLONOMY_NATIVE_SELECTION={}..{} reversed={} bounds={} head_x={} head_y={}",
                                             selection.start,
                                             selection.end,
                                             reversed,
-                                            bounds.len()
+                                            bounds.len(),
+                                            head_x,
+                                            head_y
                                         );
                                     }
                                     if text_changed {
@@ -865,6 +877,24 @@ fn workspace(
                                         });
                                         if changed {
                                             window.notify_text_selection_changed(&drag_focus);
+                                            if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE")
+                                                .is_some()
+                                            {
+                                                let shell = drag_view.read(cx);
+                                                let selection = shell.draft.selection_utf16();
+                                                let reversed = shell.draft.selection_reversed();
+                                                let bounds = shell
+                                                    .preview_selection_bounds_for_range(
+                                                        selection.clone(),
+                                                    );
+                                                println!(
+                                                    "HOLONOMY_NATIVE_POINTER_SELECTION={}..{} reversed={} bounds={}",
+                                                    selection.start,
+                                                    selection.end,
+                                                    reversed,
+                                                    bounds.len()
+                                                );
+                                            }
                                         }
                                     },
                                 );
