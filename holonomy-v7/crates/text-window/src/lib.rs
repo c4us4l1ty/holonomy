@@ -1315,7 +1315,10 @@ mod tests {
         assert!(branched.undo());
         assert!(branched.can_redo());
         branched.replace_range(1..1, "x").unwrap();
-        assert!(!branched.can_redo(), "a new edit invalidates the redo branch");
+        assert!(
+            !branched.can_redo(),
+            "a new edit invalidates the redo branch"
+        );
     }
 
     #[test]
