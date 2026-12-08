@@ -360,6 +360,10 @@ fn preview_index_for_point(
     point: gpui::Point<Pixels>,
 ) -> Option<usize> {
     let preview = layout.text();
+    // GPUI treats a wrapped line's bottom edge as belonging to the previous row.
+    // A caret at the next line's origin lands exactly on that edge, so bias hit
+    // testing down by one pixel to keep point/index mapping stable at hard newlines.
+    let point = gpui::point(point.x, point.y + px(1.));
     let byte_offset = match layout.index_for_position(point) {
         Ok(index) | Err(index) => index.min(preview.len()),
     };
