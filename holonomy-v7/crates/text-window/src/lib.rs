@@ -712,9 +712,7 @@ mod tests {
         assert_eq!(draft.as_markdown(), "A🙂");
         assert_eq!(draft.selection_utf16(), 3..3);
 
-        draft
-            .set_selection_utf16_oriented(1..3, true)
-            .unwrap();
+        draft.set_selection_utf16_oriented(1..3, true).unwrap();
         assert_eq!(draft.grapheme_deletion_range_utf16(true), 1..3);
         assert_eq!(draft.grapheme_deletion_range_utf16(false), 1..3);
         draft.delete_forward().unwrap();
@@ -760,9 +758,7 @@ mod tests {
         assert_eq!(partial_grapheme_selection.as_markdown(), "X");
 
         let mut partial_crlf_selection = MarkdownDraft::from_markdown("a\r\nb").unwrap();
-        partial_crlf_selection
-            .set_selection_utf16(1..2)
-            .unwrap();
+        partial_crlf_selection.set_selection_utf16(1..2).unwrap();
         assert_eq!(
             partial_crlf_selection.grapheme_deletion_range_utf16(false),
             1..3
