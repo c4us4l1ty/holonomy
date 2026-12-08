@@ -33,7 +33,13 @@ jobs:
       - name: Install Linux shell build and smoke-test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libglx-mesa0 xvfb xauth xdotool x11-xkb-utils strace
+          sudo apt-get install --yes \
+            pkg-config libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-xkb-dev \
+            libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libglx-mesa0 \
+            xvfb xauth xdotool x11-xkb-utils x11-utils strace \
+            dbus dbus-x11 libglib2.0-bin ibus ibus-gtk3 ibus-libpinyin
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.99.1
@@ -100,19 +106,59 @@ jobs:
           cargo metadata --locked --format-version 1 > target/holonomy-v7-metadata.json
           python3 scripts/export_sbom.py --metadata target/holonomy-v7-metadata.json --output target/holonomy-v7-sbom.cdx.json
           rm target/holonomy-v7-metadata.json
-      - name: Launch Linux GPUI shell under Xvfb
+      - name: Verify direct GPUI launch fails closed without network isolation
+        run: |
+          if python3 scripts/assert_network_namespace.py > /tmp/host-network-state.log 2>&1; then
+            cat /tmp/host-network-state.log
+            echo "Runner already satisfies the network-denial gate; direct startup is permitted."
+          else
+            set +e
+            timeout --signal=TERM 5s target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check > /tmp/holonomy-unisolated-launch.log 2>&1
+            status=$?
+            set -e
+            cat /tmp/holonomy-unisolated-launch.log
+            if [ "$status" -eq 0 ]; then
+              echo "FAIL: unisolated GPUI launch unexpectedly succeeded" >&2
+              exit 1
+            fi
+            grep -Fq "refusing to start the Holonomy shell without runtime network denial" /tmp/holonomy-unisolated-launch.log
+          fi
+      - name: Verify fail-closed runtime network-denial boundary
+        run: bash scripts/run_in_network_namespace.sh true
+      - name: Launch Linux GPUI shell in isolated network namespace
         run: |
           set +e
-          timeout --signal=TERM 30s xvfb-run -a strace -f -e trace=network -o /tmp/holonomy-network.trace env RUST_BACKTRACE=1 HOLONOMY_SMOKE_TEST=1 target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check > /tmp/holonomy-smoke.log 2>&1
+          bash scripts/run_in_network_namespace.sh timeout --signal=TERM 30s xvfb-run -a strace -f -e trace=network -o /tmp/holonomy-network.trace env RUST_BACKTRACE=1 HOLONOMY_SMOKE_TEST=1 target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check > /tmp/holonomy-smoke.log 2>&1
           status=$?
           echo "$status" > /tmp/holonomy-smoke.status
           tail -n 80 /tmp/holonomy-smoke.log
           exit 0
-      - name: Report Linux frame and syscall audit
+      - name: Report isolated Linux frame and syscall audit
         if: success()
         run: python3 scripts/report_shell_smoke.py /tmp/holonomy-smoke.log /tmp/holonomy-smoke.status /tmp/holonomy-network.trace
-      - name: Exercise native X11 text input and selection
-        run: timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
+      - name: Exercise native X11 text input and selection in isolated network namespace
+        run: bash scripts/run_in_network_namespace.sh timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
+      - name: Exercise external IBus XIM preedit, commit, and candidate placement
+        run: |
+          set +e
+          bash scripts/run_in_network_namespace.sh timeout --signal=TERM 60s bash scripts/run_native_x11_ibus_ime_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-ibus-xim.log > /tmp/holonomy-ibus-xim-step.log 2>&1
+          status=$?
+          cat /tmp/holonomy-ibus-xim-step.log
+          if [ "$status" -ne 0 ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path('/tmp/holonomy-ibus-xim-step.log').read_text(errors='replace')
+          report = text[-7000:]
+          escaped = report.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f'::error title=External IBus XIM smoke failure::{escaped}')
+          with open('/tmp/holonomy-ibus-xim-summary.md', 'w') as summary:
+              summary.write('### External IBus XIM smoke failure\n\n```text\n')
+              summary.write(report)
+              summary.write('\n```\n')
+          PY
+            cat /tmp/holonomy-ibus-xim-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
       - name: Audit active Linux dependency graph
         if: always()
         run: |

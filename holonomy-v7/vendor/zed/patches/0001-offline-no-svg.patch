@@ -3546,7 +3546,7 @@ index fb154ef..24fc723 100644
  use wayland_backend::client::ObjectId;
  use wayland_backend::protocol::WEnum;
 diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
-index 9352362..69dc53b 100644
+index 9352362..d57248d 100644
 --- a/crates/gpui_linux/src/linux/x11/client.rs
 +++ b/crates/gpui_linux/src/linux/x11/client.rs
 @@ -8,7 +8,7 @@ use collections::HashMap;
@@ -3558,6 +3558,190 @@ index 9352362..69dc53b 100644
  use log::Level;
  use smallvec::SmallVec;
  use std::{
+@@ -287,33 +287,31 @@ impl X11ClientStatePtr {
+             log::error!("bug: xim connection not set");
+             return;
+         };
+-        let Some(xim_handler) = state.xim_handler.take() else {
++        let Some(mut xim_handler) = state.xim_handler.take() else {
+             log::error!("bug: xim handler not set");
+             state.ximc = Some(ximc);
+             return;
+         };
+         let scaled_bounds = bounds.scale(state.scale_factor);
+-        let ic_attributes = ximc
+-            .build_ic_attributes()
+-            .push(
+-                xim::AttributeName::InputStyle,
+-                xim::InputStyle::PREEDIT_CALLBACKS,
+-            )
+-            .push(xim::AttributeName::ClientWindow, xim_handler.window)
+-            .push(xim::AttributeName::FocusWindow, xim_handler.window)
+-            .nested_list(xim::AttributeName::PreeditAttributes, |b| {
+-                b.push(
+-                    xim::AttributeName::SpotLocation,
+-                    xim::Point {
+-                        x: u32::from(scaled_bounds.origin.x + scaled_bounds.size.width) as i16,
+-                        y: u32::from(scaled_bounds.origin.y + scaled_bounds.size.height) as i16,
+-                    },
+-                );
+-            })
+-            .build();
+-        let _ = ximc
+-            .set_ic_values(xim_handler.im_id, xim_handler.ic_id, ic_attributes)
+-            .log_err();
++        let x = u32::from(scaled_bounds.origin.x + scaled_bounds.size.width) as i16;
++        let y = u32::from(scaled_bounds.origin.y + scaled_bounds.size.height) as i16;
++        xim_handler.spot_location = Some((x, y));
++        if xim_handler.connected {
++            let ic_attributes = ximc
++                .build_ic_attributes()
++                .push(
++                    xim::AttributeName::InputStyle,
++                    xim::InputStyle::PREEDIT_CALLBACKS,
++                )
++                .push(xim::AttributeName::ClientWindow, xim_handler.window)
++                .push(xim::AttributeName::FocusWindow, xim_handler.window)
++                .nested_list(xim::AttributeName::PreeditAttributes, |b| {
++                    b.push(xim::AttributeName::SpotLocation, xim::Point { x, y });
++                })
++                .build();
++            ximc.set_ic_values(xim_handler.im_id, xim_handler.ic_id, ic_attributes)
++                .log_err();
++        }
+         state.ximc = Some(ximc);
+         state.xim_handler = Some(xim_handler);
+     }
+@@ -823,7 +821,7 @@ impl X11Client {
+             return;
+         }
+ 
+-        let Some((mut ximc, xim_handler)) = state.take_xim() else {
++        let Some((mut ximc, mut xim_handler)) = state.take_xim() else {
+             return;
+         };
+         let mut ic_attributes = ximc
+@@ -843,24 +841,60 @@ impl X11Client {
+                 return;
+             };
+             if let Some(scaled_area) = window.get_ime_area() {
+-                ic_attributes =
+-                    ic_attributes.nested_list(xim::AttributeName::PreeditAttributes, |b| {
+-                        b.push(
+-                            xim::AttributeName::SpotLocation,
+-                            xim::Point {
+-                                x: u32::from(scaled_area.origin.x + scaled_area.size.width) as i16,
+-                                y: u32::from(scaled_area.origin.y + scaled_area.size.height) as i16,
+-                            },
+-                        );
+-                    });
++                let x = u32::from(scaled_area.origin.x + scaled_area.size.width) as i16;
++                let y = u32::from(scaled_area.origin.y + scaled_area.size.height) as i16;
++                xim_handler.spot_location = Some((x, y));
++                ic_attributes = ic_attributes.nested_list(
++                    xim::AttributeName::PreeditAttributes,
++                    |b| {
++                        b.push(xim::AttributeName::SpotLocation, xim::Point { x, y });
++                    },
++                );
++            }
++        }
++        if xim_handler.connected {
++            let attributes_updated = ximc
++                .set_ic_values(
++                    xim_handler.im_id,
++                    xim_handler.ic_id,
++                    ic_attributes.build(),
++                )
++                .context("X11: Failed to update XIM input-context attributes")
++                .log_err()
++                .is_some();
++            if attributes_updated && xim_handler.focused && !xim_handler.ic_focused {
++                xim_handler.ic_focused = ximc
++                    .set_focus(xim_handler.im_id, xim_handler.ic_id)
++                    .context("X11: Failed to set XIM input-context focus")
++                    .log_err()
++                    .is_some();
+             }
++        } else if xim_handler.im_ready && !xim_handler.creating_ic {
++            xim_handler.creating_ic = ximc
++                .create_ic(xim_handler.im_id, ic_attributes.build())
++                .context("X11: Failed to create XIM input context")
++                .log_err()
++                .is_some();
+         }
+-        ximc.create_ic(xim_handler.im_id, ic_attributes.build())
+-            .ok();
+         let mut state = self.0.borrow_mut();
+         state.restore_xim(ximc, xim_handler);
+     }
+ 
++    pub fn disable_ime(&self) {
++        let mut state = self.0.borrow_mut();
++        let Some((mut ximc, mut xim_handler)) = state.take_xim() else {
++            return;
++        };
++        xim_handler.focused = false;
++        if xim_handler.connected && xim_handler.ic_focused {
++            xim_handler.ic_focused = false;
++            ximc.unset_focus(xim_handler.im_id, xim_handler.ic_id)
++                .context("X11: Failed to unset XIM input-context focus")
++                .log_err();
++        }
++        state.restore_xim(ximc, xim_handler);
++    }
++
+     pub fn reset_ime(&self) {
+         let mut state = self.0.borrow_mut();
+         state.composing = false;
+@@ -1067,6 +1101,7 @@ impl X11Client {
+                 state.keyboard_focused_window = Some(event.event);
+                 if let Some(handler) = state.xim_handler.as_mut() {
+                     handler.window = event.event;
++                    handler.focused = true;
+                 }
+                 drop(state);
+                 self.enable_ime();
+@@ -1084,6 +1119,7 @@ impl X11Client {
+                 state.pre_edit_text.take();
+                 state.restore_cursor_after_hide();
+                 drop(state);
++                self.disable_ime();
+                 self.reset_ime();
+                 window.handle_ime_delete();
+             }
+@@ -1576,12 +1612,15 @@ impl X11Client {
+         };
+ 
+         let mut state = self.0.borrow_mut();
+-        let (mut ximc, xim_handler) = state.take_xim()?;
++        let (mut ximc, mut xim_handler) = state.take_xim()?;
+         state.composing = !text.is_empty();
+         drop(state);
+         window.handle_ime_preedit(text);
+ 
+         if let Some(scaled_area) = window.get_ime_area() {
++            let x = u32::from(scaled_area.origin.x + scaled_area.size.width) as i16;
++            let y = u32::from(scaled_area.origin.y + scaled_area.size.height) as i16;
++            xim_handler.spot_location = Some((x, y));
+             let ic_attributes = ximc
+                 .build_ic_attributes()
+                 .push(
+@@ -1591,13 +1630,7 @@ impl X11Client {
+                 .push(xim::AttributeName::ClientWindow, xim_handler.window)
+                 .push(xim::AttributeName::FocusWindow, xim_handler.window)
+                 .nested_list(xim::AttributeName::PreeditAttributes, |b| {
+-                    b.push(
+-                        xim::AttributeName::SpotLocation,
+-                        xim::Point {
+-                            x: u32::from(scaled_area.origin.x + scaled_area.size.width) as i16,
+-                            y: u32::from(scaled_area.origin.y + scaled_area.size.height) as i16,
+-                        },
+-                    );
++                    b.push(xim::AttributeName::SpotLocation, xim::Point { x, y });
+                 })
+                 .build();
+             ximc.set_ic_values(xim_handler.im_id, xim_handler.ic_id, ic_attributes)
 diff --git a/crates/gpui_linux/src/linux/x11/clipboard.rs b/crates/gpui_linux/src/linux/x11/clipboard.rs
 index ff8445a..ef499ea 100644
 --- a/crates/gpui_linux/src/linux/x11/clipboard.rs
@@ -3578,6 +3762,98 @@ index ff8445a..ef499ea 100644
              ImageFormat::Bmp => self.inner.atoms.BMP__MIME,
              ImageFormat::Tiff => self.inner.atoms.TIFF_MIME,
              ImageFormat::Ico => self.inner.atoms.ICO__MIME,
+diff --git a/crates/gpui_linux/src/linux/x11/xim_handler.rs b/crates/gpui_linux/src/linux/x11/xim_handler.rs
+index 82b7c96..3f3e1a4 100644
+--- a/crates/gpui_linux/src/linux/x11/xim_handler.rs
++++ b/crates/gpui_linux/src/linux/x11/xim_handler.rs
+@@ -12,7 +12,12 @@ pub enum XimCallbackEvent {
+ pub struct XimHandler {
+     pub im_id: u16,
+     pub ic_id: u16,
++    pub im_ready: bool,
++    pub creating_ic: bool,
+     pub connected: bool,
++    pub focused: bool,
++    pub ic_focused: bool,
++    pub spot_location: Option<(i16, i16)>,
+     pub window: xproto::Window,
+     pub last_callback_event: Option<XimCallbackEvent>,
+ }
+@@ -22,7 +27,12 @@ impl XimHandler {
+         Self {
+             im_id: Default::default(),
+             ic_id: Default::default(),
++            im_ready: false,
++            creating_ic: false,
+             connected: false,
++            focused: false,
++            ic_focused: false,
++            spot_location: None,
+             window: Default::default(),
+             last_callback_event: None,
+         }
+@@ -46,23 +56,55 @@ impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler
+         input_method_id: u16,
+         _attributes: AHashMap<AttributeName, Vec<u8>>,
+     ) -> Result<(), ClientError> {
+-        let ic_attributes = client
++        self.im_ready = true;
++        if !self.focused || self.connected || self.creating_ic {
++            return Ok(());
++        }
++
++        let mut ic_attributes = client
+             .build_ic_attributes()
+             .push(AttributeName::InputStyle, InputStyle::PREEDIT_CALLBACKS)
+             .push(AttributeName::ClientWindow, self.window)
+-            .push(AttributeName::FocusWindow, self.window)
+-            .build();
+-        client.create_ic(input_method_id, ic_attributes)
++            .push(AttributeName::FocusWindow, self.window);
++        if let Some((x, y)) = self.spot_location {
++            ic_attributes = ic_attributes.nested_list(AttributeName::PreeditAttributes, |b| {
++                b.push(AttributeName::SpotLocation, xim::Point { x, y });
++            });
++        }
++
++        self.creating_ic = true;
++        if let Err(error) = client.create_ic(input_method_id, ic_attributes.build()) {
++            self.creating_ic = false;
++            return Err(error);
++        }
++        Ok(())
+     }
+ 
+     fn handle_create_ic(
+         &mut self,
+-        _client: &mut C,
+-        _input_method_id: u16,
++        client: &mut C,
++        input_method_id: u16,
+         input_context_id: u16,
+     ) -> Result<(), ClientError> {
++        self.creating_ic = false;
+         self.connected = true;
++        self.ic_focused = false;
+         self.ic_id = input_context_id;
++        if self.focused {
++            let mut ic_attributes = client
++                .build_ic_attributes()
++                .push(AttributeName::InputStyle, InputStyle::PREEDIT_CALLBACKS)
++                .push(AttributeName::ClientWindow, self.window)
++                .push(AttributeName::FocusWindow, self.window);
++            if let Some((x, y)) = self.spot_location {
++                ic_attributes = ic_attributes.nested_list(AttributeName::PreeditAttributes, |b| {
++                    b.push(AttributeName::SpotLocation, xim::Point { x, y });
++                });
++            }
++            client.set_ic_values(input_method_id, input_context_id, ic_attributes.build())?;
++            client.set_focus(input_method_id, input_context_id)?;
++            self.ic_focused = true;
++        }
+         Ok(())
+     }
+ 
 diff --git a/crates/gpui_macos/src/pasteboard.rs b/crates/gpui_macos/src/pasteboard.rs
 index 03eea7c..ce678ed 100644
 --- a/crates/gpui_macos/src/pasteboard.rs

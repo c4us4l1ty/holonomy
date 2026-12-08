@@ -12,7 +12,12 @@ pub enum XimCallbackEvent {
 pub struct XimHandler {
     pub im_id: u16,
     pub ic_id: u16,
+    pub im_ready: bool,
+    pub creating_ic: bool,
     pub connected: bool,
+    pub focused: bool,
+    pub ic_focused: bool,
+    pub spot_location: Option<(i16, i16)>,
     pub window: xproto::Window,
     pub last_callback_event: Option<XimCallbackEvent>,
 }
@@ -22,7 +27,12 @@ impl XimHandler {
         Self {
             im_id: Default::default(),
             ic_id: Default::default(),
+            im_ready: false,
+            creating_ic: false,
             connected: false,
+            focused: false,
+            ic_focused: false,
+            spot_location: None,
             window: Default::default(),
             last_callback_event: None,
         }
@@ -46,23 +56,55 @@ impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler 
         input_method_id: u16,
         _attributes: AHashMap<AttributeName, Vec<u8>>,
     ) -> Result<(), ClientError> {
-        let ic_attributes = client
+        self.im_ready = true;
+        if !self.focused || self.connected || self.creating_ic {
+            return Ok(());
+        }
+
+        let mut ic_attributes = client
             .build_ic_attributes()
             .push(AttributeName::InputStyle, InputStyle::PREEDIT_CALLBACKS)
             .push(AttributeName::ClientWindow, self.window)
-            .push(AttributeName::FocusWindow, self.window)
-            .build();
-        client.create_ic(input_method_id, ic_attributes)
+            .push(AttributeName::FocusWindow, self.window);
+        if let Some((x, y)) = self.spot_location {
+            ic_attributes = ic_attributes.nested_list(AttributeName::PreeditAttributes, |b| {
+                b.push(AttributeName::SpotLocation, xim::Point { x, y });
+            });
+        }
+
+        self.creating_ic = true;
+        if let Err(error) = client.create_ic(input_method_id, ic_attributes.build()) {
+            self.creating_ic = false;
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn handle_create_ic(
         &mut self,
-        _client: &mut C,
-        _input_method_id: u16,
+        client: &mut C,
+        input_method_id: u16,
         input_context_id: u16,
     ) -> Result<(), ClientError> {
+        self.creating_ic = false;
         self.connected = true;
+        self.ic_focused = false;
         self.ic_id = input_context_id;
+        if self.focused {
+            let mut ic_attributes = client
+                .build_ic_attributes()
+                .push(AttributeName::InputStyle, InputStyle::PREEDIT_CALLBACKS)
+                .push(AttributeName::ClientWindow, self.window)
+                .push(AttributeName::FocusWindow, self.window);
+            if let Some((x, y)) = self.spot_location {
+                ic_attributes = ic_attributes.nested_list(AttributeName::PreeditAttributes, |b| {
+                    b.push(AttributeName::SpotLocation, xim::Point { x, y });
+                });
+            }
+            client.set_ic_values(input_method_id, input_context_id, ic_attributes.build())?;
+            client.set_focus(input_method_id, input_context_id)?;
+            self.ic_focused = true;
+        }
         Ok(())
     }
 

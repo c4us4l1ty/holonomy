@@ -1,3 +1,5 @@
+mod network_boundary;
+
 use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler,
@@ -391,7 +393,21 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        self.preview_bounds_for_range(range_utf16)
+        let bounds = self.preview_bounds_for_range(range_utf16.clone());
+        if std::env::var_os("HOLONOMY_NATIVE_XIM_SMOKE").is_some() {
+            if let Some(bounds) = bounds.as_ref() {
+                println!(
+                    "HOLONOMY_NATIVE_IME_BOUNDS range={}..{} x={} y={} width={} height={}",
+                    range_utf16.start,
+                    range_utf16.end,
+                    u32::from(bounds.origin.x),
+                    u32::from(bounds.origin.y),
+                    u32::from(bounds.size.width),
+                    u32::from(bounds.size.height)
+                );
+            }
+        }
+        bounds
     }
 
     fn selection_bounds_for_range(
@@ -1216,6 +1232,13 @@ mod tests {
 }
 
 fn main() {
+    if let Err(error) = network_boundary::require_isolated_network() {
+        eprintln!(
+            "FAIL: refusing to start the Holonomy shell without runtime network denial: {error}. Launch it through scripts/run_in_network_namespace.sh."
+        );
+        std::process::exit(1);
+    }
+
     let platform = gpui_linux::current_platform(false);
     Application::with_platform(platform).run(|cx: &mut App| {
         let native_input_smoke = std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some();

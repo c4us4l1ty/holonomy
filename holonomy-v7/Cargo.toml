@@ -1,8 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/text-window", "crates/gpui-core-check"]
+members = ["crates/text-window", "crates/gpui-core-check", "vendor/xim-ctext"]
 default-members = ["crates/text-window"]
 exclude = ["vendor/zed/crates"]
+
+# zed-xim 0.4.0-zed pins a published xim-ctext 0.3.0 that lacks the Chinese
+# COMPOUND_TEXT decoders present in upstream's 0.3.0 source revision. Patch it
+# locally so IBus/libpinyin can deliver marked preedit and commits.
+[patch.crates-io]
+xim-ctext = { path = "vendor/xim-ctext" }
 
 [workspace.package]
 version = "0.1.0"
