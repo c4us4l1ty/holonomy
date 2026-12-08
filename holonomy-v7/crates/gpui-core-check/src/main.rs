@@ -59,6 +59,23 @@ fn apply_delete_key(draft: &mut MarkdownDraft, key: &str) -> Result<bool, DraftE
     Ok(true)
 }
 
+fn apply_enter_key(draft: &mut MarkdownDraft, key: &str) -> Result<bool, DraftError> {
+    if key != "enter" || draft.marked_range_utf16().is_some() {
+        return Ok(false);
+    }
+
+    let text_length = draft.as_markdown().encode_utf16().count();
+    let (editable_range, _) =
+        draft.text_for_utf16_range(0..text_length, MAX_NATIVE_TEXT_QUERY_BYTES)?;
+    let selection = draft.selection_utf16();
+    if selection.end <= editable_range.end
+        && check_preview_edit_size(draft, selection.clone(), "\n").is_ok()
+    {
+        draft.replace_utf16_range(selection, "\n")?;
+    }
+    Ok(true)
+}
+
 fn accessibility_preview_value(draft: &MarkdownDraft) -> String {
     let source_len = draft.as_markdown().encode_utf16().count();
     draft
@@ -371,6 +388,15 @@ impl EntityInputHandler for OfflineShell {
         {
             if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
                 println!("HOLONOMY_NATIVE_TEXT={}", self.draft.as_markdown());
+                if text.contains('\n') {
+                    let selection = self.draft.selection_utf16();
+                    println!(
+                        "HOLONOMY_NATIVE_NEWLINE source={:?} selection={}..{}",
+                        self.draft.as_markdown(),
+                        selection.start,
+                        selection.end
+                    );
+                }
             }
             window.notify_text_input_changed(&self.focus_handle);
             window.notify_text_selection_changed(&self.focus_handle);
@@ -747,12 +773,21 @@ fn workspace(
                                                 false
                                             });
                                     }
+                                    if !handled {
+                                        handled = apply_enter_key(&mut shell.draft, key)
+                                            .unwrap_or_else(|error| {
+                                                eprintln!(
+                                                    "Failed to insert native newline: {error:?}"
+                                                );
+                                                true
+                                            });
+                                    }
                                     if handled {
                                         cx.notify();
                                     }
                                     (
                                         handled,
-                                        shell.draft.len_bytes() < previous_length,
+                                        shell.draft.len_bytes() != previous_length,
                                     )
                                 });
                                 if handled {
@@ -780,6 +815,20 @@ fn workspace(
                                             bounds.len(),
                                             head_x,
                                             head_y
+                                        );
+                                    }
+                                    if text_changed
+                                        && key == "enter"
+                                        && std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE")
+                                            .is_some()
+                                    {
+                                        let shell = keyboard_view.read(cx);
+                                        let selection = shell.draft.selection_utf16();
+                                        println!(
+                                            "HOLONOMY_NATIVE_NEWLINE source={:?} selection={}..{}",
+                                            shell.draft.as_markdown(),
+                                            selection.start,
+                                            selection.end
                                         );
                                     }
                                     if text_changed {
@@ -1322,6 +1371,77 @@ mod tests {
     }
 
     #[test]
+    fn enter_inserts_newlines_and_replaces_the_current_selection() {
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown("A🙂Z").unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft.set_selection_utf16(3..3).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let (source, selection, marked) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (
+                draft.as_markdown().to_owned(),
+                draft.selection_utf16(),
+                draft.marked_range_utf16(),
+            )
+        });
+        assert_eq!(source, "A🙂\nZ");
+        assert_eq!(selection, 4..4, "the caret follows the inserted LF");
+        assert_eq!(marked, None, "a plain Enter is not IME preedit");
+        let update = cx
+            .accessibility_tree_update()
+            .expect("Enter must update the editor accessibility value");
+        let input_value = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.value());
+        assert_eq!(input_value, Some("A🙂\nZ"));
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
+                shell
+                    .draft
+                    .set_selection_utf16_oriented(1..3, true)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let (source, selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (
+                draft.as_markdown().to_owned(),
+                draft.selection_utf16(),
+                draft.selection_reversed(),
+            )
+        });
+        assert_eq!(source, "A\nZ", "Enter replaces the selected emoji");
+        assert_eq!(selection, 2..2);
+        assert!(!reversed);
+    }
+
+    #[test]
     fn dispatched_deletion_keys_edit_graphemes_and_update_accessibility() {
         let mut app = TestAppContext::single();
         let text = "A🙂e\u{301}Z";
@@ -1388,6 +1508,30 @@ mod tests {
         assert_eq!(source, "A");
         assert_eq!(selection, 1..1);
         assert!(!reversed);
+    }
+
+    #[test]
+    fn enter_does_not_cross_or_extend_the_rendered_preview_edge() {
+        let visible = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
+        let mut draft = MarkdownDraft::from_markdown(&visible).unwrap();
+        draft
+            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap();
+        assert!(apply_enter_key(&mut draft, "enter").unwrap());
+        assert_eq!(draft.as_markdown(), visible);
+        assert_eq!(
+            draft.selection_utf16(),
+            MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES
+        );
+
+        let hidden = format!("{visible}Z");
+        let mut draft = MarkdownDraft::from_markdown(&hidden).unwrap();
+        draft
+            .set_selection_utf16(hidden.len()..hidden.len())
+            .unwrap();
+        assert!(apply_enter_key(&mut draft, "enter").unwrap());
+        assert_eq!(draft.as_markdown(), hidden);
+        assert_eq!(draft.selection_utf16(), hidden.len()..hidden.len());
     }
 
     #[test]

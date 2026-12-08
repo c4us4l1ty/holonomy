@@ -77,5 +77,8 @@ stage="committing XKB composition"
 xdotool key --clearmodifiers e
 stage="checking committed composition"
 wait_for_marker 'HOLONOMY_NATIVE_TEXT=A🙂qéZ'
+stage="inserting an LF with the native Return key"
+xdotool key --clearmodifiers Return
+wait_for_marker 'HOLONOMY_NATIVE_NEWLINE source="A🙂qé\nZ" selection=6..6'
 
-echo "PASS: X11 key/pointer/compose events exercised caret, forward/reversed drag selection, Unicode replacement, preedit, and commit"
+echo "PASS: X11 key/pointer/compose events exercised caret, forward/reversed drag selection, Unicode replacement, IME preedit/commit, and Enter/newline"
