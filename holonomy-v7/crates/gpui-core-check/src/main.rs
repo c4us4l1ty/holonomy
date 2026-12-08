@@ -4,8 +4,8 @@ use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, DispatchPhase, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, FontWeight, IntoElement, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render, Role, StyledText, TextLayout, UTF16Selection, Window,
-    WindowOptions, canvas, div, px, rgb,
+    MouseUpEvent, Pixels, Render, Role, ScrollHandle, StyledText, TextLayout, UTF16Selection,
+    Window, WindowOptions, canvas, div, px, rgb,
 };
 use holonomy_v7_text_window::{DraftError, MarkdownDraft};
 use std::ops::Range;
@@ -78,6 +78,7 @@ struct OfflineShell {
     draft: MarkdownDraft,
     focus_handle: FocusHandle,
     preview_layout: TextLayout,
+    preview_scroll_handle: ScrollHandle,
     selection_drag_anchor_utf16: Option<usize>,
 }
 
@@ -578,6 +579,7 @@ impl Render for OfflineShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let focus_handle = self.focus_handle.clone();
+        let preview_scroll_handle = self.preview_scroll_handle.clone();
         let source = accessibility_preview_value(&self.draft);
         let selection = self.draft.selection_utf16();
         let selection_reversed = self.draft.selection_reversed();
@@ -593,6 +595,7 @@ impl Render for OfflineShell {
             .child(div().flex_1().flex().child(sidebar()).child(workspace(
                 view,
                 focus_handle,
+                preview_scroll_handle,
                 source,
                 rendered_source,
                 selection,
@@ -814,6 +817,7 @@ fn formatting_toolbar(view: Entity<OfflineShell>, focus_handle: FocusHandle) -> 
 fn workspace(
     view: Entity<OfflineShell>,
     focus_handle: FocusHandle,
+    preview_scroll_handle: ScrollHandle,
     source: String,
     rendered_source: StyledText,
     selection: Range<usize>,
@@ -1060,13 +1064,23 @@ fn workspace(
                         })
                         .w_full()
                         .min_h(px(220.))
+                        .max_h(px(360.))
                         .p_4()
                         .bg(rgb(SURFACE))
                         .border_1()
                         .border_color(rgb(LINE))
                         .text_size(px(14.))
                         .text_color(rgb(TEXT))
-                        .child(rendered_source)
+                        .child(
+                            div()
+                                .id("markdown-source-preview-scroll")
+                                .w_full()
+                                .min_h(px(188.))
+                                .max_h(px(328.))
+                                .overflow_y_scroll()
+                                .track_scroll(&preview_scroll_handle)
+                                .child(rendered_source),
+                        )
                         .child(div().absolute().inset_0().child(canvas(
                             |_, _, _| {},
                             move |bounds, _, window, cx| {
@@ -1278,12 +1292,70 @@ mod tests {
     }
 
     #[test]
+    fn bounded_source_preview_scrolls_and_hit_testing_tracks_scrolled_text() {
+        let mut app = TestAppContext::single();
+        let source = "line\n".repeat(1000);
+        let (view, cx) = app.add_window_view(move |_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown(&source).unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            selection_drag_anchor_utf16: None,
+        });
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.run_until_parked();
+
+        let (scroll_handle, scroll_bounds) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.preview_scroll_handle.clone(),
+                shell.preview_scroll_handle.bounds(),
+            )
+        });
+        assert!(
+            scroll_handle.max_offset().y > px(0.),
+            "a 4 KiB preview with many lines must have a scrollable viewport"
+        );
+
+        let scroll_point = point(
+            scroll_bounds.origin.x + px(20.),
+            scroll_bounds.origin.y + px(20.),
+        );
+        cx.simulate_scroll(scroll_point, point(px(0.), px(-160.)));
+        cx.run_until_parked();
+        assert!(scroll_handle.offset().y < px(0.));
+
+        let click_point = cx.update(|_, app| {
+            view.read(app)
+                .preview_layout
+                .position_for_index(102)
+                .expect("the scrolled source index must be laid out")
+        });
+        let viewport = scroll_handle.bounds();
+        assert!(click_point.y >= viewport.top() && click_point.y <= viewport.bottom());
+        assert_eq!(
+            cx.update(|_, app| view.read(app).preview_index_for_point(click_point)),
+            Some(102),
+            "point-to-index mapping must include the current scroll offset"
+        );
+
+        cx.simulate_mouse_down(click_point, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(click_point, MouseButton::Left, gpui::Modifiers::none());
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.selection_utf16()),
+            102..102,
+            "clicking scrolled source must place the native UTF-16 caret"
+        );
+    }
+
+    #[test]
     fn accessibility_tree_updates_value_focus_and_reversed_text_selection() {
         let mut app = TestAppContext::single();
         let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
             draft: MarkdownDraft::from_markdown("A🙂é").unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
             selection_drag_anchor_utf16: None,
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -1405,6 +1477,7 @@ mod tests {
             draft: MarkdownDraft::from_markdown(text).unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
             selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
@@ -1486,6 +1559,7 @@ mod tests {
             draft: MarkdownDraft::from_markdown(text).unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
             selection_drag_anchor_utf16: None,
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -1570,6 +1644,7 @@ mod tests {
             draft: MarkdownDraft::from_markdown("A🙂Z").unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
             selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
@@ -1683,6 +1758,7 @@ mod tests {
             draft: MarkdownDraft::from_markdown("A🙂Z").unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
             selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
@@ -1777,6 +1853,7 @@ mod tests {
             draft: MarkdownDraft::from_markdown("A🙂Z").unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
             selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
@@ -1863,6 +1940,7 @@ mod tests {
             draft: MarkdownDraft::from_markdown(text).unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
             selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
@@ -2200,6 +2278,7 @@ fn main() {
                         draft,
                         focus_handle: cx.focus_handle(),
                         preview_layout: TextLayout::default(),
+                        preview_scroll_handle: ScrollHandle::new(),
                         selection_drag_anchor_utf16: None,
                     }
                 })
