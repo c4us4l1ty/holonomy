@@ -409,10 +409,7 @@ impl MarkdownDraft {
         };
 
         if composition.undoable {
-            let reserved_bytes = composition
-                .removed
-                .len()
-                .saturating_add(replacement.len());
+            let reserved_bytes = composition.removed.len().saturating_add(replacement.len());
             if self.reserve_composition_payload(reserved_bytes) {
                 composition.reserved_bytes = reserved_bytes;
             } else {
@@ -576,10 +573,7 @@ impl MarkdownDraft {
             return false;
         }
         while self.history.undo.len() + self.history.redo.len() >= MAX_UNDO_HISTORY_ENTRIES
-            || self
-                .history_payload_bytes()
-                .saturating_add(desired_bytes)
-                > MAX_UNDO_HISTORY_BYTES
+            || self.history_payload_bytes().saturating_add(desired_bytes) > MAX_UNDO_HISTORY_BYTES
         {
             if self.history.undo.pop_front().is_none() {
                 return false;
@@ -596,10 +590,7 @@ impl MarkdownDraft {
             return;
         }
         while self.history.undo.len() >= MAX_UNDO_HISTORY_ENTRIES
-            || self
-                .history_payload_bytes()
-                .saturating_add(payload_bytes)
-                > MAX_UNDO_HISTORY_BYTES
+            || self.history_payload_bytes().saturating_add(payload_bytes) > MAX_UNDO_HISTORY_BYTES
         {
             if self.history.undo.pop_front().is_none() {
                 self.history.undo.clear();
@@ -1219,13 +1210,15 @@ mod tests {
         assert!(!draft.can_undo());
         assert!(draft.history.undo.is_empty());
 
-        draft
-            .replace_and_mark_utf16_range(1..1, "x", 1..1)
-            .unwrap();
+        draft.replace_and_mark_utf16_range(1..1, "x", 1..1).unwrap();
         assert!(draft.can_undo());
         draft.replace_utf16_range(2..2, "").unwrap();
         assert_eq!(draft.marked_range_utf16(), None);
-        assert_eq!(draft.history.undo.len(), 1, "the no-op adds no second record");
+        assert_eq!(
+            draft.history.undo.len(),
+            1,
+            "the no-op adds no second record"
+        );
         assert!(draft.undo());
         assert_eq!(draft.as_markdown(), "abc");
     }
@@ -1270,7 +1263,11 @@ mod tests {
         draft.replace_utf16_range(1..5, "仮名").unwrap();
         assert_eq!(draft.as_markdown(), "A仮名Z");
         assert_eq!(draft.marked_range_utf16(), None);
-        assert_eq!(draft.history.undo.len(), 1, "the IME session is one edit group");
+        assert_eq!(
+            draft.history.undo.len(),
+            1,
+            "the IME session is one edit group"
+        );
 
         assert!(draft.undo());
         assert_eq!(draft.as_markdown(), "A🙂Z");
@@ -1293,7 +1290,10 @@ mod tests {
         assert!(draft.history_payload_bytes() <= MAX_UNDO_HISTORY_BYTES);
         assert_eq!(draft.history.undo.len(), 1, "the oldest record is evicted");
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), format!("{first_half}{}", "a".repeat(half)));
+        assert_eq!(
+            draft.as_markdown(),
+            format!("{first_half}{}", "a".repeat(half))
+        );
         assert!(!draft.undo(), "an evicted operation cannot be undone");
         assert!(draft.redo());
         assert_eq!(draft.as_markdown(), format!("{first_half}{second_half}"));
