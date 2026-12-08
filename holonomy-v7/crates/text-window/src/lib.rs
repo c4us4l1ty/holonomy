@@ -182,6 +182,44 @@ impl MarkdownDraft {
         self.set_selection_bytes(anchor.min(target)..anchor.max(target), target < anchor);
     }
 
+    /// Return the UTF-16 range removed by a Backspace (`backward = true`) or
+    /// Delete (`backward = false`) operation.
+    ///
+    /// A non-empty selection is removed in either direction. A collapsed caret
+    /// deletes one whole extended grapheme cluster; if a native selection lands
+    /// inside a grapheme, that entire cluster is returned rather than splitting
+    /// a combining sequence or CRLF newline.
+    pub fn grapheme_deletion_range_utf16(&self, backward: bool) -> Range<usize> {
+        let byte_range = if self.selection.is_empty() {
+            grapheme_deletion_range(&self.source, self.selection_head_byte(), backward)
+        } else {
+            let selection = self
+                .utf16_range_to_bytes(self.selection_utf16())
+                .expect("draft selection is a valid UTF-16 range");
+            expand_to_grapheme_boundaries(&self.source, selection)
+        };
+        self.byte_range_to_utf16(byte_range)
+            .expect("grapheme deletion range is UTF-8 aligned")
+    }
+
+    /// Delete the selection or the preceding grapheme cluster.
+    pub fn delete_backward(&mut self) -> Result<(), DraftError> {
+        self.delete_grapheme(true)
+    }
+
+    /// Delete the selection or the following grapheme cluster.
+    pub fn delete_forward(&mut self) -> Result<(), DraftError> {
+        self.delete_grapheme(false)
+    }
+
+    fn delete_grapheme(&mut self, backward: bool) -> Result<(), DraftError> {
+        let range = self.grapheme_deletion_range_utf16(backward);
+        if range.is_empty() {
+            return Ok(());
+        }
+        self.replace_utf16_range(range, "")
+    }
+
     /// Borrow at most `max_bytes` from a requested native UTF-16 range.
     ///
     /// Returns the actual UTF-16 range alongside the borrowed text. The caller
@@ -335,6 +373,44 @@ fn adjacent_grapheme_boundary(text: &str, byte_offset: usize, forward: bool) -> 
             .max()
             .unwrap_or(0)
     }
+}
+
+fn grapheme_deletion_range(text: &str, byte_offset: usize, backward: bool) -> Range<usize> {
+    let mut previous = byte_offset..byte_offset;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let end = start + grapheme.len();
+        if byte_offset > start && byte_offset < end {
+            return start..end;
+        }
+        if backward {
+            if byte_offset < end {
+                return previous;
+            }
+            previous = start..end;
+        } else if byte_offset <= start {
+            return start..end;
+        }
+    }
+
+    if backward {
+        previous
+    } else {
+        text.len()..text.len()
+    }
+}
+
+fn expand_to_grapheme_boundaries(text: &str, range: Range<usize>) -> Range<usize> {
+    let mut expanded = range;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let end = start + grapheme.len();
+        if expanded.start > start && expanded.start < end {
+            expanded.start = start;
+        }
+        if expanded.end > start && expanded.end < end {
+            expanded.end = end;
+        }
+    }
+    expanded
 }
 
 fn line_bounds(text: &str, byte_offset: usize) -> (usize, usize) {
@@ -620,6 +696,79 @@ mod tests {
         draft.move_selection_by_grapheme(true, false);
         assert_eq!(draft.selection_utf16(), 6..6);
         assert!(!draft.selection_reversed());
+    }
+
+    #[test]
+    fn backward_and_forward_deletion_remove_whole_graphemes_and_selections() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂e\u{301}Z").unwrap();
+        draft.set_selection_utf16(5..5).unwrap();
+        assert_eq!(draft.grapheme_deletion_range_utf16(true), 3..5);
+        draft.delete_backward().unwrap();
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.selection_utf16(), 3..3);
+
+        assert_eq!(draft.grapheme_deletion_range_utf16(false), 3..4);
+        draft.delete_forward().unwrap();
+        assert_eq!(draft.as_markdown(), "A🙂");
+        assert_eq!(draft.selection_utf16(), 3..3);
+
+        draft
+            .set_selection_utf16_oriented(1..3, true)
+            .unwrap();
+        assert_eq!(draft.grapheme_deletion_range_utf16(true), 1..3);
+        assert_eq!(draft.grapheme_deletion_range_utf16(false), 1..3);
+        draft.delete_forward().unwrap();
+        assert_eq!(draft.as_markdown(), "A");
+        assert_eq!(draft.selection_utf16(), 1..1);
+        assert!(!draft.selection_reversed());
+
+        draft.delete_backward().unwrap();
+        assert_eq!(draft.as_markdown(), "");
+        assert_eq!(draft.selection_utf16(), 0..0);
+        draft.delete_backward().unwrap();
+        draft.delete_forward().unwrap();
+        assert_eq!(draft.as_markdown(), "");
+        assert_eq!(draft.selection_utf16(), 0..0);
+    }
+
+    #[test]
+    fn deletion_inside_a_grapheme_or_crlf_removes_the_complete_cluster() {
+        let mut combining = MarkdownDraft::from_markdown("e\u{301}X").unwrap();
+        combining.set_selection_utf16(1..1).unwrap();
+        assert_eq!(combining.grapheme_deletion_range_utf16(true), 0..2);
+        assert_eq!(combining.grapheme_deletion_range_utf16(false), 0..2);
+        combining.delete_backward().unwrap();
+        assert_eq!(combining.as_markdown(), "X");
+        assert_eq!(combining.selection_utf16(), 0..0);
+
+        let mut crlf = MarkdownDraft::from_markdown("a\r\nb").unwrap();
+        crlf.set_selection_utf16(1..1).unwrap();
+        assert_eq!(crlf.grapheme_deletion_range_utf16(false), 1..3);
+        crlf.delete_forward().unwrap();
+        assert_eq!(crlf.as_markdown(), "ab");
+        assert_eq!(crlf.selection_utf16(), 1..1);
+
+        let mut partial_grapheme_selection = MarkdownDraft::from_markdown("e\u{301}X").unwrap();
+        partial_grapheme_selection
+            .set_selection_utf16(1..2)
+            .unwrap();
+        assert_eq!(
+            partial_grapheme_selection.grapheme_deletion_range_utf16(false),
+            0..2
+        );
+        partial_grapheme_selection.delete_forward().unwrap();
+        assert_eq!(partial_grapheme_selection.as_markdown(), "X");
+
+        let mut partial_crlf_selection = MarkdownDraft::from_markdown("a\r\nb").unwrap();
+        partial_crlf_selection
+            .set_selection_utf16(1..2)
+            .unwrap();
+        assert_eq!(
+            partial_crlf_selection.grapheme_deletion_range_utf16(false),
+            1..3
+        );
+        partial_crlf_selection.delete_backward().unwrap();
+        assert_eq!(partial_crlf_selection.as_markdown(), "ab");
     }
 
     #[test]

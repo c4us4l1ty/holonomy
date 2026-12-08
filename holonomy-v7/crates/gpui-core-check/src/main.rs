@@ -36,6 +36,27 @@ fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> b
     true
 }
 
+fn delete_native_text(draft: &mut MarkdownDraft, backward: bool) -> Result<(), DraftError> {
+    let text_length = draft.as_markdown().encode_utf16().count();
+    let (editable_range, _) =
+        draft.text_for_utf16_range(0..text_length, MAX_NATIVE_TEXT_QUERY_BYTES)?;
+    let deletion_range = draft.grapheme_deletion_range_utf16(backward);
+    if deletion_range.is_empty() || deletion_range.end > editable_range.end {
+        return Ok(());
+    }
+    draft.replace_utf16_range(deletion_range, "")
+}
+
+fn apply_delete_key(draft: &mut MarkdownDraft, key: &str) -> Result<bool, DraftError> {
+    let backward = match key {
+        "backspace" => true,
+        "delete" => false,
+        _ => return Ok(false),
+    };
+    delete_native_text(draft, backward)?;
+    Ok(true)
+}
+
 fn accessibility_preview_value(draft: &MarkdownDraft) -> String {
     let source_len = draft.as_markdown().encode_utf16().count();
     draft
@@ -708,18 +729,31 @@ fn workspace(
                                     return;
                                 }
                                 let key = stroke.key.as_str();
-                                let changed = keyboard_view.update(cx, |shell, cx| {
-                                    let handled = apply_navigation_key(
+                                let (handled, text_changed) = keyboard_view.update(cx, |shell, cx| {
+                                    let previous_length = shell.draft.len_bytes();
+                                    let mut handled = apply_navigation_key(
                                         &mut shell.draft,
                                         key,
                                         modifiers.shift,
                                     );
+                                    if !handled {
+                                        handled = apply_delete_key(&mut shell.draft, key)
+                                            .unwrap_or_else(|error| {
+                                                eprintln!(
+                                                    "Failed to apply native text deletion: {error:?}"
+                                                );
+                                                false
+                                            });
+                                    }
                                     if handled {
                                         cx.notify();
                                     }
-                                    handled
+                                    (
+                                        handled,
+                                        shell.draft.len_bytes() < previous_length,
+                                    )
                                 });
-                                if changed {
+                                if handled {
                                     if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
                                         let shell = keyboard_view.read(cx);
                                         let selection = shell.draft.selection_utf16();
@@ -733,6 +767,9 @@ fn workspace(
                                             reversed,
                                             bounds.len()
                                         );
+                                    }
+                                    if text_changed {
+                                        window.notify_text_input_changed(&keyboard_focus);
                                     }
                                     window.notify_text_selection_changed(&keyboard_focus);
                                     cx.stop_propagation();
@@ -1094,6 +1131,93 @@ mod tests {
             .expect("TextInput must expose the extended line selection");
         assert_eq!(selection.anchor.character_index, 0);
         assert_eq!(selection.focus.character_index, 5);
+    }
+
+    #[test]
+    fn dispatched_deletion_keys_edit_graphemes_and_update_accessibility() {
+        let mut app = TestAppContext::single();
+        let text = "A🙂e\u{301}Z";
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown(text).unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft.set_selection_utf16(5..5).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        let (source, selection) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.as_markdown().to_owned(), draft.selection_utf16())
+        });
+        assert_eq!(source, "A🙂Z");
+        assert_eq!(selection, 3..3);
+        let update = cx
+            .accessibility_tree_update()
+            .expect("Backspace must emit an updated accessibility tree");
+        let input_value = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.value());
+        assert_eq!(input_value, Some("A🙂Z"));
+
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        let source = cx.update(|_, app| view.read(app).draft.as_markdown().to_owned());
+        assert_eq!(source, "A🙂");
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell
+                    .draft
+                    .set_selection_utf16_oriented(1..3, true)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        let (source, selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (
+                draft.as_markdown().to_owned(),
+                draft.selection_utf16(),
+                draft.selection_reversed(),
+            )
+        });
+        assert_eq!(source, "A");
+        assert_eq!(selection, 1..1);
+        assert!(!reversed);
+    }
+
+    #[test]
+    fn native_deletion_never_crosses_the_rendered_preview_edge() {
+        let hidden = format!("{}Z", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES));
+        let mut draft = MarkdownDraft::from_markdown(&hidden).unwrap();
+        draft
+            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap();
+        assert!(delete_native_text(&mut draft, false).is_ok());
+        assert_eq!(draft.as_markdown(), hidden);
+
+        let split_cluster = format!("{}e\u{301}Z", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
+        let mut draft = MarkdownDraft::from_markdown(&split_cluster).unwrap();
+        draft
+            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap();
+        assert!(delete_native_text(&mut draft, true).is_ok());
+        assert_eq!(draft.as_markdown(), split_cluster);
     }
 
     #[test]
