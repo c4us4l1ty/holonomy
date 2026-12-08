@@ -910,11 +910,7 @@ impl Render for OfflineShell {
                     let is_current = reveal_view.read(cx).last_preview_reveal.as_ref()
                         == Some(&expected_reveal_key);
                     if is_current
-                        && scroll_preview_caret_into_view(
-                            &layout,
-                            &scroll_handle,
-                            local_caret_byte,
-                        )
+                        && scroll_preview_caret_into_view(&layout, &scroll_handle, local_caret_byte)
                     {
                         window.refresh();
                     }
