@@ -61,7 +61,7 @@ fn apply_format_action(
 ) -> Result<bool, DraftError> {
     match action {
         FormatAction::Bold => draft.surround_selection("**", "**"),
-        FormatAction::Italic => draft.surround_selection("*", "*"),
+        FormatAction::Italic => draft.surround_selection("_", "_"),
     }
 }
 
