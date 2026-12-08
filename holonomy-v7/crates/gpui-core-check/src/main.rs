@@ -1807,16 +1807,15 @@ mod tests {
         assert_eq!(draft.marked_range_utf16(), Some(1..5));
         assert_eq!(draft.selection_utf16(), 3..5);
         draft.unmark_text();
-        assert_eq!(
-            draft.history.undo.len(),
-            2,
-            "the prior replacement and composition are distinct"
-        );
         assert!(draft.undo());
         assert_eq!(draft.as_markdown(), "AéZ");
         assert_eq!(draft.marked_range_utf16(), None);
         assert!(draft.undo());
         assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert!(
+            !draft.undo(),
+            "the replacement and composition are distinct groups"
+        );
     }
 
     #[test]
@@ -1838,16 +1837,12 @@ mod tests {
         assert_eq!(draft.as_markdown(), "A🙂Z仮名");
         assert_eq!(draft.marked_range_utf16(), None);
         assert_eq!(draft.selection_utf16(), 6..6);
-        assert_eq!(
-            draft.history.undo.len(),
-            1,
-            "all IME updates form one edit group"
-        );
 
         assert!(draft.undo());
         assert_eq!(draft.as_markdown(), "A🙂Z");
         assert_eq!(draft.marked_range_utf16(), None);
         assert_eq!(draft.selection_utf16(), 4..4);
+        assert!(!draft.undo(), "all IME updates form one edit group");
         assert!(draft.redo());
         assert_eq!(draft.as_markdown(), "A🙂Z仮名");
         assert_eq!(draft.marked_range_utf16(), None);
