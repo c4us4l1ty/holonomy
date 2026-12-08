@@ -1225,11 +1225,7 @@ mod tests {
                 layout.position_for_index("A🙂e\u{301}".len()).unwrap(),
             )
         });
-        cx.simulate_mouse_down(
-            after_a,
-            MouseButton::Left,
-            gpui::Modifiers::none(),
-        );
+        cx.simulate_mouse_down(after_a, MouseButton::Left, gpui::Modifiers::none());
         cx.simulate_mouse_move(
             after_e_combining,
             Some(MouseButton::Left),
@@ -1263,11 +1259,7 @@ mod tests {
             MouseButton::Left,
             gpui::Modifiers::none(),
         );
-        cx.simulate_mouse_move(
-            after_a,
-            Some(MouseButton::Left),
-            gpui::Modifiers::none(),
-        );
+        cx.simulate_mouse_move(after_a, Some(MouseButton::Left), gpui::Modifiers::none());
         let (selection, reversed) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
             (draft.selection_utf16(), draft.selection_reversed())
