@@ -4,8 +4,8 @@ use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, DispatchPhase, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, FontWeight, IntoElement, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render, Role, StyledText, TextLayout, UTF16Selection, Window,
-    WindowOptions, canvas, div, px, rgb,
+    MouseUpEvent, Pixels, Render, Role, ScrollHandle, StyledText, TextLayout, UTF16Selection,
+    Window, WindowOptions, canvas, div, px, rgb,
 };
 use holonomy_v7_text_window::{DraftError, MarkdownDraft};
 use std::ops::Range;
@@ -30,6 +30,146 @@ enum HistoryAction {
 enum FormatAction {
     Bold,
     Italic,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PreviewWindow {
+    bytes: Range<usize>,
+    utf16: Range<usize>,
+}
+
+impl Default for PreviewWindow {
+    fn default() -> Self {
+        Self {
+            bytes: 0..0,
+            utf16: 0..0,
+        }
+    }
+}
+
+impl PreviewWindow {
+    fn from_start(draft: &MarkdownDraft, start_byte: usize) -> Result<Self, DraftError> {
+        let source = draft.as_markdown();
+        if start_byte > source.len() {
+            return Err(DraftError::RangeOutOfBounds);
+        }
+
+        let mut start = start_byte;
+        while !source.is_char_boundary(start) {
+            start -= 1;
+        }
+        let limit = start
+            .saturating_add(MAX_NATIVE_TEXT_QUERY_BYTES)
+            .min(source.len());
+        let mut end = limit;
+        while !source.is_char_boundary(end) {
+            end -= 1;
+        }
+        let bytes = start..end;
+        let utf16 = draft.byte_offset_to_utf16(start)?..draft.byte_offset_to_utf16(end)?;
+        Ok(Self { bytes, utf16 })
+    }
+
+    fn for_global_range(
+        draft: &MarkdownDraft,
+        range_utf16: Range<usize>,
+    ) -> Result<Self, DraftError> {
+        let range_bytes = draft.utf16_range_to_bytes(range_utf16.clone())?;
+        if range_bytes.len() > MAX_NATIVE_TEXT_QUERY_BYTES {
+            return Err(DraftError::ExceedsLimit);
+        }
+
+        let spare_bytes = MAX_NATIVE_TEXT_QUERY_BYTES - range_bytes.len();
+        let centered_start = range_bytes.start.saturating_sub(spare_bytes / 2);
+        for start in [
+            centered_start,
+            range_bytes.start,
+            range_bytes.end.saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES),
+        ] {
+            let window = Self::from_start(draft, start)?;
+            if window.contains_global_range(draft, range_utf16.clone()) {
+                return Ok(window);
+            }
+        }
+        Err(DraftError::ExceedsLimit)
+    }
+
+    fn text<'a>(&self, draft: &'a MarkdownDraft) -> &'a str {
+        draft
+            .as_markdown()
+            .get(self.bytes.clone())
+            .expect("preview window is always UTF-8 aligned")
+    }
+
+    fn global_utf16_range_to_local_bytes(
+        &self,
+        draft: &MarkdownDraft,
+        range_utf16: Range<usize>,
+    ) -> Option<Range<usize>> {
+        if range_utf16.start > range_utf16.end
+            || range_utf16.start < self.utf16.start
+            || range_utf16.end > self.utf16.end
+        {
+            return None;
+        }
+        let local_utf16 =
+            (range_utf16.start - self.utf16.start)..(range_utf16.end - self.utf16.start);
+        let preview = self.text(draft);
+        let start = local_utf16_offset_to_byte(preview, local_utf16.start, false)?;
+        let end = local_utf16_offset_to_byte(preview, local_utf16.end, true)?;
+        Some(start..end)
+    }
+
+    fn global_utf16_range_to_local_utf16(&self, range_utf16: Range<usize>) -> Option<Range<usize>> {
+        if range_utf16.start > range_utf16.end
+            || range_utf16.start < self.utf16.start
+            || range_utf16.end > self.utf16.end
+        {
+            return None;
+        }
+        Some((range_utf16.start - self.utf16.start)..(range_utf16.end - self.utf16.start))
+    }
+
+    fn local_byte_range_to_global_utf16(
+        &self,
+        draft: &MarkdownDraft,
+        range_bytes: Range<usize>,
+    ) -> Result<Range<usize>, DraftError> {
+        if range_bytes.start > range_bytes.end || range_bytes.end > self.bytes.len() {
+            return Err(DraftError::RangeOutOfBounds);
+        }
+        let preview = self.text(draft);
+        let selected = preview
+            .get(range_bytes.clone())
+            .ok_or(DraftError::NotCharBoundary)?;
+        let start = self.utf16.start + preview[..range_bytes.start].encode_utf16().count();
+        let end = start + selected.encode_utf16().count();
+        Ok(start..end)
+    }
+
+    fn contains_global_range(&self, draft: &MarkdownDraft, range: Range<usize>) -> bool {
+        self.global_utf16_range_to_local_bytes(draft, range)
+            .is_some()
+    }
+}
+
+fn local_utf16_offset_to_byte(text: &str, offset: usize, round_up: bool) -> Option<usize> {
+    let mut utf16_offset = 0;
+    for (byte, character) in text.char_indices() {
+        if offset == utf16_offset {
+            return Some(byte);
+        }
+        let next_utf16_offset = utf16_offset + character.len_utf16();
+        if offset < next_utf16_offset {
+            return Some(if round_up {
+                byte + character.len_utf8()
+            } else {
+                byte
+            });
+        }
+        utf16_offset = next_utf16_offset;
+    }
+    (offset == utf16_offset).then_some(text.len())
 }
 
 fn history_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<HistoryAction> {
@@ -57,6 +197,7 @@ fn format_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<Form
 
 fn apply_format_action(
     draft: &mut MarkdownDraft,
+    preview_window: &PreviewWindow,
     action: FormatAction,
 ) -> Result<bool, DraftError> {
     let (prefix, suffix) = match action {
@@ -64,13 +205,12 @@ fn apply_format_action(
         FormatAction::Italic => ("_", "_"),
     };
     let selection = draft.selection_utf16();
-    let selected_bytes = draft.utf16_range_to_bytes(selection.clone())?;
-    let replacement_len = prefix
-        .len()
-        .checked_add(selected_bytes.len())
-        .and_then(|length| length.checked_add(suffix.len()))
+    let selected_bytes = preview_window
+        .global_utf16_range_to_local_bytes(draft, selection)
         .ok_or(DraftError::ExceedsLimit)?;
-    check_preview_edit_size_for_len(draft, selection, replacement_len)?;
+    if selected_bytes.len() > MAX_NATIVE_TEXT_QUERY_BYTES {
+        return Err(DraftError::ExceedsLimit);
+    }
     draft.surround_selection(prefix, suffix)
 }
 
@@ -78,6 +218,9 @@ struct OfflineShell {
     draft: MarkdownDraft,
     focus_handle: FocusHandle,
     preview_layout: TextLayout,
+    preview_scroll_handle: ScrollHandle,
+    preview_window: PreviewWindow,
+    last_preview_reveal: Option<(usize, Range<usize>, String, (u32, u32))>,
     selection_drag_anchor_utf16: Option<usize>,
 }
 
@@ -92,40 +235,48 @@ fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> b
     true
 }
 
-fn delete_native_text(draft: &mut MarkdownDraft, backward: bool) -> Result<(), DraftError> {
-    let text_length = draft.as_markdown().encode_utf16().count();
-    let (editable_range, _) =
-        draft.text_for_utf16_range(0..text_length, MAX_NATIVE_TEXT_QUERY_BYTES)?;
+fn delete_native_text(
+    draft: &mut MarkdownDraft,
+    preview_window: &PreviewWindow,
+    backward: bool,
+) -> Result<(), DraftError> {
     let deletion_range = draft.grapheme_deletion_range_utf16(backward);
-    if deletion_range.is_empty() || deletion_range.end > editable_range.end {
+    if deletion_range.is_empty()
+        || preview_window
+            .global_utf16_range_to_local_bytes(draft, deletion_range.clone())
+            .is_none()
+    {
         return Ok(());
     }
     draft.replace_utf16_range(deletion_range, "")
 }
 
-fn apply_delete_key(draft: &mut MarkdownDraft, key: &str) -> Result<bool, DraftError> {
+fn apply_delete_key(
+    draft: &mut MarkdownDraft,
+    preview_window: &PreviewWindow,
+    key: &str,
+) -> Result<bool, DraftError> {
     let backward = match key {
         "backspace" => true,
         "delete" => false,
         _ => return Ok(false),
     };
-    delete_native_text(draft, backward)?;
+    delete_native_text(draft, preview_window, backward)?;
     Ok(true)
 }
 
-fn apply_enter_key(draft: &mut MarkdownDraft, key: &str) -> Result<(bool, bool), DraftError> {
+fn apply_enter_key(
+    draft: &mut MarkdownDraft,
+    preview_window: &PreviewWindow,
+    key: &str,
+) -> Result<(bool, bool), DraftError> {
     if key != "enter" || draft.marked_range_utf16().is_some() {
         return Ok((false, false));
     }
 
-    let text_length = draft.as_markdown().encode_utf16().count();
-    let (editable_range, _) =
-        draft.text_for_utf16_range(0..text_length, MAX_NATIVE_TEXT_QUERY_BYTES)?;
     let selection = draft.selection_utf16();
     let mut text_changed = false;
-    if selection.end <= editable_range.end
-        && check_preview_edit_size(draft, selection.clone(), "\n").is_ok()
-    {
+    if check_preview_edit_size(draft, preview_window, selection.clone(), "\n").is_ok() {
         let selected_bytes = draft.utf16_range_to_bytes(selection.clone())?;
         text_changed = &draft.as_markdown()[selected_bytes] != "\n";
         draft.replace_utf16_range(selection, "\n")?;
@@ -133,13 +284,8 @@ fn apply_enter_key(draft: &mut MarkdownDraft, key: &str) -> Result<(bool, bool),
     Ok((true, text_changed))
 }
 
-fn accessibility_preview_value(draft: &MarkdownDraft) -> String {
-    let source_len = draft.as_markdown().encode_utf16().count();
-    draft
-        .text_for_utf16_range(0..source_len, MAX_NATIVE_TEXT_QUERY_BYTES)
-        .expect("whole draft range is valid")
-        .1
-        .to_owned()
+fn accessibility_preview_value(draft: &MarkdownDraft, preview_window: &PreviewWindow) -> String {
+    preview_window.text(draft).to_owned()
 }
 
 fn utf16_offset_to_character_index(text: &str, offset: usize) -> Option<usize> {
@@ -174,34 +320,44 @@ fn accessibility_text_selection(
     ))
 }
 
-fn native_text_for_range(
+fn native_text_for_preview_window_range(
     draft: &MarkdownDraft,
+    preview_window: &PreviewWindow,
     range: Range<usize>,
 ) -> Result<(Range<usize>, String), DraftError> {
-    let (actual_range, text) = draft.text_for_utf16_range(range, MAX_NATIVE_TEXT_QUERY_BYTES)?;
+    if range.start > range.end
+        || range.end < preview_window.utf16.start
+        || range.start > preview_window.utf16.end
+    {
+        return Err(DraftError::RangeOutOfBounds);
+    }
+    let bounded_range =
+        range.start.max(preview_window.utf16.start)..range.end.min(preview_window.utf16.end);
+    let local_range = preview_window
+        .global_utf16_range_to_local_bytes(draft, bounded_range)
+        .ok_or(DraftError::RangeOutOfBounds)?;
+    let text = preview_window
+        .text(draft)
+        .get(local_range.clone())
+        .ok_or(DraftError::NotCharBoundary)?;
+    let actual_range = preview_window.local_byte_range_to_global_utf16(draft, local_range)?;
+    if text.len() > MAX_NATIVE_TEXT_QUERY_BYTES {
+        return Err(DraftError::ExceedsLimit);
+    }
     Ok((actual_range, text.to_owned()))
 }
 
 fn check_preview_edit_size(
     draft: &MarkdownDraft,
+    preview_window: &PreviewWindow,
     range: Range<usize>,
     replacement: &str,
 ) -> Result<(), DraftError> {
-    check_preview_edit_size_for_len(draft, range, replacement.len())
-}
-
-fn check_preview_edit_size_for_len(
-    draft: &MarkdownDraft,
-    range: Range<usize>,
-    replacement_len: usize,
-) -> Result<(), DraftError> {
-    let replaced = draft.utf16_range_to_bytes(range)?;
-    let final_bytes = draft
-        .len_bytes()
-        .checked_sub(replaced.len())
-        .and_then(|remaining| remaining.checked_add(replacement_len))
-        .ok_or(DraftError::ExceedsLimit)?;
-    if final_bytes > MAX_NATIVE_TEXT_QUERY_BYTES {
+    if preview_window
+        .global_utf16_range_to_local_bytes(draft, range)
+        .is_none()
+        || replacement.len() > MAX_NATIVE_TEXT_QUERY_BYTES
+    {
         return Err(DraftError::ExceedsLimit);
     }
     Ok(())
@@ -215,16 +371,18 @@ fn native_replacement_range(draft: &MarkdownDraft, range: Option<Range<usize>>) 
 
 fn replace_native_text(
     draft: &mut MarkdownDraft,
+    preview_window: &PreviewWindow,
     range: Option<Range<usize>>,
     text: &str,
 ) -> Result<(), DraftError> {
     let range = native_replacement_range(draft, range);
-    check_preview_edit_size(draft, range.clone(), text)?;
+    check_preview_edit_size(draft, preview_window, range.clone(), text)?;
     draft.replace_utf16_range(range, text)
 }
 
 fn replace_and_mark_native_text(
     draft: &mut MarkdownDraft,
+    preview_window: &PreviewWindow,
     range: Option<Range<usize>>,
     text: &str,
     selected_range: Option<Range<usize>>,
@@ -232,7 +390,7 @@ fn replace_and_mark_native_text(
     let range = native_replacement_range(draft, range);
     let selected_range =
         selected_range.unwrap_or_else(|| text.encode_utf16().count()..text.encode_utf16().count());
-    check_preview_edit_size(draft, range.clone(), text)?;
+    check_preview_edit_size(draft, preview_window, range.clone(), text)?;
     draft.replace_and_mark_utf16_range(range, text, selected_range)
 }
 
@@ -251,23 +409,22 @@ fn line_fragment_bounds(
 
 fn preview_byte_range(
     draft: &MarkdownDraft,
+    preview_window: &PreviewWindow,
     layout: &TextLayout,
     range_utf16: Range<usize>,
 ) -> Option<Range<usize>> {
     let preview = layout.text();
-    if range_utf16.end > preview.encode_utf16().count() {
-        return None;
-    }
-    let range_bytes = draft.utf16_range_to_bytes(range_utf16).ok()?;
+    let range_bytes = preview_window.global_utf16_range_to_local_bytes(draft, range_utf16)?;
     (range_bytes.end <= preview.len()).then_some(range_bytes)
 }
 
 fn preview_bounds_for_range(
     draft: &MarkdownDraft,
+    preview_window: &PreviewWindow,
     layout: &TextLayout,
     range_utf16: Range<usize>,
 ) -> Option<Vec<Bounds<Pixels>>> {
-    let range = preview_byte_range(draft, layout, range_utf16)?;
+    let range = preview_byte_range(draft, preview_window, layout, range_utf16)?;
     let text = layout.text();
     let line_height = layout.line_height();
     if text.is_empty() {
@@ -355,40 +512,165 @@ fn preview_bounds_for_range(
 
 fn preview_index_for_point(
     draft: &MarkdownDraft,
+    preview_window: &PreviewWindow,
     layout: &TextLayout,
     point: gpui::Point<Pixels>,
 ) -> Option<usize> {
     let preview = layout.text();
+    // GPUI treats a wrapped line's bottom edge as belonging to the previous row,
+    // and shaped glyph positions can land just before a byte boundary. Bias hit
+    // testing by one pixel so caret positions round-trip across rows and glyphs.
+    let point = gpui::point(point.x + px(1.), point.y + px(1.));
     let byte_offset = match layout.index_for_position(point) {
         Ok(index) | Err(index) => index.min(preview.len()),
     };
     if !preview.is_char_boundary(byte_offset) {
         return None;
     }
-    draft.byte_offset_to_utf16(byte_offset).ok()
+    preview_window
+        .local_byte_range_to_global_utf16(draft, byte_offset..byte_offset)
+        .ok()
+        .map(|range| range.start)
+}
+
+fn scroll_preview_caret_into_view(
+    layout: &TextLayout,
+    scroll_handle: &ScrollHandle,
+    byte_index: usize,
+) -> bool {
+    let Some(position) = layout.position_for_index(byte_index) else {
+        return false;
+    };
+    let viewport = scroll_handle.bounds();
+    if viewport.size.height <= px(0.) {
+        return false;
+    }
+
+    let caret_bottom = position.y + layout.line_height();
+    let adjustment = if position.y < viewport.top() {
+        viewport.top() - position.y
+    } else if caret_bottom > viewport.bottom() {
+        viewport.bottom() - caret_bottom
+    } else {
+        px(0.)
+    };
+    if adjustment == px(0.) {
+        return false;
+    }
+
+    let offset = scroll_handle.offset();
+    let new_y = (offset.y + adjustment)
+        .max(-scroll_handle.max_offset().y)
+        .min(px(0.));
+    if new_y == offset.y {
+        return false;
+    }
+
+    scroll_handle.set_offset(gpui::point(offset.x, new_y));
+    true
+}
+
+fn clamp_selection_to_preview_bytes(draft: &mut MarkdownDraft) -> Result<(), DraftError> {
+    let selection = draft.selection_bytes();
+    if selection.len() <= MAX_NATIVE_TEXT_QUERY_BYTES {
+        return Ok(());
+    }
+
+    let reversed = draft.selection_reversed();
+    let source = draft.as_markdown();
+    let (start, end) = if reversed {
+        let mut end = selection
+            .start
+            .saturating_add(MAX_NATIVE_TEXT_QUERY_BYTES)
+            .min(source.len());
+        while !source.is_char_boundary(end) {
+            end -= 1;
+        }
+        (selection.start, end)
+    } else {
+        let mut start = selection.end.saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
+        while !source.is_char_boundary(start) {
+            start += 1;
+        }
+        (start, selection.end)
+    };
+    let utf16 = draft.byte_offset_to_utf16(start)?..draft.byte_offset_to_utf16(end)?;
+    draft.set_selection_utf16_oriented(utf16, reversed)
 }
 
 impl OfflineShell {
+    fn refresh_preview_window(&mut self) {
+        if let Err(error) = clamp_selection_to_preview_bytes(&mut self.draft) {
+            eprintln!("Failed to bound preview selection: {error:?}");
+            return;
+        }
+
+        let previous = self.preview_window.clone();
+        let last_full_window_start = self
+            .draft
+            .len_bytes()
+            .saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
+        let start = previous.bytes.start.min(last_full_window_start);
+        let mut window = PreviewWindow::from_start(&self.draft, start)
+            .expect("preview window start remains inside the draft");
+        let selection = self.draft.selection_utf16();
+        let active_range = self
+            .draft
+            .marked_range_utf16()
+            .map(|marked| marked.start.min(selection.start)..marked.end.max(selection.end))
+            .unwrap_or(selection);
+        if !window.contains_global_range(&self.draft, active_range.clone()) {
+            window = PreviewWindow::for_global_range(&self.draft, active_range)
+                .expect("bounded selection and composition must fit in a preview window");
+        }
+        self.preview_window = window;
+        if self.preview_window.bytes != previous.bytes {
+            self.preview_scroll_handle
+                .set_offset(gpui::point(px(0.), px(0.)));
+        }
+    }
+
     fn preview_utf16_range(&self) -> Range<usize> {
-        0..self.preview_layout.text().encode_utf16().count()
+        self.preview_window.utf16.clone()
     }
 
     fn preview_byte_range(&self, range_utf16: Range<usize>) -> Option<Range<usize>> {
-        preview_byte_range(&self.draft, &self.preview_layout, range_utf16)
+        preview_byte_range(
+            &self.draft,
+            &self.preview_window,
+            &self.preview_layout,
+            range_utf16,
+        )
     }
 
     fn preview_bounds_for_range(&self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
-        preview_bounds_for_range(&self.draft, &self.preview_layout, range_utf16)?
-            .into_iter()
-            .next()
+        preview_bounds_for_range(
+            &self.draft,
+            &self.preview_window,
+            &self.preview_layout,
+            range_utf16,
+        )?
+        .into_iter()
+        .next()
     }
 
     fn preview_selection_bounds_for_range(&self, range_utf16: Range<usize>) -> Vec<Bounds<Pixels>> {
-        preview_bounds_for_range(&self.draft, &self.preview_layout, range_utf16).unwrap_or_default()
+        preview_bounds_for_range(
+            &self.draft,
+            &self.preview_window,
+            &self.preview_layout,
+            range_utf16,
+        )
+        .unwrap_or_default()
     }
 
     fn preview_index_for_point(&self, point: gpui::Point<Pixels>) -> Option<usize> {
-        preview_index_for_point(&self.draft, &self.preview_layout, point)
+        preview_index_for_point(
+            &self.draft,
+            &self.preview_window,
+            &self.preview_layout,
+            point,
+        )
     }
 }
 
@@ -400,12 +682,8 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let preview_end = self.preview_utf16_range().end;
-        if range.start > preview_end {
-            return None;
-        }
-        let bounded_range = range.start..range.end.min(preview_end);
-        let (actual, text) = native_text_for_range(&self.draft, bounded_range).ok()?;
+        let (actual, text) =
+            native_text_for_preview_window_range(&self.draft, &self.preview_window, range).ok()?;
         *adjusted_range = Some(actual);
         Some(text)
     }
@@ -449,8 +727,9 @@ impl EntityInputHandler for OfflineShell {
     ) {
         let range = native_replacement_range(&self.draft, range);
         if self.preview_byte_range(range.clone()).is_some()
-            && replace_native_text(&mut self.draft, Some(range), text).is_ok()
+            && replace_native_text(&mut self.draft, &self.preview_window, Some(range), text).is_ok()
         {
+            self.refresh_preview_window();
             if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
                 println!("HOLONOMY_NATIVE_TEXT={}", self.draft.as_markdown());
                 if text.contains('\n') {
@@ -481,12 +760,14 @@ impl EntityInputHandler for OfflineShell {
         if self.preview_byte_range(range.clone()).is_some()
             && replace_and_mark_native_text(
                 &mut self.draft,
+                &self.preview_window,
                 Some(range),
                 new_text,
                 new_selected_range,
             )
             .is_ok()
         {
+            self.refresh_preview_window();
             if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
                 println!(
                     "HOLONOMY_NATIVE_MARKED={} range={:?}",
@@ -549,11 +830,25 @@ impl EntityInputHandler for OfflineShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.preview_byte_range(range_utf16.clone()).is_some()
-            && self.draft.set_selection_utf16(range_utf16).is_ok()
+        let next_window = if self
+            .preview_window
+            .contains_global_range(&self.draft, range_utf16.clone())
         {
-            window.notify_text_selection_changed(&self.focus_handle);
-            cx.notify();
+            Some(self.preview_window.clone())
+        } else {
+            PreviewWindow::for_global_range(&self.draft, range_utf16.clone()).ok()
+        };
+        if let Some(next_window) = next_window {
+            if next_window.bytes != self.preview_window.bytes {
+                self.preview_scroll_handle
+                    .set_offset(gpui::point(px(0.), px(0.)));
+            }
+            self.preview_window = next_window;
+            if self.draft.set_selection_utf16(range_utf16).is_ok() {
+                self.refresh_preview_window();
+                window.notify_text_selection_changed(&self.focus_handle);
+                cx.notify();
+            }
         }
     }
 
@@ -575,14 +870,55 @@ impl EntityInputHandler for OfflineShell {
 }
 
 impl Render for OfflineShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_preview_window();
         let view = cx.entity();
         let focus_handle = self.focus_handle.clone();
-        let source = accessibility_preview_value(&self.draft);
-        let selection = self.draft.selection_utf16();
+        let preview_scroll_handle = self.preview_scroll_handle.clone();
+        let source = accessibility_preview_value(&self.draft, &self.preview_window);
+        let global_selection = self.draft.selection_utf16();
+        let selection = self
+            .preview_window
+            .global_utf16_range_to_local_utf16(global_selection)
+            .unwrap_or_default();
         let selection_reversed = self.draft.selection_reversed();
+        let caret_head = self.draft.selection_head_utf16();
+        // A resize can reflow the caret or shrink the viewport without changing
+        // source or selection, so include the window size in the reveal key.
+        let window_bounds = window.bounds();
+        let reveal_key = (
+            caret_head,
+            self.preview_window.bytes.clone(),
+            source.clone(),
+            (
+                u32::from(window_bounds.size.width),
+                u32::from(window_bounds.size.height),
+            ),
+        );
+        let reveal_caret = self.last_preview_reveal.as_ref() != Some(&reveal_key);
+        self.last_preview_reveal = Some(reveal_key.clone());
+        let local_caret_byte = self
+            .preview_window
+            .global_utf16_range_to_local_bytes(&self.draft, caret_head..caret_head)
+            .expect("the active caret is always inside the bounded preview")
+            .start;
         let rendered_source = StyledText::new(source.clone());
-        self.preview_layout = rendered_source.layout().clone();
+        let preview_layout = rendered_source.layout().clone();
+        self.preview_layout = preview_layout.clone();
+        if reveal_caret {
+            let layout = preview_layout.clone();
+            let scroll_handle = preview_scroll_handle.clone();
+            let reveal_view = view.clone();
+            window.on_next_frame(move |window, cx| {
+                let is_current =
+                    reveal_view.read(cx).last_preview_reveal.as_ref() == Some(&reveal_key);
+                if is_current
+                    && scroll_preview_caret_into_view(&layout, &scroll_handle, local_caret_byte)
+                {
+                    window.refresh();
+                }
+            });
+        }
         div()
             .size_full()
             .flex()
@@ -593,6 +929,7 @@ impl Render for OfflineShell {
             .child(div().flex_1().flex().child(sidebar()).child(workspace(
                 view,
                 focus_handle,
+                preview_scroll_handle,
                 source,
                 rendered_source,
                 selection,
@@ -749,9 +1086,10 @@ fn formatting_action_button(
         .cursor_pointer()
         .on_click(move |_, window, cx| {
             let changed = view.update(cx, |shell, cx| {
-                match apply_format_action(&mut shell.draft, action) {
+                match apply_format_action(&mut shell.draft, &shell.preview_window, action) {
                     Ok(changed) => {
                         if changed {
+                            shell.refresh_preview_window();
                             cx.notify();
                         }
                         changed
@@ -814,6 +1152,7 @@ fn formatting_toolbar(view: Entity<OfflineShell>, focus_handle: FocusHandle) -> 
 fn workspace(
     view: Entity<OfflineShell>,
     focus_handle: FocusHandle,
+    preview_scroll_handle: ScrollHandle,
     source: String,
     rendered_source: StyledText,
     selection: Range<usize>,
@@ -853,7 +1192,9 @@ fn workspace(
                         .role(Role::TextInput)
                         .accessibility_id("markdown-source-editor")
                         .aria_label("Markdown source editor")
-                        .aria_description("Edits the visible bounded Markdown source preview.")
+                        .aria_description(
+                            "Edits the visible 4 KiB window through the bounded Markdown draft.",
+                        )
                         .aria_value(source.clone())
                         .a11y_synthetic_children({
                             let text = source.clone();
@@ -904,6 +1245,7 @@ fn workspace(
                                             HistoryAction::Redo => shell.draft.redo(),
                                         };
                                         if changed {
+                                            shell.refresh_preview_window();
                                             cx.notify();
                                         }
                                         changed
@@ -917,9 +1259,14 @@ fn workspace(
                                 }
                                 if let Some(action) = format_action(key, modifiers, cx) {
                                     let text_changed = keyboard_view.update(cx, |shell, cx| {
-                                        match apply_format_action(&mut shell.draft, action) {
+                                        match apply_format_action(
+                                            &mut shell.draft,
+                                            &shell.preview_window,
+                                            action,
+                                        ) {
                                             Ok(changed) => {
                                                 if changed {
+                                                    shell.refresh_preview_window();
                                                     cx.notify();
                                                 }
                                                 changed
@@ -955,7 +1302,11 @@ fn workspace(
                                         modifiers.shift,
                                     );
                                     if !handled {
-                                        handled = apply_delete_key(&mut shell.draft, key)
+                                        handled = apply_delete_key(
+                                            &mut shell.draft,
+                                            &shell.preview_window,
+                                            key,
+                                        )
                                             .unwrap_or_else(|error| {
                                                 eprintln!(
                                                     "Failed to apply native text deletion: {error:?}"
@@ -965,7 +1316,11 @@ fn workspace(
                                         text_changed = shell.draft.len_bytes() != previous_length;
                                     }
                                     if !handled {
-                                        match apply_enter_key(&mut shell.draft, key) {
+                                        match apply_enter_key(
+                                            &mut shell.draft,
+                                            &shell.preview_window,
+                                            key,
+                                        ) {
                                             Ok((enter_handled, enter_changed)) => {
                                                 handled = enter_handled;
                                                 text_changed = enter_changed;
@@ -979,6 +1334,7 @@ fn workspace(
                                         }
                                     }
                                     if handled {
+                                        shell.refresh_preview_window();
                                         cx.notify();
                                     }
                                     (handled, text_changed)
@@ -1045,6 +1401,7 @@ fn workspace(
                                     match shell.draft.set_selection_utf16(caret..caret) {
                                         Ok(()) => {
                                             shell.selection_drag_anchor_utf16 = Some(caret);
+                                            shell.refresh_preview_window();
                                             cx.notify();
                                         }
                                         Err(error) => {
@@ -1060,13 +1417,23 @@ fn workspace(
                         })
                         .w_full()
                         .min_h(px(220.))
+                        .max_h(px(360.))
                         .p_4()
                         .bg(rgb(SURFACE))
                         .border_1()
                         .border_color(rgb(LINE))
                         .text_size(px(14.))
                         .text_color(rgb(TEXT))
-                        .child(rendered_source)
+                        .child(
+                            div()
+                                .id("markdown-source-preview-scroll")
+                                .w_full()
+                                .min_h(px(188.))
+                                .max_h(px(328.))
+                                .overflow_y_scroll()
+                                .track_scroll(&preview_scroll_handle)
+                                .child(rendered_source),
+                        )
                         .child(div().absolute().inset_0().child(canvas(
                             |_, _, _| {},
                             move |bounds, _, window, cx| {
@@ -1106,6 +1473,7 @@ fn workspace(
                                                 .set_selection_utf16_oriented(range, reversed)
                                             {
                                                 Ok(()) => {
+                                                    shell.refresh_preview_window();
                                                     cx.notify();
                                                     true
                                                 }
@@ -1161,7 +1529,7 @@ fn workspace(
                     div()
                         .text_size(px(11.))
                         .text_color(rgb(MUTED))
-                        .child("Source preview: first 4 KiB · draft cap: 64 KiB · no file I/O"),
+                        .child("Source preview: moving 4 KiB window · draft cap: 64 KiB · no file I/O"),
                 ),
         )
 }
@@ -1198,6 +1566,10 @@ mod tests {
         layout
     }
 
+    fn first_preview_window(draft: &MarkdownDraft) -> PreviewWindow {
+        PreviewWindow::from_start(draft, 0).expect("the first preview window is in bounds")
+    }
+
     #[test]
     fn default_sample_is_valid_multiline_markdown_source() {
         let draft = MarkdownDraft::from_markdown(SAMPLE_MARKDOWN_DRAFT).unwrap();
@@ -1218,8 +1590,14 @@ mod tests {
         assert!(row_count > 1, "test text must wrap in the GPUI layout");
 
         let draft = MarkdownDraft::from_markdown(text).unwrap();
-        let bounds =
-            preview_bounds_for_range(&draft, &layout, 0..text.encode_utf16().count()).unwrap();
+        let preview_window = first_preview_window(&draft);
+        let bounds = preview_bounds_for_range(
+            &draft,
+            &preview_window,
+            &layout,
+            0..text.encode_utf16().count(),
+        )
+        .unwrap();
         assert_eq!(bounds.len(), row_count);
         assert!(bounds.iter().all(|bound| bound.size.width > px(0.)));
         assert!(
@@ -1235,29 +1613,50 @@ mod tests {
         let text = "first\nsecond🙂";
         let layout = laid_out_text(&mut cx, text.to_owned(), px(400.));
         let draft = MarkdownDraft::from_markdown(text).unwrap();
-        let bounds =
-            preview_bounds_for_range(&draft, &layout, 0..text.encode_utf16().count()).unwrap();
+        let preview_window = first_preview_window(&draft);
+        let bounds = preview_bounds_for_range(
+            &draft,
+            &preview_window,
+            &layout,
+            0..text.encode_utf16().count(),
+        )
+        .unwrap();
         assert_eq!(bounds.len(), 2);
         assert!(bounds[0].origin.y < bounds[1].origin.y);
 
-        let newline_bounds = preview_bounds_for_range(&draft, &layout, 5..6).unwrap();
+        let newline_bounds =
+            preview_bounds_for_range(&draft, &preview_window, &layout, 5..6).unwrap();
         assert_eq!(newline_bounds.len(), 1);
         assert!(newline_bounds[0].size.width >= px(1.));
 
         let unicode = "A🙂e\u{301}Z";
         let unicode_layout = laid_out_text(&mut cx, unicode.to_owned(), px(400.));
         let unicode_draft = MarkdownDraft::from_markdown(unicode).unwrap();
-        assert!(preview_bounds_for_range(&unicode_draft, &unicode_layout, 1..3).is_some());
-        assert!(preview_bounds_for_range(&unicode_draft, &unicode_layout, 4..5).is_some());
+        let unicode_window = first_preview_window(&unicode_draft);
+        assert!(
+            preview_bounds_for_range(&unicode_draft, &unicode_window, &unicode_layout, 1..3)
+                .is_some()
+        );
+        assert!(
+            preview_bounds_for_range(&unicode_draft, &unicode_window, &unicode_layout, 4..5)
+                .is_some()
+        );
         let after_emoji = unicode_layout.position_for_index("A🙂".len()).unwrap();
         assert_eq!(
-            preview_index_for_point(&unicode_draft, &unicode_layout, after_emoji),
+            preview_index_for_point(
+                &unicode_draft,
+                &unicode_window,
+                &unicode_layout,
+                after_emoji
+            ),
             Some(3)
         );
 
         let empty_layout = laid_out_text(&mut cx, String::new(), px(400.));
         let empty_draft = MarkdownDraft::from_markdown("").unwrap();
-        let empty_bounds = preview_bounds_for_range(&empty_draft, &empty_layout, 0..0).unwrap();
+        let empty_window = first_preview_window(&empty_draft);
+        let empty_bounds =
+            preview_bounds_for_range(&empty_draft, &empty_window, &empty_layout, 0..0).unwrap();
         assert_eq!(empty_bounds.len(), 1);
         assert!(empty_bounds[0].size.width >= px(1.));
     }
@@ -1270,11 +1669,490 @@ mod tests {
         let (_, preview) = draft
             .text_for_utf16_range(0..full.encode_utf16().count(), MAX_NATIVE_TEXT_QUERY_BYTES)
             .unwrap();
+        let preview_window = first_preview_window(&draft);
         let layout = laid_out_text(&mut cx, preview.to_owned(), px(360.));
         let end = preview.encode_utf16().count();
-        assert!(preview_byte_range(&draft, &layout, end..end).is_some());
-        assert!(preview_byte_range(&draft, &layout, end..end + 1).is_none());
-        assert!(preview_bounds_for_range(&draft, &layout, end..end + 1).is_none());
+        assert!(preview_byte_range(&draft, &preview_window, &layout, end..end).is_some());
+        assert!(preview_byte_range(&draft, &preview_window, &layout, end..end + 1).is_none());
+        assert!(preview_bounds_for_range(&draft, &preview_window, &layout, end..end + 1).is_none());
+    }
+
+    #[test]
+    fn moving_preview_window_maps_global_utf16_geometry_across_the_4k_boundary() {
+        let source = format!(
+            "{}🙂{}",
+            "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2),
+            "z".repeat(5000)
+        );
+        let draft = MarkdownDraft::from_markdown(&source).unwrap();
+        let first = first_preview_window(&draft);
+        assert_eq!(first.bytes, 0..MAX_NATIVE_TEXT_QUERY_BYTES - 2);
+        assert_eq!(first.utf16.end, MAX_NATIVE_TEXT_QUERY_BYTES - 2);
+
+        let selection = MAX_NATIVE_TEXT_QUERY_BYTES - 2..MAX_NATIVE_TEXT_QUERY_BYTES + 6;
+        let window = PreviewWindow::for_global_range(&draft, selection.clone()).unwrap();
+        assert!(
+            window.bytes.start > 0,
+            "the preview must move past byte zero"
+        );
+        assert!(window.bytes.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
+        assert!(window.contains_global_range(&draft, selection.clone()));
+        assert!(
+            first
+                .global_utf16_range_to_local_bytes(&draft, selection.clone())
+                .is_none()
+        );
+
+        let local_bytes = window
+            .global_utf16_range_to_local_bytes(&draft, selection.clone())
+            .unwrap();
+        assert_eq!(
+            window.local_byte_range_to_global_utf16(&draft, local_bytes.clone()),
+            Ok(selection.clone())
+        );
+        assert_eq!(
+            window.global_utf16_range_to_local_utf16(selection.clone()),
+            Some((selection.start - window.utf16.start)..(selection.end - window.utf16.start))
+        );
+
+        let (actual, text) =
+            native_text_for_preview_window_range(&draft, &window, 0..source.encode_utf16().count())
+                .unwrap();
+        assert_eq!(actual, window.utf16);
+        assert_eq!(text, window.text(&draft));
+        assert!(text.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
+
+        let mut cx = TestAppContext::single();
+        let layout = laid_out_text(&mut cx, window.text(&draft).to_owned(), px(360.));
+        let bounds = preview_bounds_for_range(&draft, &window, &layout, selection.clone())
+            .expect("global selection maps into the local preview layout");
+        assert!(!bounds.is_empty());
+
+        let after_emoji = MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES;
+        let local_after_emoji = window
+            .global_utf16_range_to_local_bytes(&draft, after_emoji.clone())
+            .unwrap()
+            .start;
+        let caret_point = layout.position_for_index(local_after_emoji).unwrap();
+        assert_eq!(
+            preview_index_for_point(&draft, &window, &layout, caret_point),
+            Some(MAX_NATIVE_TEXT_QUERY_BYTES)
+        );
+    }
+
+    #[test]
+    fn moving_window_routes_selection_ime_deletion_formatting_and_history_across_4k() {
+        let prefix = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2);
+        let tail = "Z".repeat(5000);
+        let original = format!("{prefix}🙂{tail}");
+        let boundary_selection = MAX_NATIVE_TEXT_QUERY_BYTES - 2..MAX_NATIVE_TEXT_QUERY_BYTES;
+
+        let mut selected = MarkdownDraft::from_markdown(&original).unwrap();
+        selected
+            .set_selection_utf16_oriented(boundary_selection.clone(), true)
+            .unwrap();
+        let window =
+            PreviewWindow::for_global_range(&selected, boundary_selection.clone()).unwrap();
+        assert!(window.bytes.start > 0);
+        assert!(window.contains_global_range(&selected, boundary_selection.clone()));
+        assert_eq!(selected.selection_utf16(), boundary_selection);
+        assert!(selected.selection_reversed());
+        assert!(
+            window
+                .global_utf16_range_to_local_bytes(&selected, boundary_selection.clone())
+                .is_some()
+        );
+
+        let mut formatted = MarkdownDraft::from_markdown(&original).unwrap();
+        formatted
+            .set_selection_utf16(boundary_selection.clone())
+            .unwrap();
+        let window =
+            PreviewWindow::for_global_range(&formatted, boundary_selection.clone()).unwrap();
+        assert_eq!(
+            apply_format_action(&mut formatted, &window, FormatAction::Bold),
+            Ok(true)
+        );
+        let bold = format!("{prefix}**🙂**{tail}");
+        assert_eq!(formatted.as_markdown(), bold);
+        assert!(formatted.undo());
+        assert_eq!(formatted.as_markdown(), original);
+        assert_eq!(formatted.selection_utf16(), boundary_selection);
+        assert!(formatted.redo());
+        assert_eq!(formatted.as_markdown(), bold);
+
+        let mut replaced = MarkdownDraft::from_markdown(&original).unwrap();
+        replaced
+            .set_selection_utf16(boundary_selection.clone())
+            .unwrap();
+        let window =
+            PreviewWindow::for_global_range(&replaced, boundary_selection.clone()).unwrap();
+        replace_native_text(
+            &mut replaced,
+            &window,
+            Some(boundary_selection.clone()),
+            "é",
+        )
+        .unwrap();
+        let replacement = format!("{prefix}é{tail}");
+        assert_eq!(replaced.as_markdown(), replacement);
+        assert!(replaced.undo());
+        assert_eq!(replaced.as_markdown(), original);
+        assert!(replaced.redo());
+        assert_eq!(replaced.as_markdown(), replacement);
+
+        let mut ime = MarkdownDraft::from_markdown(&original).unwrap();
+        ime.set_selection_utf16(boundary_selection.clone()).unwrap();
+        let window = PreviewWindow::for_global_range(&ime, boundary_selection.clone()).unwrap();
+        replace_and_mark_native_text(
+            &mut ime,
+            &window,
+            Some(boundary_selection.clone()),
+            "かな🙂",
+            Some(2..4),
+        )
+        .unwrap();
+        let composed = format!("{prefix}かな🙂{tail}");
+        assert_eq!(ime.as_markdown(), composed);
+        assert_eq!(ime.marked_range_utf16(), Some(4094..4098));
+        assert_eq!(ime.selection_utf16(), 4096..4098);
+        ime.unmark_text();
+        assert!(ime.undo());
+        assert_eq!(ime.as_markdown(), original);
+        assert_eq!(ime.selection_utf16(), boundary_selection);
+        assert!(ime.redo());
+        assert_eq!(ime.as_markdown(), composed);
+
+        let mut deleted = MarkdownDraft::from_markdown(&original).unwrap();
+        let caret = MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES;
+        deleted.set_selection_utf16(caret.clone()).unwrap();
+        let window = PreviewWindow::for_global_range(&deleted, caret).unwrap();
+        delete_native_text(&mut deleted, &window, true).unwrap();
+        let without_emoji = format!("{prefix}{tail}");
+        assert_eq!(deleted.as_markdown(), without_emoji);
+        assert!(deleted.undo());
+        assert_eq!(deleted.as_markdown(), original);
+        assert!(deleted.redo());
+        assert_eq!(deleted.as_markdown(), without_emoji);
+    }
+
+    #[test]
+    fn shell_moves_a_64k_preview_and_keeps_global_accessibility_selection_local() {
+        let mut app = TestAppContext::single();
+        let source = "x".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
+        let (view, cx) = app.add_window_view(move |_, cx| {
+            let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+            draft.set_selection_utf16(0..0).unwrap();
+            OfflineShell {
+                draft,
+                focus_handle: cx.focus_handle(),
+                preview_layout: TextLayout::default(),
+                preview_scroll_handle: ScrollHandle::new(),
+                preview_window: PreviewWindow::default(),
+                last_preview_reveal: None,
+                selection_drag_anchor_utf16: None,
+            }
+        });
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).preview_window.bytes.clone()),
+            0..MAX_NATIVE_TEXT_QUERY_BYTES
+        );
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        let boundary_caret = MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES;
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell
+                    .draft
+                    .set_selection_utf16(boundary_caret.clone())
+                    .unwrap();
+                shell.refresh_preview_window();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        let (window_start, selection) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.preview_window.bytes.start,
+                shell.draft.selection_utf16(),
+            )
+        });
+        assert!(window_start > 0);
+        assert_eq!(
+            selection,
+            MAX_NATIVE_TEXT_QUERY_BYTES + 1..MAX_NATIVE_TEXT_QUERY_BYTES + 1
+        );
+
+        let global_selection = MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES + 4;
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell
+                    .draft
+                    .set_selection_utf16_oriented(global_selection.clone(), true)
+                    .unwrap();
+                shell.refresh_preview_window();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let (window, local_selection, value) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.preview_window.clone(),
+                shell
+                    .preview_window
+                    .global_utf16_range_to_local_utf16(shell.draft.selection_utf16())
+                    .unwrap(),
+                accessibility_preview_value(&shell.draft, &shell.preview_window),
+            )
+        });
+        assert!(window.bytes.start > 0);
+        assert_eq!(
+            local_selection.start,
+            global_selection.start - window.utf16.start
+        );
+        assert_eq!(
+            local_selection.end,
+            global_selection.end - window.utf16.start
+        );
+        assert_eq!(value.len(), window.bytes.len());
+        assert!(value.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
+
+        let selection_update = cx
+            .accessibility_tree_update()
+            .expect("moving the window and selection updates the accessible value");
+        let input = selection_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .map(|(_, node)| node)
+            .expect("the active preview is exposed as a text input");
+        assert_eq!(input.value(), Some(value.as_str()));
+        let selection = input
+            .text_selection()
+            .expect("the bounded preview maps the global selection locally");
+        assert_eq!(selection.anchor.character_index, local_selection.end);
+        assert_eq!(selection.focus.character_index, local_selection.start);
+
+        let far_caret = 60_000..60_000;
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft.set_selection_utf16(far_caret.clone()).unwrap();
+                shell.refresh_preview_window();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            assert!(window.simulate_next_frame(app) > 0);
+            window.draw(app).clear(app);
+        });
+        cx.run_until_parked();
+        let (window_start, contains_caret, preview_len) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.preview_window.bytes.start,
+                shell
+                    .preview_window
+                    .contains_global_range(&shell.draft, far_caret.clone()),
+                shell.preview_layout.text().len(),
+            )
+        });
+        assert!(window_start > MAX_NATIVE_TEXT_QUERY_BYTES);
+        assert!(contains_caret);
+        assert!(preview_len <= MAX_NATIVE_TEXT_QUERY_BYTES);
+        let (caret_bounds, viewport, scroll_offset, max_scroll_offset) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.preview_bounds_for_range(far_caret.clone()).unwrap(),
+                shell.preview_scroll_handle.bounds(),
+                shell.preview_scroll_handle.offset(),
+                shell.preview_scroll_handle.max_offset(),
+            )
+        });
+        assert!(caret_bounds.origin.y >= viewport.top());
+        assert!(
+            caret_bounds.bottom() <= viewport.bottom(),
+            "caret bounds {caret_bounds:?} exceed viewport {viewport:?}; offset {scroll_offset:?}, max {max_scroll_offset:?}"
+        );
+
+        let previous_reveal_key = cx.update(|_, app| {
+            view.read(app)
+                .last_preview_reveal
+                .clone()
+                .expect("the first caret reveal was recorded")
+        });
+        cx.simulate_resize(size(px(640.), px(420.)));
+        cx.run_until_parked();
+        let resized_reveal_key = cx.update(|_, app| {
+            view.read(app)
+                .last_preview_reveal
+                .clone()
+                .expect("the resized caret reveal was recorded")
+        });
+        assert_ne!(
+            resized_reveal_key, previous_reveal_key,
+            "window size changes must schedule a fresh caret reveal"
+        );
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            assert!(window.simulate_next_frame(app) > 0);
+            window.draw(app).clear(app);
+        });
+        cx.run_until_parked();
+        let (resized_caret, resized_viewport, resized_offset, resized_max_offset) =
+            cx.update(|_, app| {
+                let shell = view.read(app);
+                (
+                    shell.preview_bounds_for_range(far_caret.clone()).unwrap(),
+                    shell.preview_scroll_handle.bounds(),
+                    shell.preview_scroll_handle.offset(),
+                    shell.preview_scroll_handle.max_offset(),
+                )
+            });
+        assert!(resized_caret.origin.y >= resized_viewport.top());
+        assert!(
+            resized_caret.bottom() <= resized_viewport.bottom(),
+            "resized caret bounds {resized_caret:?} exceed viewport {resized_viewport:?}; offset {resized_offset:?}, max {resized_max_offset:?}"
+        );
+    }
+
+    #[test]
+    fn preview_refills_from_preceding_text_after_deleting_the_tail_window() {
+        let mut app = TestAppContext::single();
+        let source = "x".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
+        let source_len = source.len();
+        let end = source.encode_utf16().count();
+        let (view, cx) = app.add_window_view(move |_, cx| {
+            let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+            draft.set_selection_utf16(end..end).unwrap();
+            OfflineShell {
+                draft,
+                focus_handle: cx.focus_handle(),
+                preview_layout: TextLayout::default(),
+                preview_scroll_handle: ScrollHandle::new(),
+                preview_window: PreviewWindow::default(),
+                last_preview_reveal: None,
+                selection_drag_anchor_utf16: None,
+            }
+        });
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.run_until_parked();
+
+        let tail_window = cx.update(|_, app| view.read(app).preview_window.clone());
+        assert!(tail_window.bytes.start > 0);
+        assert_eq!(tail_window.bytes.end, source_len);
+        assert!(tail_window.bytes.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                replace_native_text(
+                    &mut shell.draft,
+                    &shell.preview_window,
+                    Some(tail_window.utf16.clone()),
+                    "",
+                )
+                .unwrap();
+                shell.refresh_preview_window();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        let (draft_len, preview_window, preview_len) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.draft.len_bytes(),
+                shell.preview_window.clone(),
+                accessibility_preview_value(&shell.draft, &shell.preview_window).len(),
+            )
+        });
+        assert!(
+            draft_len > 0,
+            "deleting the tail window must retain prior text"
+        );
+        assert!(
+            preview_window.bytes.start < preview_window.bytes.end,
+            "the preview must not become empty when prior draft content remains"
+        );
+        assert_eq!(preview_window.bytes.end, draft_len);
+        assert_eq!(preview_len, preview_window.bytes.len());
+        assert!(preview_len <= MAX_NATIVE_TEXT_QUERY_BYTES);
+    }
+
+    #[test]
+    fn bounded_source_preview_scrolls_and_hit_testing_tracks_scrolled_text() {
+        let mut app = TestAppContext::single();
+        let source = "line\n".repeat(1000);
+        let (view, cx) = app.add_window_view(move |_, cx| {
+            let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+            draft.set_selection_utf16(0..0).unwrap();
+            OfflineShell {
+                draft,
+                focus_handle: cx.focus_handle(),
+                preview_layout: TextLayout::default(),
+                preview_scroll_handle: ScrollHandle::new(),
+                preview_window: PreviewWindow::default(),
+                last_preview_reveal: None,
+                selection_drag_anchor_utf16: None,
+            }
+        });
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.run_until_parked();
+
+        let (scroll_handle, scroll_bounds) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.preview_scroll_handle.clone(),
+                shell.preview_scroll_handle.bounds(),
+            )
+        });
+        assert!(
+            scroll_handle.max_offset().y > px(0.),
+            "a 4 KiB preview with many lines must have a scrollable viewport"
+        );
+
+        let scroll_point = point(
+            scroll_bounds.origin.x + px(20.),
+            scroll_bounds.origin.y + px(20.),
+        );
+        cx.simulate_event(gpui::ScrollEvent {
+            position: scroll_point,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-160.))),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        assert!(scroll_handle.offset().y < px(0.));
+
+        let click_point = cx.update(|_, app| {
+            view.read(app)
+                .preview_layout
+                .position_for_index(102)
+                .expect("the scrolled source index must be laid out")
+        });
+        let viewport = scroll_handle.bounds();
+        assert!(click_point.y >= viewport.top() && click_point.y <= viewport.bottom());
+        assert_eq!(
+            cx.update(|_, app| view.read(app).preview_index_for_point(click_point)),
+            Some(102),
+            "point-to-index mapping must include the current scroll offset"
+        );
+
+        cx.simulate_mouse_down(click_point, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_up(click_point, MouseButton::Left, gpui::Modifiers::none());
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.selection_utf16()),
+            102..102,
+            "clicking scrolled source must place the native UTF-16 caret"
+        );
     }
 
     #[test]
@@ -1284,6 +2162,9 @@ mod tests {
             draft: MarkdownDraft::from_markdown("A🙂é").unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            preview_window: PreviewWindow::default(),
+            last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -1369,9 +2250,13 @@ mod tests {
         let oversized_replacement = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES + 1);
         let (rejected, source_after_rejection) = cx.update(|_, app| {
             view.update(app, |shell, cx| {
-                let rejected =
-                    replace_native_text(&mut shell.draft, Some(0..0), &oversized_replacement)
-                        .is_err();
+                let rejected = replace_native_text(
+                    &mut shell.draft,
+                    &shell.preview_window,
+                    Some(0..0),
+                    &oversized_replacement,
+                )
+                .is_err();
                 let source = shell.draft.as_markdown().to_owned();
                 cx.notify();
                 (rejected, source)
@@ -1405,6 +2290,9 @@ mod tests {
             draft: MarkdownDraft::from_markdown(text).unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            preview_window: PreviewWindow::default(),
+            last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
@@ -1486,6 +2374,9 @@ mod tests {
             draft: MarkdownDraft::from_markdown(text).unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            preview_window: PreviewWindow::default(),
+            last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -1570,6 +2461,9 @@ mod tests {
             draft: MarkdownDraft::from_markdown("A🙂Z").unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            preview_window: PreviewWindow::default(),
+            last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
@@ -1683,6 +2577,9 @@ mod tests {
             draft: MarkdownDraft::from_markdown("A🙂Z").unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            preview_window: PreviewWindow::default(),
+            last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
@@ -1777,6 +2674,9 @@ mod tests {
             draft: MarkdownDraft::from_markdown("A🙂Z").unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            preview_window: PreviewWindow::default(),
+            last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
@@ -1863,6 +2763,9 @@ mod tests {
             draft: MarkdownDraft::from_markdown(text).unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            preview_window: PreviewWindow::default(),
+            last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
@@ -1925,82 +2828,95 @@ mod tests {
     }
 
     #[test]
-    fn markdown_formatting_respects_the_rendered_preview_edit_limit() {
+    fn markdown_formatting_edits_long_drafts_and_undo_redo_across_the_old_preview_edge() {
         let visible = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
         let mut draft = MarkdownDraft::from_markdown(&visible).unwrap();
-        draft
-            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES)
-            .unwrap();
-        assert_eq!(
-            apply_format_action(&mut draft, FormatAction::Bold),
-            Err(DraftError::ExceedsLimit)
-        );
-        assert_eq!(draft.as_markdown(), visible);
-        assert_eq!(
-            draft.selection_utf16(),
-            MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES
-        );
-        assert!(!draft.can_undo());
-
-        let source = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 4);
-        let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
-        let selection = MAX_NATIVE_TEXT_QUERY_BYTES - 5..MAX_NATIVE_TEXT_QUERY_BYTES - 4;
+        let selection = MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES;
         draft.set_selection_utf16(selection.clone()).unwrap();
+        let window = first_preview_window(&draft);
         assert_eq!(
-            apply_format_action(&mut draft, FormatAction::Bold),
+            apply_format_action(&mut draft, &window, FormatAction::Bold),
             Ok(true)
         );
-        assert_eq!(draft.len_bytes(), MAX_NATIVE_TEXT_QUERY_BYTES);
+        let formatted = format!("{}**x**", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
+        assert_eq!(draft.as_markdown(), formatted);
+        assert!(draft.len_bytes() > MAX_NATIVE_TEXT_QUERY_BYTES);
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), visible);
+        assert_eq!(draft.selection_utf16(), selection);
+        assert!(draft.redo());
+        assert_eq!(draft.as_markdown(), formatted);
+
+        let tail = "Z".repeat(5000);
+        let source = format!("{}🙂{tail}", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2));
+        let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+        let selection = MAX_NATIVE_TEXT_QUERY_BYTES - 2..MAX_NATIVE_TEXT_QUERY_BYTES;
+        draft.set_selection_utf16(selection.clone()).unwrap();
+        let window = PreviewWindow::for_global_range(&draft, selection.clone()).unwrap();
+        assert!(window.bytes.start > 0);
         assert_eq!(
-            draft.selection_utf16(),
-            MAX_NATIVE_TEXT_QUERY_BYTES - 3..MAX_NATIVE_TEXT_QUERY_BYTES - 2
+            apply_format_action(&mut draft, &window, FormatAction::Bold),
+            Ok(true)
+        );
+        assert_eq!(
+            draft.as_markdown(),
+            format!(
+                "{}**🙂**{tail}",
+                "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2)
+            )
         );
         assert!(draft.undo());
         assert_eq!(draft.as_markdown(), source);
         assert_eq!(draft.selection_utf16(), selection);
+        assert!(draft.redo());
+        assert!(draft.as_markdown().contains("**🙂**"));
     }
 
     #[test]
-    fn enter_does_not_cross_or_extend_the_rendered_preview_edge() {
+    fn enter_uses_the_active_window_not_the_document_start_or_end() {
         let visible = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
-        let mut draft = MarkdownDraft::from_markdown(&visible).unwrap();
-        draft
-            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
-            .unwrap();
-        assert_eq!(apply_enter_key(&mut draft, "enter").unwrap(), (true, false));
-        assert_eq!(draft.as_markdown(), visible);
-        assert!(
-            !draft.can_undo(),
-            "rejected boundary input creates no history"
-        );
-        assert_eq!(
-            draft.selection_utf16(),
-            MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES
-        );
-
         let hidden = format!("{visible}Z");
         let mut draft = MarkdownDraft::from_markdown(&hidden).unwrap();
         draft
-            .set_selection_utf16(hidden.len()..hidden.len())
+            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
             .unwrap();
-        assert_eq!(apply_enter_key(&mut draft, "enter").unwrap(), (true, false));
+        let window = first_preview_window(&draft);
+        assert_eq!(
+            apply_enter_key(&mut draft, &window, "enter").unwrap(),
+            (true, true)
+        );
+        assert_eq!(draft.as_markdown(), format!("{visible}\nZ"));
+        assert_eq!(
+            draft.selection_utf16(),
+            MAX_NATIVE_TEXT_QUERY_BYTES + 1..MAX_NATIVE_TEXT_QUERY_BYTES + 1
+        );
+        assert!(draft.undo());
         assert_eq!(draft.as_markdown(), hidden);
-        assert!(!draft.can_undo(), "hidden suffix remains outside history");
-        assert_eq!(draft.selection_utf16(), hidden.len()..hidden.len());
+
+        let caret = hidden.len();
+        draft.set_selection_utf16(caret..caret).unwrap();
+        let window = PreviewWindow::for_global_range(&draft, caret..caret).unwrap();
+        assert_eq!(
+            apply_enter_key(&mut draft, &window, "enter").unwrap(),
+            (true, true)
+        );
+        assert_eq!(draft.as_markdown(), format!("{hidden}\n"));
+        assert_eq!(draft.selection_utf16(), caret + 1..caret + 1);
     }
 
     #[test]
-    fn native_deletion_never_crosses_the_rendered_preview_edge() {
+    fn native_deletion_stays_inside_the_active_window_and_preserves_graphemes() {
         let hidden = format!("{}Z", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES));
         let mut draft = MarkdownDraft::from_markdown(&hidden).unwrap();
         draft
             .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
             .unwrap();
-        assert!(delete_native_text(&mut draft, false).is_ok());
+        let first = first_preview_window(&draft);
+        assert!(delete_native_text(&mut draft, &first, false).is_ok());
         assert_eq!(draft.as_markdown(), hidden);
         assert!(
             !draft.can_undo(),
-            "hidden text at the preview edge is not editable"
+            "hidden text at the window edge is not editable"
         );
 
         let split_cluster = format!("{}e\u{301}Z", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
@@ -2008,11 +2924,12 @@ mod tests {
         draft
             .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
             .unwrap();
-        assert!(delete_native_text(&mut draft, true).is_ok());
+        let first = first_preview_window(&draft);
+        assert!(delete_native_text(&mut draft, &first, true).is_ok());
         assert_eq!(draft.as_markdown(), split_cluster);
         assert!(
             !draft.can_undo(),
-            "a grapheme crossing the preview edge is not editable"
+            "a grapheme crossing the window edge is not editable"
         );
     }
 
@@ -2039,13 +2956,19 @@ mod tests {
     #[test]
     fn accessibility_value_tracks_edits_and_stays_within_the_rendered_preview() {
         let mut draft = MarkdownDraft::from_markdown("first draft").unwrap();
-        assert_eq!(accessibility_preview_value(&draft), "first draft");
+        let window = first_preview_window(&draft);
+        assert_eq!(accessibility_preview_value(&draft, &window), "first draft");
         draft.replace_range(0..5, "updated").unwrap();
-        assert_eq!(accessibility_preview_value(&draft), "updated draft");
+        let window = first_preview_window(&draft);
+        assert_eq!(
+            accessibility_preview_value(&draft, &window),
+            "updated draft"
+        );
 
         let long = format!("{}🙂", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
         let long_draft = MarkdownDraft::from_markdown(&long).unwrap();
-        let value = accessibility_preview_value(&long_draft);
+        let window = first_preview_window(&long_draft);
+        let value = accessibility_preview_value(&long_draft, &window);
         assert_eq!(value.len(), MAX_NATIVE_TEXT_QUERY_BYTES - 1);
         assert!(value.is_char_boundary(value.len()));
     }
@@ -2054,9 +2977,13 @@ mod tests {
     fn native_adapter_caps_text_queries_and_preserves_utf16_adjustment() {
         let full = "x".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
         let draft = MarkdownDraft::from_markdown(&full).unwrap();
-        let (actual, text) =
-            native_text_for_range(&draft, 0..holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES)
-                .unwrap();
+        let window = PreviewWindow::from_start(&draft, 0).unwrap();
+        let (actual, text) = native_text_for_preview_window_range(
+            &draft,
+            &window,
+            0..holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES,
+        )
+        .unwrap();
         assert_eq!(text.len(), MAX_NATIVE_TEXT_QUERY_BYTES);
         assert_eq!(actual, 0..MAX_NATIVE_TEXT_QUERY_BYTES);
     }
@@ -2064,16 +2991,19 @@ mod tests {
     #[test]
     fn native_adapter_routes_selection_replacement_and_ime_composition() {
         let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
-        let (actual, text) = native_text_for_range(&draft, 1..3).unwrap();
+        let mut window = first_preview_window(&draft);
+        let (actual, text) = native_text_for_preview_window_range(&draft, &window, 1..3).unwrap();
         assert_eq!(actual, 1..3);
         assert_eq!(text, "🙂");
 
         draft.set_selection_utf16(1..3).unwrap();
-        replace_native_text(&mut draft, None, "é").unwrap();
+        replace_native_text(&mut draft, &window, None, "é").unwrap();
         assert_eq!(draft.as_markdown(), "AéZ");
         assert_eq!(draft.selection_utf16(), 2..2);
+        window = first_preview_window(&draft);
 
-        replace_and_mark_native_text(&mut draft, Some(1..2), "かな🙂", Some(2..4)).unwrap();
+        replace_and_mark_native_text(&mut draft, &window, Some(1..2), "かな🙂", Some(2..4))
+            .unwrap();
         assert_eq!(draft.as_markdown(), "Aかな🙂Z");
         assert_eq!(draft.marked_range_utf16(), Some(1..5));
         assert_eq!(draft.selection_utf16(), 3..5);
@@ -2093,18 +3023,21 @@ mod tests {
     fn native_adapter_replaces_marked_text_on_preedit_updates_and_commit() {
         let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
         draft.set_selection_utf16(4..4).unwrap();
+        let mut window = first_preview_window(&draft);
 
-        replace_and_mark_native_text(&mut draft, None, "か", None).unwrap();
+        replace_and_mark_native_text(&mut draft, &window, None, "か", None).unwrap();
         assert_eq!(draft.as_markdown(), "A🙂Zか");
         assert_eq!(draft.marked_range_utf16(), Some(4..5));
         assert_eq!(draft.selection_utf16(), 5..5);
+        window = first_preview_window(&draft);
 
-        replace_and_mark_native_text(&mut draft, None, "かな🙂", Some(0..2)).unwrap();
+        replace_and_mark_native_text(&mut draft, &window, None, "かな🙂", Some(0..2)).unwrap();
         assert_eq!(draft.as_markdown(), "A🙂Zかな🙂");
         assert_eq!(draft.marked_range_utf16(), Some(4..8));
         assert_eq!(draft.selection_utf16(), 4..6);
+        window = first_preview_window(&draft);
 
-        replace_native_text(&mut draft, None, "仮名").unwrap();
+        replace_native_text(&mut draft, &window, None, "仮名").unwrap();
         assert_eq!(draft.as_markdown(), "A🙂Z仮名");
         assert_eq!(draft.marked_range_utf16(), None);
         assert_eq!(draft.selection_utf16(), 6..6);
@@ -2139,20 +3072,28 @@ mod tests {
     }
 
     #[test]
-    fn native_adapter_rejects_edits_past_the_rendered_preview_limit() {
-        let full = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES);
-        let mut draft = MarkdownDraft::from_markdown(&full).unwrap();
-        draft
-            .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
-            .unwrap();
+    fn native_adapter_bounds_each_replacement_but_edits_the_full_draft_window() {
+        let source = format!("{}Z", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES + 8));
+        let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+        let selection = MAX_NATIVE_TEXT_QUERY_BYTES + 4..MAX_NATIVE_TEXT_QUERY_BYTES + 4;
+        draft.set_selection_utf16(selection.clone()).unwrap();
+        let window = PreviewWindow::for_global_range(&draft, selection.clone()).unwrap();
+        assert!(window.bytes.start > 0);
+        replace_native_text(&mut draft, &window, Some(selection.clone()), "y").unwrap();
+        assert_eq!(draft.as_markdown().len(), source.len() + 1);
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), source);
+
+        let oversized = "y".repeat(MAX_NATIVE_TEXT_QUERY_BYTES + 1);
         assert_eq!(
-            replace_native_text(&mut draft, None, "y"),
+            replace_native_text(&mut draft, &window, Some(selection.clone()), &oversized),
             Err(DraftError::ExceedsLimit)
         );
-        assert_eq!(draft.as_markdown(), full);
-        assert_eq!(
-            draft.selection_utf16(),
-            MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES
+        assert_eq!(draft.as_markdown(), source);
+        assert_eq!(draft.selection_utf16(), selection);
+        assert!(
+            !draft.can_undo(),
+            "rejected native replacement creates no history"
         );
     }
 
@@ -2161,8 +3102,9 @@ mod tests {
         let full = "x".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
         let mut draft = MarkdownDraft::from_markdown(&full).unwrap();
         draft.set_selection_utf16(0..0).unwrap();
+        let window = first_preview_window(&draft);
         assert_eq!(
-            replace_native_text(&mut draft, Some(0..0), "y"),
+            replace_native_text(&mut draft, &window, Some(0..0), "y"),
             Err(DraftError::ExceedsLimit)
         );
         assert_eq!(draft.len_bytes(), full.len());
@@ -2200,6 +3142,9 @@ fn main() {
                         draft,
                         focus_handle: cx.focus_handle(),
                         preview_layout: TextLayout::default(),
+                        preview_scroll_handle: ScrollHandle::new(),
+                        preview_window: PreviewWindow::default(),
+                        last_preview_reveal: None,
                         selection_drag_anchor_utf16: None,
                     }
                 })
