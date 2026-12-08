@@ -20,6 +20,24 @@ const ACCENT: u32 = 0x8ac7b4;
 const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
 const SAMPLE_MARKDOWN_DRAFT: &str = "# Your notes\n\nClick here and start typing in Markdown.";
 
+#[derive(Clone, Copy)]
+enum HistoryAction {
+    Undo,
+    Redo,
+}
+
+fn history_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<HistoryAction> {
+    if modifiers.alt || modifiers.function || !modifiers.secondary(cx) {
+        return None;
+    }
+    match key {
+        "z" if modifiers.shift => Some(HistoryAction::Redo),
+        "z" => Some(HistoryAction::Undo),
+        "y" if !modifiers.shift => Some(HistoryAction::Redo),
+        _ => None,
+    }
+}
+
 struct OfflineShell {
     draft: MarkdownDraft,
     focus_handle: FocusHandle,
@@ -752,6 +770,25 @@ fn workspace(
                             move |event, window, cx| {
                                 let stroke = &event.keystroke;
                                 let modifiers = stroke.modifiers;
+                                let key = stroke.key.as_str();
+                                if let Some(action) = history_action(key, modifiers, cx) {
+                                    let text_changed = keyboard_view.update(cx, |shell, cx| {
+                                        let changed = match action {
+                                            HistoryAction::Undo => shell.draft.undo(),
+                                            HistoryAction::Redo => shell.draft.redo(),
+                                        };
+                                        if changed {
+                                            cx.notify();
+                                        }
+                                        changed
+                                    });
+                                    if text_changed {
+                                        window.notify_text_input_changed(&keyboard_focus);
+                                        window.notify_text_selection_changed(&keyboard_focus);
+                                    }
+                                    cx.stop_propagation();
+                                    return;
+                                }
                                 if modifiers.control
                                     || modifiers.alt
                                     || modifiers.platform
@@ -759,7 +796,6 @@ fn workspace(
                                 {
                                     return;
                                 }
-                                let key = stroke.key.as_str();
                                 let (handled, text_changed) = keyboard_view.update(cx, |shell, cx| {
                                     let previous_length = shell.draft.len_bytes();
                                     let mut text_changed = false;
@@ -1421,6 +1457,22 @@ mod tests {
             .and_then(|(_, node)| node.value());
         assert_eq!(input_value, Some("A🙂\nZ"));
 
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let (source, selection) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.as_markdown().to_owned(), draft.selection_utf16())
+        });
+        assert_eq!(source, "A🙂Z");
+        assert_eq!(selection, 3..3, "undo restores the pre-Enter caret");
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "A🙂\nZ",
+            "redo restores the plain Enter edit"
+        );
+
         cx.update(|_, app| {
             view.update(app, |shell, cx| {
                 shell.draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
@@ -1472,6 +1524,100 @@ mod tests {
             .find(|(_, node)| node.role() == Role::TextInput)
             .and_then(|(_, node)| node.value());
         assert_eq!(input_value, Some("A\n"));
+    }
+
+    #[test]
+    fn dispatched_undo_redo_keys_restore_selection_and_accessibility() {
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown("A🙂Z").unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell
+                    .draft
+                    .set_selection_utf16_oriented(1..3, true)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_input("q");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "AqZ"
+        );
+
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let (source, selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (
+                draft.as_markdown().to_owned(),
+                draft.selection_utf16(),
+                draft.selection_reversed(),
+            )
+        });
+        assert_eq!(source, "A🙂Z");
+        assert_eq!(selection, 1..3);
+        assert!(reversed);
+        let update = cx
+            .accessibility_tree_update()
+            .expect("undo must update accessibility value and selection");
+        let text_input = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .map(|(_, node)| node)
+            .expect("focused editor should remain a TextInput");
+        assert_eq!(text_input.value(), Some("A🙂Z"));
+        let selection = text_input
+            .text_selection()
+            .expect("undo must restore the reversed accessible selection");
+        assert_eq!(selection.anchor.character_index, 2);
+        assert_eq!(selection.focus.character_index, 1);
+
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "AqZ",
+            "Ctrl-Shift-Z redoes the edit"
+        );
+
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        cx.simulate_input("r");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "ArZ"
+        );
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "ArZ",
+            "a fresh edit invalidates the redo branch"
+        );
+
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-y");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "ArZ",
+            "Ctrl-Y is also accepted as redo"
+        );
     }
 
     #[test]
@@ -1552,6 +1698,7 @@ mod tests {
             .unwrap();
         assert_eq!(apply_enter_key(&mut draft, "enter").unwrap(), (true, false));
         assert_eq!(draft.as_markdown(), visible);
+        assert!(!draft.can_undo(), "rejected boundary input creates no history");
         assert_eq!(
             draft.selection_utf16(),
             MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES
@@ -1564,6 +1711,7 @@ mod tests {
             .unwrap();
         assert_eq!(apply_enter_key(&mut draft, "enter").unwrap(), (true, false));
         assert_eq!(draft.as_markdown(), hidden);
+        assert!(!draft.can_undo(), "hidden suffix remains outside history");
         assert_eq!(draft.selection_utf16(), hidden.len()..hidden.len());
     }
 
@@ -1576,6 +1724,7 @@ mod tests {
             .unwrap();
         assert!(delete_native_text(&mut draft, false).is_ok());
         assert_eq!(draft.as_markdown(), hidden);
+        assert!(!draft.can_undo(), "hidden text at the preview edge is not editable");
 
         let split_cluster = format!("{}e\u{301}Z", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
         let mut draft = MarkdownDraft::from_markdown(&split_cluster).unwrap();
@@ -1584,6 +1733,7 @@ mod tests {
             .unwrap();
         assert!(delete_native_text(&mut draft, true).is_ok());
         assert_eq!(draft.as_markdown(), split_cluster);
+        assert!(!draft.can_undo(), "a grapheme crossing the preview edge is not editable");
     }
 
     #[test]
@@ -1647,6 +1797,17 @@ mod tests {
         assert_eq!(draft.as_markdown(), "Aかな🙂Z");
         assert_eq!(draft.marked_range_utf16(), Some(1..5));
         assert_eq!(draft.selection_utf16(), 3..5);
+        draft.unmark_text();
+        assert_eq!(
+            draft.history.undo.len(),
+            2,
+            "the prior replacement and composition are distinct"
+        );
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "AéZ");
+        assert_eq!(draft.marked_range_utf16(), None);
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "A🙂Z");
     }
 
     #[test]
@@ -1668,6 +1829,15 @@ mod tests {
         assert_eq!(draft.as_markdown(), "A🙂Z仮名");
         assert_eq!(draft.marked_range_utf16(), None);
         assert_eq!(draft.selection_utf16(), 6..6);
+        assert_eq!(draft.history.undo.len(), 1, "all IME updates form one edit group");
+
+        assert!(draft.undo());
+        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.marked_range_utf16(), None);
+        assert_eq!(draft.selection_utf16(), 4..4);
+        assert!(draft.redo());
+        assert_eq!(draft.as_markdown(), "A🙂Z仮名");
+        assert_eq!(draft.marked_range_utf16(), None);
     }
 
     #[test]
