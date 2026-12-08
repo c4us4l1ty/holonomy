@@ -2839,7 +2839,10 @@ mod tests {
         assert_eq!(accessibility_preview_value(&draft, &window), "first draft");
         draft.replace_range(0..5, "updated").unwrap();
         let window = first_preview_window(&draft);
-        assert_eq!(accessibility_preview_value(&draft, &window), "updated draft");
+        assert_eq!(
+            accessibility_preview_value(&draft, &window),
+            "updated draft"
+        );
 
         let long = format!("{}🙂", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
         let long_draft = MarkdownDraft::from_markdown(&long).unwrap();
@@ -2868,8 +2871,7 @@ mod tests {
     fn native_adapter_routes_selection_replacement_and_ime_composition() {
         let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
         let mut window = first_preview_window(&draft);
-        let (actual, text) =
-            native_text_for_preview_window_range(&draft, &window, 1..3).unwrap();
+        let (actual, text) = native_text_for_preview_window_range(&draft, &window, 1..3).unwrap();
         assert_eq!(actual, 1..3);
         assert_eq!(text, "🙂");
 
@@ -2968,7 +2970,10 @@ mod tests {
         );
         assert_eq!(draft.as_markdown(), source);
         assert_eq!(draft.selection_utf16(), selection);
-        assert!(!draft.can_undo(), "rejected native replacement creates no history");
+        assert!(
+            !draft.can_undo(),
+            "rejected native replacement creates no history"
+        );
     }
 
     #[test]
