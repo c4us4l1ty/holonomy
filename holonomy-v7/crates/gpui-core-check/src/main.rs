@@ -2,9 +2,10 @@ mod network_boundary;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Application, Bounds, Context, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, FontWeight, IntoElement, MouseButton, Pixels, Render, Role, StyledText,
-    TextLayout, UTF16Selection, Window, WindowOptions, canvas, div, px, rgb,
+    App, Application, Bounds, Context, DispatchPhase, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, FontWeight, IntoElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, Render, Role, StyledText, TextLayout, UTF16Selection, Window,
+    WindowOptions, canvas, div, px, rgb,
 };
 use holonomy_v7_text_window::{DraftError, MarkdownDraft};
 use std::ops::Range;
@@ -23,6 +24,7 @@ struct OfflineShell {
     draft: MarkdownDraft,
     focus_handle: FocusHandle,
     preview_layout: TextLayout,
+    selection_drag_anchor_utf16: Option<usize>,
 }
 
 fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> bool {
@@ -786,8 +788,17 @@ fn workspace(
                                     .preview_index_for_point(event.position)
                                     .unwrap_or(0);
                                 click_view.update(cx, |shell, cx| {
-                                    let _ = shell.draft.set_selection_utf16(caret..caret);
-                                    cx.notify();
+                                    match shell.draft.set_selection_utf16(caret..caret) {
+                                        Ok(()) => {
+                                            shell.selection_drag_anchor_utf16 = Some(caret);
+                                            cx.notify();
+                                        }
+                                        Err(error) => {
+                                            eprintln!(
+                                                "Failed to place mouse selection caret: {error:?}"
+                                            );
+                                        }
+                                    }
                                 });
                                 window.request_virtual_keyboard();
                                 window.notify_text_selection_changed(&focus_handle);
@@ -807,8 +818,68 @@ fn workspace(
                             move |bounds, _, window, cx| {
                                 window.handle_input(
                                     &focus_handle,
-                                    ElementInputHandler::new(bounds, view),
+                                    ElementInputHandler::new(bounds, view.clone()),
                                     cx,
+                                );
+
+                                let drag_view = view.clone();
+                                let drag_focus = focus_handle.clone();
+                                window.on_mouse_event(
+                                    move |event: &MouseMoveEvent, phase, window, cx| {
+                                        if phase != DispatchPhase::Bubble || !event.dragging() {
+                                            return;
+                                        }
+                                        let Some(head) = drag_view
+                                            .read(cx)
+                                            .preview_index_for_point(event.position)
+                                        else {
+                                            return;
+                                        };
+                                        let changed = drag_view.update(cx, |shell, cx| {
+                                            let Some(anchor) = shell.selection_drag_anchor_utf16
+                                            else {
+                                                return false;
+                                            };
+                                            let range = anchor.min(head)..anchor.max(head);
+                                            let reversed = head < anchor;
+                                            if shell.draft.selection_utf16() == range
+                                                && shell.draft.selection_reversed() == reversed
+                                            {
+                                                return false;
+                                            }
+                                            match shell
+                                                .draft
+                                                .set_selection_utf16_oriented(range, reversed)
+                                            {
+                                                Ok(()) => {
+                                                    cx.notify();
+                                                    true
+                                                }
+                                                Err(error) => {
+                                                    eprintln!(
+                                                        "Failed to update mouse text selection: {error:?}"
+                                                    );
+                                                    false
+                                                }
+                                            }
+                                        });
+                                        if changed {
+                                            window.notify_text_selection_changed(&drag_focus);
+                                        }
+                                    },
+                                );
+
+                                let drag_view = view.clone();
+                                window.on_mouse_event(
+                                    move |event: &MouseUpEvent, phase, _, cx| {
+                                        if phase == DispatchPhase::Bubble
+                                            && event.button == MouseButton::Left
+                                        {
+                                            drag_view.update(cx, |shell, _| {
+                                                shell.selection_drag_anchor_utf16 = None;
+                                            });
+                                        }
+                                    },
                                 );
                             },
                         ))),
@@ -941,6 +1012,7 @@ mod tests {
             draft: MarkdownDraft::from_markdown("A🙂é").unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
         });
         assert!(cx.simulate_accessibility_activation().is_some());
 
@@ -1061,6 +1133,7 @@ mod tests {
             draft: MarkdownDraft::from_markdown(text).unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -1134,6 +1207,99 @@ mod tests {
     }
 
     #[test]
+    fn mouse_drag_selects_text_and_updates_accessibility_orientation() {
+        let mut app = TestAppContext::single();
+        let text = "A🙂e\u{301}Z";
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown(text).unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
+        });
+        assert!(cx.simulate_accessibility_activation().is_some());
+
+        let (after_a, after_e_combining) = cx.update(|_, app| {
+            let layout = &view.read(app).preview_layout;
+            (
+                layout.position_for_index("A".len()).unwrap(),
+                layout.position_for_index("A🙂e\u{301}".len()).unwrap(),
+            )
+        });
+        cx.simulate_mouse_down(
+            after_a,
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            after_e_combining,
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        let (selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.selection_utf16(), draft.selection_reversed())
+        });
+        assert_eq!(selection, 1..5);
+        assert!(!reversed);
+        let forward_update = cx
+            .accessibility_tree_update()
+            .expect("drag selection must update the accessibility tree");
+        let forward_selection = forward_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.text_selection())
+            .expect("TextInput must expose the forward mouse selection");
+        assert_eq!(forward_selection.anchor.character_index, 1);
+        assert_eq!(forward_selection.focus.character_index, 4);
+
+        cx.simulate_mouse_up(
+            after_e_combining,
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_down(
+            after_e_combining,
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            after_a,
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        let (selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.selection_utf16(), draft.selection_reversed())
+        });
+        assert_eq!(selection, 1..5);
+        assert!(reversed);
+        let reverse_update = cx
+            .accessibility_tree_update()
+            .expect("reverse drag must update accessibility selection orientation");
+        let reverse_selection = reverse_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.text_selection())
+            .expect("TextInput must expose the reversed mouse selection");
+        assert_eq!(reverse_selection.anchor.character_index, 4);
+        assert_eq!(reverse_selection.focus.character_index, 1);
+
+        cx.simulate_mouse_up(after_a, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(
+            after_e_combining,
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.selection_utf16()),
+            1..5,
+            "a mouse-up ends the drag anchor"
+        );
+    }
+
+    #[test]
     fn dispatched_deletion_keys_edit_graphemes_and_update_accessibility() {
         let mut app = TestAppContext::single();
         let text = "A🙂e\u{301}Z";
@@ -1141,6 +1307,7 @@ mod tests {
             draft: MarkdownDraft::from_markdown(text).unwrap(),
             focus_handle: cx.focus_handle(),
             preview_layout: TextLayout::default(),
+            selection_drag_anchor_utf16: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -1385,6 +1552,7 @@ fn main() {
                         draft,
                         focus_handle: cx.focus_handle(),
                         preview_layout: TextLayout::default(),
+                        selection_drag_anchor_utf16: None,
                     }
                 })
             })
