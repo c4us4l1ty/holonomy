@@ -1959,15 +1959,20 @@ mod tests {
         assert!(window_start > MAX_NATIVE_TEXT_QUERY_BYTES);
         assert!(contains_caret);
         assert!(preview_len <= MAX_NATIVE_TEXT_QUERY_BYTES);
-        let (caret_bounds, viewport) = cx.update(|_, app| {
+        let (caret_bounds, viewport, scroll_offset, max_scroll_offset) = cx.update(|_, app| {
             let shell = view.read(app);
             (
                 shell.preview_bounds_for_range(far_caret.clone()).unwrap(),
                 shell.preview_scroll_handle.bounds(),
+                shell.preview_scroll_handle.offset(),
+                shell.preview_scroll_handle.max_offset(),
             )
         });
         assert!(caret_bounds.origin.y >= viewport.top());
-        assert!(caret_bounds.bottom() <= viewport.bottom());
+        assert!(
+            caret_bounds.bottom() <= viewport.bottom(),
+            "caret bounds {caret_bounds:?} exceed viewport {viewport:?}; offset {scroll_offset:?}, max {max_scroll_offset:?}"
+        );
     }
 
     #[test]
