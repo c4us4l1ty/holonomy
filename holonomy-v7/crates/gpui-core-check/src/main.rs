@@ -59,21 +59,24 @@ fn apply_delete_key(draft: &mut MarkdownDraft, key: &str) -> Result<bool, DraftE
     Ok(true)
 }
 
-fn apply_enter_key(draft: &mut MarkdownDraft, key: &str) -> Result<bool, DraftError> {
+fn apply_enter_key(draft: &mut MarkdownDraft, key: &str) -> Result<(bool, bool), DraftError> {
     if key != "enter" || draft.marked_range_utf16().is_some() {
-        return Ok(false);
+        return Ok((false, false));
     }
 
     let text_length = draft.as_markdown().encode_utf16().count();
     let (editable_range, _) =
         draft.text_for_utf16_range(0..text_length, MAX_NATIVE_TEXT_QUERY_BYTES)?;
     let selection = draft.selection_utf16();
+    let mut text_changed = false;
     if selection.end <= editable_range.end
         && check_preview_edit_size(draft, selection.clone(), "\n").is_ok()
     {
+        let selected_bytes = draft.utf16_range_to_bytes(selection.clone())?;
+        text_changed = &draft.as_markdown()[selected_bytes] != "\n";
         draft.replace_utf16_range(selection, "\n")?;
     }
-    Ok(true)
+    Ok((true, text_changed))
 }
 
 fn accessibility_preview_value(draft: &MarkdownDraft) -> String {
@@ -759,6 +762,7 @@ fn workspace(
                                 let key = stroke.key.as_str();
                                 let (handled, text_changed) = keyboard_view.update(cx, |shell, cx| {
                                     let previous_length = shell.draft.len_bytes();
+                                    let mut text_changed = false;
                                     let mut handled = apply_navigation_key(
                                         &mut shell.draft,
                                         key,
@@ -772,23 +776,26 @@ fn workspace(
                                                 );
                                                 false
                                             });
+                                        text_changed = shell.draft.len_bytes() != previous_length;
                                     }
                                     if !handled {
-                                        handled = apply_enter_key(&mut shell.draft, key)
-                                            .unwrap_or_else(|error| {
+                                        match apply_enter_key(&mut shell.draft, key) {
+                                            Ok((enter_handled, enter_changed)) => {
+                                                handled = enter_handled;
+                                                text_changed = enter_changed;
+                                            }
+                                            Err(error) => {
                                                 eprintln!(
                                                     "Failed to insert native newline: {error:?}"
                                                 );
-                                                true
-                                            });
+                                                handled = true;
+                                            }
+                                        }
                                     }
                                     if handled {
                                         cx.notify();
                                     }
-                                    (
-                                        handled,
-                                        shell.draft.len_bytes() != previous_length,
-                                    )
+                                    (handled, text_changed)
                                 });
                                 if handled {
                                     if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
@@ -1439,6 +1446,32 @@ mod tests {
         assert_eq!(source, "A\nZ", "Enter replaces the selected emoji");
         assert_eq!(selection, 2..2);
         assert!(!reversed);
+
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft = MarkdownDraft::from_markdown("AZ").unwrap();
+                shell.draft.set_selection_utf16(1..2).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (source, selection) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.as_markdown().to_owned(), draft.selection_utf16())
+        });
+        assert_eq!(source, "A\n", "Enter updates a same-byte-length selection");
+        assert_eq!(selection, 2..2);
+        let update = cx
+            .accessibility_tree_update()
+            .expect("same-length text replacement must update accessibility");
+        let input_value = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.value());
+        assert_eq!(input_value, Some("A\n"));
     }
 
     #[test]
@@ -1517,7 +1550,7 @@ mod tests {
         draft
             .set_selection_utf16(MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES)
             .unwrap();
-        assert!(apply_enter_key(&mut draft, "enter").unwrap());
+        assert_eq!(apply_enter_key(&mut draft, "enter").unwrap(), (true, false));
         assert_eq!(draft.as_markdown(), visible);
         assert_eq!(
             draft.selection_utf16(),
@@ -1529,7 +1562,7 @@ mod tests {
         draft
             .set_selection_utf16(hidden.len()..hidden.len())
             .unwrap();
-        assert!(apply_enter_key(&mut draft, "enter").unwrap());
+        assert_eq!(apply_enter_key(&mut draft, "enter").unwrap(), (true, false));
         assert_eq!(draft.as_markdown(), hidden);
         assert_eq!(draft.selection_utf16(), hidden.len()..hidden.len());
     }
