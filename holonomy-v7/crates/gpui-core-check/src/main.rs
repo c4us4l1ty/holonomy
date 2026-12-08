@@ -1738,27 +1738,30 @@ mod tests {
         let prefix = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2);
         let tail = "Z".repeat(5000);
         let original = format!("{prefix}🙂{tail}");
-        let boundary_selection =
-            MAX_NATIVE_TEXT_QUERY_BYTES - 2..MAX_NATIVE_TEXT_QUERY_BYTES;
+        let boundary_selection = MAX_NATIVE_TEXT_QUERY_BYTES - 2..MAX_NATIVE_TEXT_QUERY_BYTES;
 
         let mut selected = MarkdownDraft::from_markdown(&original).unwrap();
         selected
             .set_selection_utf16_oriented(boundary_selection.clone(), true)
             .unwrap();
-        let window = PreviewWindow::for_global_range(&selected, boundary_selection.clone()).unwrap();
+        let window =
+            PreviewWindow::for_global_range(&selected, boundary_selection.clone()).unwrap();
         assert!(window.bytes.start > 0);
         assert!(window.contains_global_range(&selected, boundary_selection.clone()));
         assert_eq!(selected.selection_utf16(), boundary_selection);
         assert!(selected.selection_reversed());
-        assert!(window
-            .global_utf16_range_to_local_bytes(&selected, boundary_selection.clone())
-            .is_some());
+        assert!(
+            window
+                .global_utf16_range_to_local_bytes(&selected, boundary_selection.clone())
+                .is_some()
+        );
 
         let mut formatted = MarkdownDraft::from_markdown(&original).unwrap();
         formatted
             .set_selection_utf16(boundary_selection.clone())
             .unwrap();
-        let window = PreviewWindow::for_global_range(&formatted, boundary_selection.clone()).unwrap();
+        let window =
+            PreviewWindow::for_global_range(&formatted, boundary_selection.clone()).unwrap();
         assert_eq!(
             apply_format_action(&mut formatted, &window, FormatAction::Bold),
             Ok(true)
@@ -1775,7 +1778,8 @@ mod tests {
         replaced
             .set_selection_utf16(boundary_selection.clone())
             .unwrap();
-        let window = PreviewWindow::for_global_range(&replaced, boundary_selection.clone()).unwrap();
+        let window =
+            PreviewWindow::for_global_range(&replaced, boundary_selection.clone()).unwrap();
         replace_native_text(
             &mut replaced,
             &window,
@@ -1853,7 +1857,10 @@ mod tests {
         let boundary_caret = MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES;
         cx.update(|_, app| {
             view.update(app, |shell, cx| {
-                shell.draft.set_selection_utf16(boundary_caret.clone()).unwrap();
+                shell
+                    .draft
+                    .set_selection_utf16(boundary_caret.clone())
+                    .unwrap();
                 shell.refresh_preview_window();
                 cx.notify();
             });
@@ -1863,10 +1870,16 @@ mod tests {
         cx.run_until_parked();
         let (window_start, selection) = cx.update(|_, app| {
             let shell = view.read(app);
-            (shell.preview_window.bytes.start, shell.draft.selection_utf16())
+            (
+                shell.preview_window.bytes.start,
+                shell.draft.selection_utf16(),
+            )
         });
         assert!(window_start > 0);
-        assert_eq!(selection, MAX_NATIVE_TEXT_QUERY_BYTES + 1..MAX_NATIVE_TEXT_QUERY_BYTES + 1);
+        assert_eq!(
+            selection,
+            MAX_NATIVE_TEXT_QUERY_BYTES + 1..MAX_NATIVE_TEXT_QUERY_BYTES + 1
+        );
 
         let global_selection = MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES + 4;
         cx.update(|_, app| {
