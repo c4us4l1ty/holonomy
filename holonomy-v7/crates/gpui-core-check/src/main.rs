@@ -23,6 +23,8 @@ const TEXT: u32 = 0xe8ebf2;
 const MUTED: u32 = 0x929bad;
 const ACCENT: u32 = 0x8ac7b4;
 const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
+// Keep half of each preview window as overlap so boundary scrolling stays continuous.
+const PREVIEW_WINDOW_SCROLL_STEP_BYTES: usize = MAX_NATIVE_TEXT_QUERY_BYTES / 2;
 const MAX_MARKDOWN_FILE_BYTES: usize = holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES;
 const SAMPLE_MARKDOWN_DRAFT: &str = "# Your notes\n\nClick here and start typing in Markdown.";
 const FILE_PICKER_EXPORT_SMOKE_DRAFT: &str =
@@ -300,6 +302,20 @@ struct PreviewWindow {
     utf16: Range<usize>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PreviewScrollAnchor {
+    local_byte_index: usize,
+    target_y: Pixels,
+}
+
+#[derive(Default)]
+struct PreviewScrollState {
+    // A scroll-driven window can temporarily move away from the global selection.
+    detached_from_selection: bool,
+    pending_anchor: Option<PreviewScrollAnchor>,
+    generation: u64,
+}
+
 impl Default for PreviewWindow {
     fn default() -> Self {
         Self {
@@ -500,6 +516,7 @@ struct OfflineShell {
     preview_layout: TextLayout,
     preview_scroll_handle: ScrollHandle,
     preview_window: PreviewWindow,
+    preview_scroll_state: PreviewScrollState,
     last_preview_reveal: Option<(usize, Range<usize>, String, (u32, u32))>,
     selection_drag_anchor_utf16: Option<usize>,
     document_status: String,
@@ -869,6 +886,31 @@ fn scroll_preview_caret_into_view(
     true
 }
 
+fn restore_preview_scroll_anchor(
+    layout: &TextLayout,
+    scroll_handle: &ScrollHandle,
+    anchor: PreviewScrollAnchor,
+) -> bool {
+    let Some(position) = layout.position_for_index(anchor.local_byte_index) else {
+        return false;
+    };
+    let viewport = scroll_handle.bounds();
+    if viewport.size.height <= px(0.) {
+        return false;
+    }
+
+    let offset = scroll_handle.offset();
+    let new_y = (offset.y + anchor.target_y - position.y)
+        .max(-scroll_handle.max_offset().y)
+        .min(px(0.));
+    if new_y == offset.y {
+        return false;
+    }
+
+    scroll_handle.set_offset(gpui::point(offset.x, new_y));
+    true
+}
+
 fn clamp_selection_to_preview_bytes(draft: &mut MarkdownDraft) -> Result<(), DraftError> {
     let selection = draft.selection_bytes();
     if selection.len() <= MAX_NATIVE_TEXT_QUERY_BYTES {
@@ -899,6 +941,11 @@ fn clamp_selection_to_preview_bytes(draft: &mut MarkdownDraft) -> Result<(), Dra
 
 impl OfflineShell {
     fn refresh_preview_window(&mut self) {
+        self.preview_scroll_state.detached_from_selection = false;
+        self.preview_scroll_state.pending_anchor = None;
+        self.preview_scroll_state.generation =
+            self.preview_scroll_state.generation.wrapping_add(1);
+
         if let Err(error) = clamp_selection_to_preview_bytes(&mut self.draft) {
             eprintln!("Failed to bound preview selection: {error:?}");
             return;
@@ -927,6 +974,88 @@ impl OfflineShell {
             self.preview_scroll_handle
                 .set_offset(gpui::point(px(0.), px(0.)));
         }
+    }
+
+    fn shift_preview_window_at_scroll_boundary(&mut self, delta_y: Pixels) -> bool {
+        if delta_y == px(0.) {
+            return false;
+        }
+
+        // GPUI's bubble-phase scroll listener runs first; an out-of-range offset
+        // here is the portion of this event that crossed the viewport boundary.
+        let offset_y = self.preview_scroll_handle.offset().y;
+        let max_offset_y = self.preview_scroll_handle.max_offset().y;
+        let moving_forward = delta_y < px(0.);
+        let crossed_boundary = if moving_forward {
+            offset_y < -max_offset_y
+        } else {
+            offset_y > px(0.)
+        };
+        if !crossed_boundary {
+            return false;
+        }
+
+        let previous = self.preview_window.clone();
+        let last_full_window_start = self
+            .draft
+            .len_bytes()
+            .saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
+        let start = if moving_forward {
+            previous
+                .bytes
+                .start
+                .saturating_add(PREVIEW_WINDOW_SCROLL_STEP_BYTES)
+                .min(last_full_window_start)
+        } else {
+            previous
+                .bytes
+                .start
+                .saturating_sub(PREVIEW_WINDOW_SCROLL_STEP_BYTES)
+        };
+        if start == previous.bytes.start {
+            return false;
+        }
+
+        let next = PreviewWindow::from_start(&self.draft, start)
+            .expect("scroll-window start remains inside the draft");
+        if next.bytes.start == previous.bytes.start {
+            return false;
+        }
+
+        let previous_anchor_byte = if moving_forward {
+            previous.bytes.len()
+        } else {
+            0
+        };
+        let Some(previous_anchor_position) = self
+            .preview_layout
+            .position_for_index(previous_anchor_byte)
+        else {
+            return false;
+        };
+        let global_anchor = if moving_forward {
+            previous.utf16.end
+        } else {
+            previous.utf16.start
+        };
+        let Some(anchor_local_range) = next.global_utf16_range_to_local_bytes(
+            &self.draft,
+            global_anchor..global_anchor,
+        ) else {
+            return false;
+        };
+
+        self.preview_window = next;
+        self.preview_scroll_handle
+            .set_offset(gpui::point(px(0.), px(0.)));
+        self.preview_scroll_state.detached_from_selection = true;
+        self.preview_scroll_state.generation =
+            self.preview_scroll_state.generation.wrapping_add(1);
+        self.preview_scroll_state.pending_anchor = Some(PreviewScrollAnchor {
+            local_byte_index: anchor_local_range.start,
+            target_y: previous_anchor_position.y + delta_y,
+        });
+        true
     }
 
     fn preview_utf16_range(&self) -> Range<usize> {
@@ -1530,7 +1659,9 @@ impl EntityInputHandler for OfflineShell {
 
 impl Render for OfflineShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.refresh_preview_window();
+        if !self.preview_scroll_state.detached_from_selection {
+            self.refresh_preview_window();
+        }
         let view = cx.entity();
         let focus_handle = self.focus_handle.clone();
         let preview_scroll_handle = self.preview_scroll_handle.clone();
@@ -1538,8 +1669,7 @@ impl Render for OfflineShell {
         let global_selection = self.draft.selection_utf16();
         let selection = self
             .preview_window
-            .global_utf16_range_to_local_utf16(global_selection)
-            .unwrap_or_default();
+            .global_utf16_range_to_local_utf16(global_selection);
         let selection_reversed = self.draft.selection_reversed();
         let document_status = self.document_status.clone();
         let file_operation_in_progress = self.file_operation_in_progress;
@@ -1556,17 +1686,38 @@ impl Render for OfflineShell {
                 u32::from(window_bounds.size.height),
             ),
         );
-        let reveal_caret = self.last_preview_reveal.as_ref() != Some(&reveal_key);
+        let reveal_caret = !self.preview_scroll_state.detached_from_selection
+            && self.last_preview_reveal.as_ref() != Some(&reveal_key);
         self.last_preview_reveal = Some(reveal_key.clone());
         let local_caret_byte = self
             .preview_window
             .global_utf16_range_to_local_bytes(&self.draft, caret_head..caret_head)
-            .expect("the active caret is always inside the bounded preview")
-            .start;
+            .ok()
+            .map(|range| range.start);
         let rendered_source = StyledText::new(source.clone());
         let preview_layout = rendered_source.layout().clone();
         self.preview_layout = preview_layout.clone();
-        if reveal_caret {
+
+        if let Some(anchor) = self.preview_scroll_state.pending_anchor.take() {
+            let layout = preview_layout.clone();
+            let scroll_handle = preview_scroll_handle.clone();
+            let scroll_view = view.clone();
+            let generation = self.preview_scroll_state.generation;
+            let window_bytes = self.preview_window.bytes.clone();
+            window.on_next_frame(move |window, cx| {
+                let is_current = {
+                    let shell = scroll_view.read(cx);
+                    shell.preview_scroll_state.generation == generation
+                        && shell.preview_window.bytes.start == window_bytes.start
+                        && shell.preview_window.bytes.end == window_bytes.end
+                };
+                if is_current && restore_preview_scroll_anchor(&layout, &scroll_handle, anchor) {
+                    window.refresh();
+                }
+            });
+        }
+
+        if reveal_caret && let Some(local_caret_byte) = local_caret_byte {
             let layout = preview_layout.clone();
             let scroll_handle = preview_scroll_handle.clone();
             let reveal_view = view.clone();
@@ -1909,7 +2060,7 @@ fn workspace(
     preview_scroll_handle: ScrollHandle,
     source: String,
     rendered_source: StyledText,
-    selection: Range<usize>,
+    selection: Option<Range<usize>>,
     selection_reversed: bool,
     document_status: String,
     file_operation_in_progress: bool,
@@ -2009,11 +2160,13 @@ fn workspace(
                                 );
                                 let run_id = builder.synthetic_node_id("markdown-preview");
                                 if builder.push_child(run_id, text_run) {
-                                    if let Some((anchor, focus)) = accessibility_text_selection(
-                                        &text,
-                                        selection.clone(),
-                                        selection_reversed,
-                                    ) {
+                                    if let Some(selection) = selection.as_ref()
+                                        && let Some((anchor, focus)) = accessibility_text_selection(
+                                            &text,
+                                            selection.clone(),
+                                            selection_reversed,
+                                        )
+                                    {
                                         builder.parent_node().set_text_selection(
                                             gpui::accesskit::TextSelection {
                                                 anchor: gpui::accesskit::TextPosition {
@@ -2257,6 +2410,25 @@ fn workspace(
                                 .max_h(px(328.))
                                 .overflow_y_scroll()
                                 .track_scroll(&preview_scroll_handle)
+                                .on_scroll({
+                                    let scroll_view = view.clone();
+                                    let scroll_focus = focus_handle.clone();
+                                    move |event, window, cx| {
+                                        let delta_y =
+                                            event.delta.pixel_delta(window.line_height()).y;
+                                        let shifted = scroll_view.update(cx, |shell, cx| {
+                                            let shifted =
+                                                shell.shift_preview_window_at_scroll_boundary(delta_y);
+                                            if shifted {
+                                                cx.notify();
+                                            }
+                                            shifted
+                                        });
+                                        if shifted {
+                                            window.notify_text_input_changed(&scroll_focus);
+                                        }
+                                    }
+                                })
                                 .child(rendered_source),
                         )
                         .child(div().absolute().inset_0().child(canvas(
@@ -2379,7 +2551,7 @@ fn status_bar() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, point, size};
+    use gpui::{TestAppContext, VisualTestContext, point, size};
 
     fn laid_out_text(cx: &mut TestAppContext, text: String, width: Pixels) -> TextLayout {
         let cx = cx.add_empty_window();
@@ -2426,6 +2598,7 @@ mod tests {
             preview_layout: TextLayout::default(),
             preview_scroll_handle: ScrollHandle::new(),
             preview_window: PreviewWindow::default(),
+            preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
@@ -2948,6 +3121,7 @@ mod tests {
                 preview_layout: TextLayout::default(),
                 preview_scroll_handle: ScrollHandle::new(),
                 preview_window: PreviewWindow::default(),
+                preview_scroll_state: PreviewScrollState::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
                 document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
@@ -3108,6 +3282,7 @@ mod tests {
                 preview_layout: TextLayout::default(),
                 preview_scroll_handle: ScrollHandle::new(),
                 preview_window: PreviewWindow::default(),
+                preview_scroll_state: PreviewScrollState::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
                 document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
@@ -3300,6 +3475,7 @@ mod tests {
                 preview_layout: TextLayout::default(),
                 preview_scroll_handle: ScrollHandle::new(),
                 preview_window: PreviewWindow::default(),
+                preview_scroll_state: PreviewScrollState::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
                 document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
@@ -3364,6 +3540,7 @@ mod tests {
                 preview_layout: TextLayout::default(),
                 preview_scroll_handle: ScrollHandle::new(),
                 preview_window: PreviewWindow::default(),
+                preview_scroll_state: PreviewScrollState::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
                 document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
@@ -3424,6 +3601,299 @@ mod tests {
     }
 
     #[test]
+    fn continuous_preview_scroll_shifts_overlapping_windows_without_moving_global_selection() {
+        let mut app = TestAppContext::single();
+        let source = "line\n".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES / 5);
+        let original_source = source.clone();
+        let (view, mut cx) = app.add_window_view(move |_, cx| {
+            let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+            draft
+                .set_selection_utf16_oriented(0..5, true)
+                .expect("the reversed selection is inside the first preview window");
+            test_shell(draft, cx.focus_handle())
+        });
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.run_until_parked();
+        let _ = cx.accessibility_tree_update();
+
+        let (scroll_handle, scroll_bounds) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.preview_scroll_handle.clone(),
+                shell.preview_scroll_handle.bounds(),
+            )
+        });
+        assert!(scroll_handle.max_offset().y > px(0.));
+        let scroll_point = point(
+            scroll_bounds.origin.x + px(20.),
+            scroll_bounds.origin.y + px(20.),
+        );
+        let scroll = |cx: &mut VisualTestContext, delta_y: Pixels| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: scroll_point,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), delta_y)),
+                modifiers: gpui::Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            cx.run_until_parked();
+        };
+
+        let max_offset = scroll_handle.max_offset().y;
+        scroll(&mut *cx, -max_offset);
+        assert!(
+            (scroll_handle.offset().y + max_offset).abs() <= px(1.),
+            "the first scroll reaches the active window's lower boundary"
+        );
+        let (old_end_utf16, old_end_y) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.preview_window.utf16.end,
+                shell
+                    .preview_layout
+                    .position_for_index(shell.preview_window.bytes.len())
+                    .expect("the active window end is shaped")
+                    .y,
+            )
+        });
+
+        let continuation_delta = px(-48.);
+        let expected_forward_anchor_y = old_end_y + continuation_delta;
+        scroll(&mut *cx, continuation_delta);
+        let (forward_window, forward_anchor_y, forward_offset, forward_max, forward_selection) =
+            cx.update(|_, app| {
+                let shell = view.read(app);
+                let anchor_byte = shell
+                    .preview_window
+                    .global_utf16_range_to_local_bytes(
+                        &shell.draft,
+                        old_end_utf16..old_end_utf16,
+                    )
+                    .expect("the overlapping next window retains the old end anchor")
+                    .start;
+                (
+                    shell.preview_window.clone(),
+                    shell
+                        .preview_layout
+                        .position_for_index(anchor_byte)
+                        .expect("the old window end remains shaped")
+                        .y,
+                    shell.preview_scroll_handle.offset().y,
+                    shell.preview_scroll_handle.max_offset().y,
+                    shell.draft.selection_utf16(),
+                )
+            });
+        assert_eq!(forward_window.bytes.start, PREVIEW_WINDOW_SCROLL_STEP_BYTES);
+        assert_eq!(forward_window.bytes.len(), MAX_NATIVE_TEXT_QUERY_BYTES);
+        assert_eq!(forward_selection, 0..5);
+        assert!(cx.update(|_, app| view.read(app).draft.selection_reversed()));
+        assert!(
+            (forward_anchor_y - expected_forward_anchor_y).abs() <= px(1.),
+            "the overlap keeps the document position continuous across the window boundary"
+        );
+        assert!(forward_offset <= px(0.) && forward_offset >= -forward_max);
+        let (source_unchanged, selection_is_offscreen, accessible_value) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.draft.as_markdown() == original_source.as_str(),
+                shell
+                    .preview_window
+                    .global_utf16_range_to_local_utf16(shell.draft.selection_utf16())
+                    .is_none(),
+                accessibility_preview_value(&shell.draft, &shell.preview_window),
+            )
+        });
+        assert!(source_unchanged, "scrolling never edits the Markdown draft");
+        assert!(selection_is_offscreen);
+        assert!(accessible_value.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
+        let forward_tree = cx
+            .accessibility_tree_update()
+            .expect("the new bounded preview value is exposed accessibly");
+        let forward_input = forward_tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .map(|(_, node)| node)
+            .expect("the preview remains an accessible text input");
+        assert_eq!(forward_input.value(), Some(accessible_value.as_str()));
+        assert!(
+            forward_input.text_selection().is_none(),
+            "an off-window global selection is not projected to a false local caret"
+        );
+
+        let mut reached_tail = false;
+        for _ in 0..(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
+            / PREVIEW_WINDOW_SCROLL_STEP_BYTES
+            + 2)
+        {
+            let (start, end, max_offset, offset, end_utf16, end_y) = cx.update(|_, app| {
+                let shell = view.read(app);
+                (
+                    shell.preview_window.bytes.start,
+                    shell.preview_window.bytes.end,
+                    shell.preview_scroll_handle.max_offset().y,
+                    shell.preview_scroll_handle.offset().y,
+                    shell.preview_window.utf16.end,
+                    shell
+                        .preview_layout
+                        .position_for_index(shell.preview_window.bytes.len())
+                        .expect("the current window end is shaped")
+                        .y,
+                )
+            });
+            if end == original_source.len() {
+                reached_tail = true;
+                break;
+            }
+            let delta_y = -max_offset - offset - px(1.);
+            let expected_anchor_y = end_y + delta_y;
+            scroll(&mut *cx, delta_y);
+            let (next_window, anchor_y, selection) = cx.update(|_, app| {
+                let shell = view.read(app);
+                let anchor_byte = shell
+                    .preview_window
+                    .global_utf16_range_to_local_bytes(
+                        &shell.draft,
+                        end_utf16..end_utf16,
+                    )
+                    .expect("overlapping windows retain each crossed end anchor")
+                    .start;
+                (
+                    shell.preview_window.clone(),
+                    shell
+                        .preview_layout
+                        .position_for_index(anchor_byte)
+                        .expect("the crossed end anchor remains shaped")
+                        .y,
+                    shell.draft.selection_utf16(),
+                )
+            });
+            assert!(next_window.bytes.start > start);
+            assert!(next_window.bytes.end > end);
+            assert!(next_window.bytes.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
+            assert_eq!(selection, 0..5);
+            assert!(cx.update(|_, app| view.read(app).draft.selection_reversed()));
+            assert!(
+                (anchor_y - expected_anchor_y).abs() <= px(1.),
+                "each forward overlap preserves the document position"
+            );
+        }
+        assert!(reached_tail, "scrolling can traverse the full bounded draft");
+        let tail_window = cx.update(|_, app| view.read(app).preview_window.clone());
+        assert_eq!(tail_window.bytes.end, original_source.len());
+        let (tail_start, tail_max, tail_offset) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.preview_window.bytes.start,
+                shell.preview_scroll_handle.max_offset().y,
+                shell.preview_scroll_handle.offset().y,
+            )
+        });
+        scroll(&mut *cx, -tail_max - tail_offset - px(1.));
+        assert_eq!(
+            cx.update(|_, app| view.read(app).preview_window.bytes.start),
+            tail_start,
+            "scrolling beyond the draft tail does not wrap or leave the bounded source"
+        );
+        assert!(cx.update(|_, app| {
+            view.read(app).draft.as_markdown() == original_source.as_str()
+        }));
+
+        let mut returned_to_start = false;
+        for _ in 0..(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
+            / PREVIEW_WINDOW_SCROLL_STEP_BYTES
+            + 2)
+        {
+            let (start, offset) = cx.update(|_, app| {
+                let shell = view.read(app);
+                (
+                    shell.preview_window.bytes.start,
+                    shell.preview_scroll_handle.offset().y,
+                )
+            });
+            if start == 0 {
+                returned_to_start = true;
+                break;
+            }
+            if offset < px(0.) {
+                scroll(&mut *cx, -offset);
+            }
+            let (start, start_utf16, start_y) = cx.update(|_, app| {
+                let shell = view.read(app);
+                (
+                    shell.preview_window.bytes.start,
+                    shell.preview_window.utf16.start,
+                    shell
+                        .preview_layout
+                        .position_for_index(0)
+                        .expect("the current window start is shaped")
+                        .y,
+                )
+            });
+            let delta_y = px(1.);
+            let expected_anchor_y = start_y + delta_y;
+            scroll(&mut *cx, delta_y);
+            let (previous_window, anchor_y, selection, reversed) = cx.update(|_, app| {
+                let shell = view.read(app);
+                let anchor_byte = shell
+                    .preview_window
+                    .global_utf16_range_to_local_bytes(
+                        &shell.draft,
+                        start_utf16..start_utf16,
+                    )
+                    .expect("overlapping windows retain each crossed start anchor")
+                    .start;
+                (
+                    shell.preview_window.clone(),
+                    shell
+                        .preview_layout
+                        .position_for_index(anchor_byte)
+                        .expect("the crossed start anchor remains shaped")
+                        .y,
+                    shell.draft.selection_utf16(),
+                    shell.draft.selection_reversed(),
+                )
+            });
+            assert!(previous_window.bytes.start < start);
+            assert!(previous_window.bytes.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
+            assert_eq!(selection, 0..5);
+            assert!(reversed, "backward traversal preserves selection direction");
+            assert!(
+                (anchor_y - expected_anchor_y).abs() <= px(1.),
+                "each backward overlap preserves the document position"
+            );
+        }
+        assert!(returned_to_start, "reverse scrolling returns to the draft start");
+        assert!(cx.update(|_, app| {
+            view.read(app).draft.as_markdown() == original_source.as_str()
+        }));
+        let backward_tree = cx
+            .accessibility_tree_update()
+            .expect("the selection returns to the accessible preview when it becomes visible");
+        let backward_input = backward_tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .map(|(_, node)| node)
+            .expect("the preview remains an accessible text input");
+        let selection = backward_input
+            .text_selection()
+            .expect("the global selection is mapped back into the active window");
+        assert_eq!(selection.anchor.character_index, 5);
+        assert_eq!(selection.focus.character_index, 0);
+        let start_offset = scroll_handle.offset().y;
+        if start_offset < px(0.) {
+            scroll(&mut *cx, -start_offset);
+        }
+        scroll(&mut *cx, px(1.));
+        assert_eq!(
+            cx.update(|_, app| view.read(app).preview_window.bytes.start),
+            0,
+            "scrolling above the draft start does not wrap to the tail"
+        );
+    }
+
+    #[test]
     fn accessibility_tree_updates_value_focus_and_reversed_text_selection() {
         let mut app = TestAppContext::single();
         let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
@@ -3432,6 +3902,7 @@ mod tests {
             preview_layout: TextLayout::default(),
             preview_scroll_handle: ScrollHandle::new(),
             preview_window: PreviewWindow::default(),
+            preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
@@ -3562,6 +4033,7 @@ mod tests {
             preview_layout: TextLayout::default(),
             preview_scroll_handle: ScrollHandle::new(),
             preview_window: PreviewWindow::default(),
+            preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
@@ -3648,6 +4120,7 @@ mod tests {
             preview_layout: TextLayout::default(),
             preview_scroll_handle: ScrollHandle::new(),
             preview_window: PreviewWindow::default(),
+            preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
@@ -3737,6 +4210,7 @@ mod tests {
             preview_layout: TextLayout::default(),
             preview_scroll_handle: ScrollHandle::new(),
             preview_window: PreviewWindow::default(),
+            preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
@@ -3855,6 +4329,7 @@ mod tests {
             preview_layout: TextLayout::default(),
             preview_scroll_handle: ScrollHandle::new(),
             preview_window: PreviewWindow::default(),
+            preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
@@ -3954,6 +4429,7 @@ mod tests {
             preview_layout: TextLayout::default(),
             preview_scroll_handle: ScrollHandle::new(),
             preview_window: PreviewWindow::default(),
+            preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
@@ -4044,6 +4520,7 @@ mod tests {
             preview_layout: TextLayout::default(),
             preview_scroll_handle: ScrollHandle::new(),
             preview_window: PreviewWindow::default(),
+            preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
@@ -4114,6 +4591,7 @@ mod tests {
             preview_layout: TextLayout::default(),
             preview_scroll_handle: ScrollHandle::new(),
             preview_window: PreviewWindow::default(),
+            preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
@@ -4507,6 +4985,7 @@ fn main() {
                         preview_layout: TextLayout::default(),
                         preview_scroll_handle: ScrollHandle::new(),
                         preview_window: PreviewWindow::default(),
+                        preview_scroll_state: PreviewScrollState::default(),
                         last_preview_reveal: None,
                         selection_drag_anchor_utf16: None,
                         document_status:
