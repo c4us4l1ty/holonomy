@@ -312,6 +312,71 @@ impl MarkdownDraft {
         self.set_selection_bytes(anchor.min(target)..anchor.max(target), target < anchor);
     }
 
+    /// Select the next exact occurrence of the current non-empty selection.
+    ///
+    /// Search covers the bounded in-memory draft, then wraps once to the start.
+    /// It scans Markdown source rather than rendered text and does not fold case.
+    /// A miss leaves the selection and composition unchanged.
+    pub fn find_next_selected_text(&mut self) -> bool {
+        self.find_selected_text_occurrence(false)
+    }
+
+    /// Select the previous exact occurrence of the current non-empty selection.
+    ///
+    /// Search covers the bounded in-memory draft, then wraps once to the end.
+    /// It scans Markdown source rather than rendered text and does not fold case.
+    /// A miss leaves the selection and composition unchanged.
+    pub fn find_previous_selected_text(&mut self) -> bool {
+        self.find_selected_text_occurrence(true)
+    }
+
+    fn find_selected_text_occurrence(&mut self, previous: bool) -> bool {
+        let selection = self.selection.clone();
+        if selection.is_empty() {
+            return false;
+        }
+
+        let found = {
+            let source = self.source.as_str();
+            let Some(query) = source.get(selection.clone()) else {
+                return false;
+            };
+            if query.is_empty() {
+                return false;
+            }
+
+            if previous {
+                source[..selection.start]
+                    .rfind(query)
+                    .map(|start| start..start + query.len())
+                    .or_else(|| {
+                        source[selection.end..].rfind(query).map(|offset| {
+                            let start = selection.end + offset;
+                            start..start + query.len()
+                        })
+                    })
+            } else {
+                source[selection.end..]
+                    .find(query)
+                    .map(|offset| {
+                        let start = selection.end + offset;
+                        start..start + query.len()
+                    })
+                    .or_else(|| {
+                        source[..selection.start]
+                            .find(query)
+                            .map(|start| start..start + query.len())
+                    })
+            }
+        };
+
+        let Some(found) = found else {
+            return false;
+        };
+        self.set_selection_bytes(found, false);
+        true
+    }
+
     /// Return the UTF-16 range removed by a Backspace (`backward = true`) or
     /// Delete (`backward = false`) operation.
     ///
@@ -1066,6 +1131,51 @@ mod tests {
         let (actual, text) = draft.text_for_utf16_range(1..4, 6).unwrap();
         assert_eq!(actual, 1..4);
         assert_eq!(text, "🙂é");
+    }
+
+    #[test]
+    fn selected_text_search_cycles_matches_and_wraps_with_utf16_offsets() {
+        let mut draft = MarkdownDraft::from_markdown("A🙂Z A🙂Z").unwrap();
+        draft.set_selection_utf16_oriented(1..3, true).unwrap();
+
+        assert!(draft.find_next_selected_text());
+        assert_eq!(draft.selection_utf16(), 6..8);
+        assert!(!draft.selection_reversed());
+
+        assert!(draft.find_previous_selected_text());
+        assert_eq!(draft.selection_utf16(), 1..3);
+        assert!(draft.find_previous_selected_text());
+        assert_eq!(draft.selection_utf16(), 6..8, "previous wraps to the end");
+        assert!(draft.find_next_selected_text());
+        assert_eq!(draft.selection_utf16(), 1..3, "next wraps to the start");
+    }
+
+    #[test]
+    fn selected_text_search_is_a_noop_without_another_match() {
+        let mut draft = MarkdownDraft::from_markdown("only 🙂 here").unwrap();
+        draft.set_selection_utf16_oriented(5..7, true).unwrap();
+        assert_eq!(draft.selection_utf16(), 5..7);
+        assert!(!draft.find_next_selected_text());
+        assert!(!draft.find_previous_selected_text());
+        assert_eq!(draft.selection_utf16(), 5..7);
+        assert!(draft.selection_reversed());
+
+        draft.set_selection_utf16(0..0).unwrap();
+        assert!(!draft.find_next_selected_text());
+        assert!(!draft.find_previous_selected_text());
+        assert_eq!(draft.selection_utf16(), 0..0);
+    }
+
+    #[test]
+    fn selected_text_search_crosses_large_preview_offsets_without_copying_the_query() {
+        let source = format!("needle{}needle", "x".repeat(5000));
+        let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+        draft.set_selection_utf16(0..6).unwrap();
+
+        assert!(draft.find_next_selected_text());
+        assert_eq!(draft.selection_utf16(), 5006..5012);
+        assert!(draft.find_previous_selected_text());
+        assert_eq!(draft.selection_utf16(), 0..6);
     }
 
     #[test]

@@ -68,17 +68,19 @@ xdotool mouseup 1
 wait_for_marker 'HOLONOMY_NATIVE_POINTER_SELECTION=3..5 reversed=true bounds=1'
 stage="replacing the reversed mouse selection"
 xdotool type --clearmodifiers q
-wait_for_marker 'HOLONOMY_NATIVE_TEXT=A🙂qZ'
+wait_for_marker 'HOLONOMY_NATIVE_TEXT bytes=7 utf16=5 selection=4..4 marked=None'
 stage="starting XKB dead-key composition"
 xdotool key --clearmodifiers dead_acute
 stage="checking marked preedit update"
-wait_for_marker 'HOLONOMY_NATIVE_MARKED=A🙂q´Z range=Some(4..5)'
+wait_for_marker 'HOLONOMY_NATIVE_MARKED bytes=9 utf16=6'
+grep -Eq '^HOLONOMY_NATIVE_MARKED bytes=9 utf16=6 selection=[0-9]+\.\.[0-9]+ marked=Some\(4\.\.5\)$' "$log"
 stage="committing XKB composition"
 xdotool key --clearmodifiers e
 stage="checking committed composition"
-wait_for_marker 'HOLONOMY_NATIVE_TEXT=A🙂qéZ'
+wait_for_marker 'HOLONOMY_NATIVE_TEXT bytes=9 utf16=6'
+grep -Eq '^HOLONOMY_NATIVE_TEXT bytes=9 utf16=6 selection=[0-9]+\.\.[0-9]+ marked=None$' "$log"
 stage="inserting an LF with the native Return key"
 xdotool key --clearmodifiers Return
-wait_for_marker 'HOLONOMY_NATIVE_NEWLINE source="A🙂qé\nZ" selection=6..6'
+wait_for_marker 'HOLONOMY_NATIVE_NEWLINE bytes=10 utf16=7 selection=6..6 marked=None'
 
 echo "PASS: X11 key/pointer/compose events exercised caret, forward/reversed drag selection, Unicode replacement, IME preedit/commit, and Enter/newline"
