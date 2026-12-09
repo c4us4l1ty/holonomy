@@ -3150,7 +3150,10 @@ mod tests {
     #[test]
     fn preview_window_at_unicode_draft_tail_keeps_the_last_character_and_eof_caret() {
         let source = format!("{}é", "🙂éx".repeat(9362));
-        assert_eq!(source.len(), holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
+        assert_eq!(
+            source.len(),
+            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
+        );
         let draft = MarkdownDraft::from_markdown(&source).unwrap();
         let draft_end = draft.len_bytes();
         let naive_start = draft_end.saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
