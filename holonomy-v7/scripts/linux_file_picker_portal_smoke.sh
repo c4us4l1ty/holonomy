@@ -4,12 +4,22 @@ set -euo pipefail
 binary=${1:?usage: linux_file_picker_portal_smoke.sh LINUX_BINARY}
 binary=$(realpath -- "$binary")
 
-for command in gdbus xdg-desktop-portal xdotool; do
+for command in gdbus xdotool; do
     if ! command -v "$command" >/dev/null 2>&1; then
         echo "FAIL: required Linux portal smoke-test command is missing: $command" >&2
         exit 2
     fi
 done
+portal_daemon=$(command -v xdg-desktop-portal || true)
+for candidate in /usr/libexec/xdg-desktop-portal /usr/lib/xdg-desktop-portal; do
+    if [[ -z "$portal_daemon" && -x "$candidate" ]]; then
+        portal_daemon=$candidate
+    fi
+done
+if [[ -z "$portal_daemon" ]]; then
+    echo "FAIL: the xdg-desktop-portal daemon executable is missing" >&2
+    exit 2
+fi
 gtk_backend=$(command -v xdg-desktop-portal-gtk || true)
 for candidate in /usr/libexec/xdg-desktop-portal-gtk /usr/lib/xdg-desktop-portal-gtk \
     /usr/lib/xdg-desktop-portal/xdg-desktop-portal-gtk; do
@@ -101,7 +111,7 @@ fail() {
     return 1
 }
 
-xdg-desktop-portal --replace --verbose >"$portal_log" 2>&1 &
+"$portal_daemon" --replace --verbose >"$portal_log" 2>&1 &
 portal_pid=$!
 "$gtk_backend" >"$backend_log" 2>&1 &
 backend_pid=$!
