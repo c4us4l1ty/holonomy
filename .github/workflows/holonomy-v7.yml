@@ -101,6 +101,22 @@ jobs:
             cat /tmp/cargo-summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
+      - name: Measure bounded-draft performance baseline
+        run: |
+          mkdir -p target/performance-baseline
+          rustc --version > target/performance-baseline/rustc-version.txt
+          uname -a > target/performance-baseline/runner.txt
+          cargo bench --locked -p holonomy-v7-text-window --bench draft_baseline \
+            | tee target/performance-baseline/draft-baseline.jsonl
+          {
+            echo '### Bounded-draft performance baseline (exploratory)'
+            echo
+            echo 'Times are p50/p95/max nanoseconds across 200 samples per operation. Runner and compiler metadata are saved as workflow artifacts.'
+            echo
+            echo '```jsonl'
+            cat target/performance-baseline/draft-baseline.jsonl
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build Linux GPUI shell executable
         run: cargo build --locked --target x86_64-unknown-linux-gnu -p holonomy-v7-gpui-core-check
       - name: Export resolved Cargo dependency SBOM
@@ -227,3 +243,11 @@ jobs:
           path: holonomy-v7/target/holonomy-v7-sbom.cdx.json
           if-no-files-found: error
           retention-days: 3
+      - name: Save performance baseline for review
+        if: always() && hashFiles('holonomy-v7/target/performance-baseline/draft-baseline.jsonl') != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: holonomy-v7-draft-performance-baseline
+          path: holonomy-v7/target/performance-baseline/
+          if-no-files-found: error
+          retention-days: 30
