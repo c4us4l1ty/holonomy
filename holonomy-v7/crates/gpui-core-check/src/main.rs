@@ -2367,17 +2367,14 @@ mod tests {
         let missing_path = directory.path("missing.md");
         fs::write(&valid_path, "Imported 🙂\nline two").unwrap();
         fs::write(&invalid_utf8_path, [0xff, 0xfe, 0xfd]).unwrap();
-        fs::write(
-            &oversized_path,
-            vec![b'x'; MAX_MARKDOWN_FILE_BYTES + 1],
-        )
-        .unwrap();
+        fs::write(&oversized_path, vec![b'x'; MAX_MARKDOWN_FILE_BYTES + 1]).unwrap();
         fs::write(&wrong_extension_path, "not imported").unwrap();
         fs::create_dir(&non_file_path).unwrap();
 
         let mut current = MarkdownDraft::from_markdown("keep this draft").unwrap();
         let imported = read_markdown_file(&valid_path).unwrap();
-        let (status, changed) = apply_import_outcome(&mut current, ImportOutcome::Imported(imported));
+        let (status, changed) =
+            apply_import_outcome(&mut current, ImportOutcome::Imported(imported));
         assert!(changed);
         assert!(status.contains("Imported Markdown"));
         assert_eq!(current.as_markdown(), "Imported 🙂\nline two");
@@ -2399,7 +2396,10 @@ mod tests {
 
         let before = current.as_markdown().to_owned();
         let missing = read_markdown_file(&missing_path).unwrap_err();
-        assert!(matches!(missing, MarkdownFileError::Io(std::io::ErrorKind::NotFound)));
+        assert!(matches!(
+            missing,
+            MarkdownFileError::Io(std::io::ErrorKind::NotFound)
+        ));
         let (_, changed) = apply_import_outcome(&mut current, ImportOutcome::Failed(missing));
         assert!(!changed);
         assert_eq!(current.as_markdown(), before);
@@ -2409,11 +2409,7 @@ mod tests {
         assert_eq!(current.as_markdown(), before);
 
         let exact_limit_path = directory.path("exact-limit.md");
-        fs::write(
-            &exact_limit_path,
-            vec![b'x'; MAX_MARKDOWN_FILE_BYTES],
-        )
-        .unwrap();
+        fs::write(&exact_limit_path, vec![b'x'; MAX_MARKDOWN_FILE_BYTES]).unwrap();
         assert_eq!(
             read_markdown_file(&exact_limit_path).unwrap().len_bytes(),
             MAX_MARKDOWN_FILE_BYTES
@@ -2445,7 +2441,10 @@ mod tests {
         let normalized = normalize_export_path(&extensionless).unwrap();
         write_markdown_file(&normalized, &exact_limit, false).unwrap();
         assert_eq!(normalized, directory.path("extensionless.md"));
-        assert_eq!(fs::read(&normalized).unwrap().len(), MAX_MARKDOWN_FILE_BYTES);
+        assert_eq!(
+            fs::read(&normalized).unwrap().len(),
+            MAX_MARKDOWN_FILE_BYTES
+        );
 
         assert_eq!(
             write_markdown_file(&output_path, &format!("{exact_limit}x"), true),
@@ -2515,10 +2514,10 @@ mod tests {
             assert!(!options.directories);
             assert!(!options.multiple);
             assert_eq!(
-                options
-                    .extensions
-                    .as_ref()
-                    .map(|extensions| extensions.iter().map(|ext| ext.as_ref()).collect::<Vec<_>>()),
+                options.extensions.as_ref().map(|extensions| extensions
+                    .iter()
+                    .map(|ext| ext.as_ref())
+                    .collect::<Vec<_>>()),
                 Some(vec!["md"])
             );
             None
@@ -2579,7 +2578,9 @@ mod tests {
         cx.simulate_new_path_selection(move |_| Some(selected_overwrite_path));
         cx.run_until_parked();
         assert!(cx.has_pending_prompt());
-        let (message, detail) = cx.pending_prompt().expect("existing file asks before overwrite");
+        let (message, detail) = cx
+            .pending_prompt()
+            .expect("existing file asks before overwrite");
         assert!(message.contains("Overwrite existing Markdown file"));
         assert!(detail.contains("only be overwritten if you choose Overwrite"));
         cx.simulate_prompt_answer("Cancel");
