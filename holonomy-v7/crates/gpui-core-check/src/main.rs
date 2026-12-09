@@ -249,11 +249,14 @@ fn write_markdown_file(
             fs::rename(&temp_path, path).map_err(markdown_file_error)?;
         }
     }
-    let outcome = match existing_permissions {
-        Some(permissions) if temp_file.set_permissions(permissions).is_err() => {
+    let outcome = if let Some(permissions) = existing_permissions {
+        if temp_file.set_permissions(permissions).is_err() {
             ExportWriteOutcome::PermissionsNotPreserved
+        } else {
+            ExportWriteOutcome::Saved
         }
-        Some(_) | None => ExportWriteOutcome::Saved,
+    } else {
+        ExportWriteOutcome::Saved
     };
     drop(temp_file);
     Ok(outcome)
