@@ -4,7 +4,7 @@ set -euo pipefail
 binary=${1:?usage: linux_file_picker_portal_smoke.sh LINUX_BINARY}
 binary=$(realpath -- "$binary")
 
-for command in dbus-update-activation-environment gdbus xdotool; do
+for command in dbus-update-activation-environment gdbus openbox xdotool; do
     if ! command -v "$command" >/dev/null 2>&1; then
         echo "FAIL: required Linux portal smoke-test command is missing: $command" >&2
         exit 2
@@ -60,6 +60,7 @@ work_dir=$(mktemp -d "${TMPDIR:-/tmp}/holonomy-file-picker.XXXXXX")
 chmod 700 "$work_dir"
 active_app_pid=""
 app_log=""
+wm_pid=""
 portal_pid=""
 document_portal_pid=""
 permission_store_pid=""
@@ -75,6 +76,10 @@ cleanup() {
     if [[ -n "$portal_pid" ]] && kill -0 "$portal_pid" 2>/dev/null; then
         kill -TERM "$portal_pid" 2>/dev/null || true
         wait "$portal_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$wm_pid" ]] && kill -0 "$wm_pid" 2>/dev/null; then
+        kill -TERM "$wm_pid" 2>/dev/null || true
+        wait "$wm_pid" 2>/dev/null || true
     fi
     if [[ -n "$document_portal_pid" ]] && kill -0 "$document_portal_pid" 2>/dev/null; then
         kill -TERM "$document_portal_pid" 2>/dev/null || true
@@ -137,6 +142,14 @@ fail() {
 # runtime/data tree. Copy the final environment into D-Bus activation so any
 # service it must activate cannot inherit the caller's unrelated paths.
 dbus-update-activation-environment --all
+
+openbox --sm-disable >"$work_dir/openbox.log" 2>&1 &
+wm_pid=$!
+sleep 0.5
+if ! kill -0 "$wm_pid" 2>/dev/null; then
+    fail "the X11 window manager exited during startup" || true
+    exit 1
+fi
 
 bus_name_has_owner() {
     local reply
@@ -222,6 +235,7 @@ if ((portal_ready == 0)); then
     fail "the GTK-backed FileChooser portal interface did not become ready" || true
     exit 1
 fi
+echo "PASS: private D-Bus, document portal, permission store, and GTK FileChooser interface are ready"
 
 wait_for_app_window() {
     local app_pid=$1
@@ -297,8 +311,9 @@ choose_path_in_portal() {
     local window_id=$1
     local path=$2
     xdotool windowfocus --sync "$window_id"
+    sleep 0.3
     xdotool key --clearmodifiers ctrl+l
-    sleep 0.2
+    sleep 0.3
     xdotool type --clearmodifiers --delay 1 "$path"
     xdotool key --clearmodifiers Return
     sleep 0.4
@@ -317,6 +332,7 @@ run_import() {
     local app_window
     app_window=$(wait_for_app_window "$active_app_pid")
     xdotool windowfocus --sync "$app_window"
+    sleep 0.2
     xdotool key --clearmodifiers ctrl+o
     local chooser
     chooser=$(wait_for_chooser 'Open File' "$active_app_pid")
@@ -342,6 +358,7 @@ start_app export
 log=$app_log
 app_window=$(wait_for_app_window "$active_app_pid")
 xdotool windowfocus --sync "$app_window"
+sleep 0.2
 xdotool key --clearmodifiers ctrl+s
 chooser=$(wait_for_chooser 'Save File' "$active_app_pid")
 choose_path_in_portal "$chooser" "$output_markdown"
