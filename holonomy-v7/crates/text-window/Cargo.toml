@@ -9,9 +9,16 @@ publish.workspace = true
 [dependencies]
 unicode-segmentation = "1.13"
 
+[features]
+allocation-probe = []
+
 [lib]
 path = "src/lib.rs"
 
 [[bench]]
 name = "draft_baseline"
+harness = false
+
+[[bench]]
+name = "chunked_source_baseline"
 harness = false
