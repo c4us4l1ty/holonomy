@@ -470,10 +470,7 @@ impl ChunkedSource {
         }
     }
 
-    fn byte_range_to_utf16(
-        &self,
-        range: Range<usize>,
-    ) -> Result<Range<usize>, ChunkedSourceError> {
+    fn byte_range_to_utf16(&self, range: Range<usize>) -> Result<Range<usize>, ChunkedSourceError> {
         if range.start > range.end || range.end > self.byte_len {
             return Err(ChunkedSourceError::RangeOutOfBounds);
         }
@@ -568,10 +565,7 @@ impl ChunkedSource {
             .saturating_sub(1);
         let piece = &self.pieces[piece_index];
         let mut local_break_index = break_index - self.line_break_starts[piece_index];
-        if piece_index > 0
-            && self.pieces[piece_index - 1].ends_with_cr
-            && piece.starts_with_lf
-        {
+        if piece_index > 0 && self.pieces[piece_index - 1].ends_with_cr && piece.starts_with_lf {
             local_break_index += 1;
         }
 
@@ -601,9 +595,7 @@ impl ChunkedSource {
     }
 
     fn line_break_end(&self, break_start: usize) -> usize {
-        if self.byte_at(break_start) == Some(b'\r')
-            && self.byte_at(break_start + 1) == Some(b'\n')
-        {
+        if self.byte_at(break_start) == Some(b'\r') && self.byte_at(break_start + 1) == Some(b'\n') {
             break_start + 2
         } else {
             break_start + 1
@@ -736,7 +728,9 @@ mod tests {
         assert!(streamed.max_backing_leaf_bytes() <= CHUNKED_SOURCE_LEAF_BYTES);
         assert_eq!(streamed.retained_backing_bytes(), MAX_CHUNKED_SOURCE_BYTES);
         assert_eq!(
-            streamed.copy_window(MAX_CHUNKED_SOURCE_BYTES - 4, 4).unwrap(),
+            streamed
+                .copy_window(MAX_CHUNKED_SOURCE_BYTES - 4, 4)
+                .unwrap(),
             "tail"
         );
     }
@@ -764,10 +758,7 @@ mod tests {
             .unwrap();
         assert!(window.len() <= CHUNKED_SOURCE_QUERY_BYTES);
         assert!(window.starts_with('🙂'));
-        assert_eq!(
-            chunked.utf16_range_to_bytes(4095..4097).unwrap(),
-            emoji
-        );
+        assert_eq!(chunked.utf16_range_to_bytes(4095..4097).unwrap(), emoji);
         assert_eq!(chunked.byte_offset_to_utf16(emoji.end).unwrap(), 4097);
         let (actual, copied) = chunked
             .copy_utf16_window(4095..4097, CHUNKED_SOURCE_QUERY_BYTES)
@@ -787,10 +778,7 @@ mod tests {
         assert!(chunked.max_backing_leaf_bytes() <= CHUNKED_SOURCE_LEAF_BYTES);
         assert!(chunked.retained_backing_bytes() <= source.len() + CHUNKED_SOURCE_LEAF_BYTES);
         assert_eq!(chunked.copy_window(0, 8).unwrap(), "xxxxxxxx");
-        assert_eq!(
-            chunked.copy_window(position - 1, 5).unwrap(),
-            "x🙂"
-        );
+        assert_eq!(chunked.copy_window(position - 1, 5).unwrap(), "x🙂");
         assert_eq!(chunked.copy_window(position + 4, 4).unwrap(), "xxxx");
     }
 
@@ -869,7 +857,10 @@ mod tests {
         let source = format!("{}\r\nend", "x".repeat(CHUNKED_SOURCE_LEAF_BYTES - 1));
         let chunked = ChunkedSource::from_text(&source).unwrap();
         assert_eq!(chunked.line_count(), 2);
-        assert_eq!(chunked.line_range(0).unwrap(), 0..CHUNKED_SOURCE_LEAF_BYTES - 1);
+        assert_eq!(
+            chunked.line_range(0).unwrap(),
+            0..CHUNKED_SOURCE_LEAF_BYTES - 1
+        );
         assert_eq!(
             chunked.line_range(1).unwrap(),
             (CHUNKED_SOURCE_LEAF_BYTES + 1)..(CHUNKED_SOURCE_LEAF_BYTES + 4)
