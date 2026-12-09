@@ -78,7 +78,7 @@ jobs:
           text = Path('/tmp/cargo-test.log').read_text(errors='replace')
           text = re.sub(r'\x1b\[[0-9;]*m', '', text)
           lines = text.splitlines()
-          errors = [i for i, line in enumerate(lines) if re.search(r'^\s*(?:error(?:\[[^]]+\])?:|could not compile|failed to run|Caused by:|signal:)', line, re.I)]
+          errors = [i for i, line in enumerate(lines) if re.search(r'(?:^|\s)(?:error(?:\[[^]]+\])?:|could not compile|failed to run|Caused by:|signal:)', line, re.I)]
           linker_errors = [line for line in lines if re.search(r'(?:ld:|cannot find -l|undefined reference|collect2: error|linker .* failed)', line, re.I)]
           if linker_errors:
               report = '\n'.join(line[:500] for line in linker_errors[-50:])
@@ -165,6 +165,8 @@ jobs:
           exit "$status"
       - name: Exercise native X11 text input and selection in isolated network namespace
         run: bash scripts/run_in_network_namespace.sh timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
+      - name: Exercise native X11 preview scrolling in isolated network namespace
+        run: bash scripts/run_in_network_namespace.sh timeout --signal=TERM 45s xvfb-run -a bash scripts/native_x11_scroll_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-scroll.log
       - name: Exercise external IBus XIM preedit, commit, and candidate placement
         run: |
           set +e
