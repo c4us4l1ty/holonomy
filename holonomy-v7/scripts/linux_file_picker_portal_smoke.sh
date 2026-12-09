@@ -120,7 +120,8 @@ EOF
 mkdir -m 700 "$work_dir/input" "$work_dir/output"
 input_markdown="$work_dir/input/private-import.md"
 input_other="$work_dir/input/not-markdown.txt"
-output_markdown="$work_dir/output/new-export.md"
+output_selection_without_extension="$work_dir/output/new-export"
+output_markdown="$output_selection_without_extension.md"
 printf '# Portal import fixture\n\nSelected through the Linux file chooser.\n' >"$input_markdown"
 printf 'This is deliberately not Markdown.\n' >"$input_other"
 chmod 600 "$input_markdown" "$input_other"
@@ -361,7 +362,7 @@ xdotool windowfocus --sync "$app_window"
 sleep 0.2
 xdotool key --clearmodifiers ctrl+s
 chooser=$(wait_for_chooser 'Save File' "$active_app_pid")
-choose_path_in_portal "$chooser" "$output_markdown"
+choose_path_in_portal "$chooser" "$output_selection_without_extension"
 wait_for_marker_and_exit "HOLONOMY_FILE_PICKER_EXPORT result=saved bytes=$expected_export_bytes" "$log" "$active_app_pid"
 if [[ ! -f "$output_markdown" ]]; then
     fail "the portal-selected export path was not created" || exit 1
@@ -375,4 +376,19 @@ if ! cmp -s "$output_markdown" <(printf '# Portal export fixture\n\nSaved throug
 fi
 
 echo "PASS: real GTK portal SaveFile chooser returned the path; app created mode-0600 export with exact bounded fixture bytes"
+
+start_app export
+log=$app_log
+app_window=$(wait_for_app_window "$active_app_pid")
+xdotool windowfocus --sync "$app_window"
+sleep 0.2
+xdotool key --clearmodifiers ctrl+s
+chooser=$(wait_for_chooser 'Save File' "$active_app_pid")
+xdotool windowfocus --sync "$chooser"
+xdotool key --clearmodifiers Escape
+wait_for_marker_and_exit "HOLONOMY_FILE_PICKER_EXPORT result=cancelled" "$log" "$active_app_pid"
+if [[ -e "$work_dir/output/cancelled.md" ]]; then
+    fail "cancelling the SaveFile portal unexpectedly created a file" || exit 1
+fi
+echo "PASS: cancelling the real GTK portal SaveFile chooser created no file"
 echo "PASS: Linux portal file-picker smoke completed (GTK backend, X11/Xvfb, private D-Bus session)"
