@@ -78,7 +78,7 @@ jobs:
           text = Path('/tmp/cargo-test.log').read_text(errors='replace')
           text = re.sub(r'\x1b\[[0-9;]*m', '', text)
           lines = text.splitlines()
-          errors = [i for i, line in enumerate(lines) if re.search(r'^\s*(?:error(?:\[[^]]+\])?:|could not compile|failed to run|Caused by:|signal:)', line, re.I)]
+          errors = [i for i, line in enumerate(lines) if re.search(r'(?:^|\s)(?:error(?:\[[^]]+\])?:|could not compile|failed to run|Caused by:|signal:)', line, re.I)]
           linker_errors = [line for line in lines if re.search(r'(?:ld:|cannot find -l|undefined reference|collect2: error|linker .* failed)', line, re.I)]
           if linker_errors:
               report = '\n'.join(line[:500] for line in linker_errors[-50:])
