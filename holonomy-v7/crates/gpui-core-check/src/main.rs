@@ -3609,6 +3609,12 @@ mod tests {
         });
         assert!(cx.simulate_accessibility_activation().is_some());
         cx.run_until_parked();
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            window.simulate_next_frame(app);
+            window.draw(app).clear(app);
+        });
+        cx.run_until_parked();
         let _ = cx.accessibility_tree_update();
 
         let (scroll_handle, scroll_bounds) = cx.update(|_, app| {
@@ -3630,6 +3636,12 @@ mod tests {
                 modifiers: gpui::Modifiers::none(),
                 touch_phase: gpui::TouchPhase::Moved,
                 source: gpui::ScrollSource::Pointer,
+            });
+            cx.run_until_parked();
+            cx.update(|window, app| {
+                window.draw(app).clear(app);
+                window.simulate_next_frame(app);
+                window.draw(app).clear(app);
             });
             cx.run_until_parked();
         };
@@ -3681,7 +3693,7 @@ mod tests {
         assert!(cx.update(|_, app| view.read(app).draft.selection_reversed()));
         assert!(
             (forward_anchor_y - expected_forward_anchor_y).abs() <= px(1.),
-            "the overlap keeps the document position continuous across the window boundary"
+            "the overlap preserves position: actual={forward_anchor_y:?}, expected={expected_forward_anchor_y:?}, offset={forward_offset:?}, max={forward_max:?}"
         );
         assert!(forward_offset <= px(0.) && forward_offset >= -forward_max);
         let (source_unchanged, selection_is_offscreen, accessible_value) = cx.update(|_, app| {
