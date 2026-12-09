@@ -5,6 +5,8 @@
 //! callback from retaining/copying the borrowed text. The caller must keep
 //! callbacks short and account for every copy it creates.
 
+pub mod chunked_source;
+
 use std::collections::VecDeque;
 use std::io::{self, Error, ErrorKind, Read};
 use std::ops::{ControlFlow, Range};

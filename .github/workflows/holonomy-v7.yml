@@ -101,13 +101,18 @@ jobs:
             cat /tmp/cargo-summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
-      - name: Measure bounded-draft performance baseline
+      - name: Measure text-window performance baselines (exploratory)
         run: |
           mkdir -p target/performance-baseline
           rustc --version > target/performance-baseline/rustc-version.txt
           uname -a > target/performance-baseline/runner.txt
           cargo bench --locked -p holonomy-v7-text-window --bench draft_baseline \
             | tee target/performance-baseline/draft-baseline.jsonl
+          cargo bench --locked -p holonomy-v7-text-window --bench chunked_source_baseline \
+            | tee target/performance-baseline/chunked-source-baseline.jsonl
+          cargo bench --locked -p holonomy-v7-text-window --features allocation-probe \
+            --bench chunked_source_baseline \
+            | tee target/performance-baseline/chunked-source-allocation.jsonl
           {
             echo '### Bounded-draft performance baseline (exploratory)'
             echo
@@ -115,6 +120,20 @@ jobs:
             echo
             echo '```jsonl'
             cat target/performance-baseline/draft-baseline.jsonl
+            echo '```'
+            echo
+            echo '### Chunked-source prototype baseline (exploratory)'
+            echo
+            echo 'The matrix covers 64 KiB, 1 MiB, and 10 MiB mixed-Unicode, long-line, and newline-dense fixtures. Fixture rows report piece counts, retained backing bytes, sparse line-index entries, and line count. A separate instrumented run reports peak extra live allocator bytes for load, window, mapping, line lookup, search, and edit operations; this is not process RSS and excludes the caller-owned fixture and allocator-internal slack.'
+            echo
+            echo '```jsonl'
+            cat target/performance-baseline/chunked-source-baseline.jsonl
+            echo '```'
+            echo
+            echo '### Chunked-source allocation probe (instrumented, exploratory)'
+            echo
+            echo '```jsonl'
+            cat target/performance-baseline/chunked-source-allocation.jsonl
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Build Linux GPUI shell executable
@@ -243,11 +262,11 @@ jobs:
           path: holonomy-v7/target/holonomy-v7-sbom.cdx.json
           if-no-files-found: error
           retention-days: 3
-      - name: Save performance baseline for review
+      - name: Save text-window performance baselines for review
         if: always() && hashFiles('holonomy-v7/target/performance-baseline/draft-baseline.jsonl') != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: holonomy-v7-draft-performance-baseline
+          name: holonomy-v7-text-window-performance-baseline
           path: holonomy-v7/target/performance-baseline/
           if-no-files-found: error
           retention-days: 30
