@@ -45,6 +45,12 @@ enum ExportTargetState {
     ExistingFile,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExportWriteOutcome {
+    Saved,
+    PermissionsNotPreserved,
+}
+
 fn markdown_file_error(error: std::io::Error) -> MarkdownFileError {
     MarkdownFileError::Io(error.kind())
 }
@@ -142,6 +148,20 @@ fn inspect_export_target(path: &Path) -> Result<ExportTargetState, MarkdownFileE
     }
 }
 
+fn existing_export_permissions(path: &Path) -> Result<fs::Permissions, MarkdownFileError> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            MarkdownFileError::OverwriteTargetChanged
+        } else {
+            markdown_file_error(error)
+        }
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(MarkdownFileError::InvalidTarget);
+    }
+    Ok(metadata.permissions())
+}
+
 fn export_parent(path: &Path) -> &Path {
     path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -157,7 +177,14 @@ fn create_export_temp_file(parent: &Path) -> Result<(PathBuf, File), MarkdownFil
         name.push(sequence.to_string());
         name.push(".tmp");
         let path = parent.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(markdown_file_error(error)),
@@ -178,7 +205,7 @@ fn write_markdown_file(
     path: &Path,
     contents: &str,
     allow_overwrite: bool,
-) -> Result<(), MarkdownFileError> {
+) -> Result<ExportWriteOutcome, MarkdownFileError> {
     if !has_markdown_extension(path) {
         return Err(MarkdownFileError::InvalidExtension);
     }
@@ -196,14 +223,18 @@ fn write_markdown_file(
         }
         _ => {}
     }
+    let existing_permissions = match target_state {
+        ExportTargetState::Missing => None,
+        ExportTargetState::ExistingFile => Some(existing_export_permissions(path)?),
+    };
 
-    let (temp_path, mut temp_file) = create_export_temp_file(export_parent(path))?;
+    let (temp_path, file) = create_export_temp_file(export_parent(path))?;
     let _cleanup = ExportTempCleanup(temp_path.clone());
+    let mut temp_file = file;
     temp_file
         .write_all(contents.as_bytes())
         .map_err(markdown_file_error)?;
     temp_file.sync_all().map_err(markdown_file_error)?;
-    drop(temp_file);
 
     match target_state {
         ExportTargetState::Missing => {
@@ -218,7 +249,14 @@ fn write_markdown_file(
             fs::rename(&temp_path, path).map_err(markdown_file_error)?;
         }
     }
-    Ok(())
+    let outcome = match existing_permissions {
+        Some(permissions) if temp_file.set_permissions(permissions).is_err() => {
+            ExportWriteOutcome::PermissionsNotPreserved
+        }
+        Some(_) | None => ExportWriteOutcome::Saved,
+    };
+    drop(temp_file);
+    Ok(outcome)
 }
 
 fn native_text_summary(draft: &MarkdownDraft) -> String {
@@ -1093,6 +1131,20 @@ enum ExportOutcome {
     PickerFailed,
     Failed(MarkdownFileError),
     Saved(usize),
+    SavedPermissionsNotPreserved(usize),
+}
+
+fn export_write_outcome(
+    bytes: usize,
+    result: Result<ExportWriteOutcome, MarkdownFileError>,
+) -> ExportOutcome {
+    match result {
+        Ok(ExportWriteOutcome::Saved) => ExportOutcome::Saved(bytes),
+        Ok(ExportWriteOutcome::PermissionsNotPreserved) => {
+            ExportOutcome::SavedPermissionsNotPreserved(bytes)
+        }
+        Err(error) => ExportOutcome::Failed(error),
+    }
 }
 
 fn apply_export_outcome(shell: &mut OfflineShell, outcome: ExportOutcome) {
@@ -1105,6 +1157,9 @@ fn apply_export_outcome(shell: &mut OfflineShell, outcome: ExportOutcome) {
         ExportOutcome::Failed(error) => export_error_status(&error),
         ExportOutcome::Saved(bytes) => format!(
             "Exported a Markdown snapshot ({bytes} bytes). This prototype does not track saved state."
+        ),
+        ExportOutcome::SavedPermissionsNotPreserved(bytes) => format!(
+            "Exported a Markdown snapshot ({bytes} bytes), but could not preserve the existing file permissions."
         ),
     };
 }
@@ -1174,10 +1229,7 @@ fn begin_export(view: Entity<OfflineShell>, window: &mut Window, app: &mut App) 
                                         write_markdown_file(&path, &source, false)
                                     })
                                     .await;
-                                match result {
-                                    Ok(()) => ExportOutcome::Saved(bytes),
-                                    Err(error) => ExportOutcome::Failed(error),
-                                }
+                                export_write_outcome(bytes, result)
                             }
                             Ok(ExportTargetState::ExistingFile) => {
                                 let file_name = safe_markdown_file_name(&path);
@@ -1213,10 +1265,7 @@ fn begin_export(view: Entity<OfflineShell>, window: &mut Window, app: &mut App) 
                                             write_markdown_file(&path, &source, true)
                                         })
                                         .await;
-                                    match result {
-                                        Ok(()) => ExportOutcome::Saved(bytes),
-                                        Err(error) => ExportOutcome::Failed(error),
-                                    }
+                                    export_write_outcome(bytes, result)
                                 }
                             }
                         }
@@ -2480,6 +2529,48 @@ mod tests {
                 .count(),
             0,
             "temporary export files are cleaned up after success and failure"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn markdown_export_uses_private_staging_and_preserves_existing_mode_bits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = TestDirectory::new();
+        let existing_path = directory.path("existing.md");
+        fs::write(&existing_path, "old content").unwrap();
+        fs::set_permissions(&existing_path, fs::Permissions::from_mode(0o640)).unwrap();
+
+        let (temporary_path, temporary_file) = create_export_temp_file(&directory.0).unwrap();
+        assert_eq!(
+            temporary_file.metadata().unwrap().permissions().mode() & 0o077,
+            0,
+            "the staging file must not grant group or other access"
+        );
+        drop(temporary_file);
+        fs::remove_file(temporary_path).unwrap();
+
+        assert_eq!(
+            write_markdown_file(&existing_path, "replacement", true),
+            Ok(ExportWriteOutcome::Saved)
+        );
+        assert_eq!(fs::read_to_string(&existing_path).unwrap(), "replacement");
+        assert_eq!(
+            fs::metadata(&existing_path).unwrap().permissions().mode() & 0o777,
+            0o640,
+            "an atomic overwrite must preserve the destination's permission bits"
+        );
+
+        let new_path = directory.path("new.md");
+        assert_eq!(
+            write_markdown_file(&new_path, "private note", false),
+            Ok(ExportWriteOutcome::Saved)
+        );
+        assert_eq!(
+            fs::metadata(&new_path).unwrap().permissions().mode() & 0o077,
+            0,
+            "new Markdown exports must not be group- or world-readable"
         );
     }
 
