@@ -108,7 +108,7 @@ export XDG_SESSION_TYPE=x11
 export GSETTINGS_BACKEND=memory
 export GDK_BACKEND=x11
 mkdir -m 700 -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/xdg-desktop-portal" \
-    "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+    "$XDG_DATA_HOME/flatpak/db" "$XDG_CACHE_HOME"
 
 # Select the real GTK portal backend explicitly so this test cannot silently use
 # a mock/TestPlatform picker or a different desktop's unavailable implementation.
@@ -133,13 +133,9 @@ fail() {
     for log in "$work_dir"/*.log; do
         if [[ -f "$log" ]]; then
             echo "--- $log ---" >&2
-            tail -n 100 "$log" >&2 || true
+            tail -n 12 "$log" >&2 || true
         fi
     done
-    if [[ -f "$portal_log" ]]; then
-        echo "--- $portal_log ---" >&2
-        tail -n 100 "$portal_log" >&2 || true
-    fi
     return 1
 }
 
