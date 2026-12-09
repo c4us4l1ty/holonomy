@@ -10,7 +10,7 @@ The first automated performance harness measured the existing model only up to i
 
 The current branch adds an independent `ChunkedSource` model in `crates/text-window/src/chunked_source.rs`; it is not yet integrated into the GPUI shell. It accepts at most 10 MiB, stores immutable UTF-8 backing leaves of at most 4 KiB, provides byte/UTF-16 mapping and 4 KiB copy windows, streams exact forward search with a query capped at 4 KiB, and exposes viewport line ranges capped at 512 descriptors including overscan. Its per-piece byte, UTF-16, and CRLF-aware line summaries avoid a full-document index rebuild on ordinary edits; descriptor/prefix vectors are rebuilt in O(piece count). If live pieces exceed 10,240, edits stream-rechunk the source into bounded leaves using a leaf-sized scratch buffer instead of flattening the document.
 
-These are structural limits, not measured process-memory guarantees. A single source can retain at most 40 MiB of unique leaf payload from the 10,240-piece cap and 4 KiB leaf cap. A worst-case edit that triggers compaction can transiently hold up to 60 MiB of backing payload across old retained leaves, replacement leaves, and the rechunked result. These payload-only ceilings exclude allocator metadata/slack, piece/index vectors, the caller-owned input, clones retained elsewhere, and GPUI/undo memory. The workflow adds a separate `System`-allocator probe for peak extra live allocation bytes per load/window/mapping/line/search/edit operation; this probe and the scale benchmark still require hosted validation. It does not measure RSS or set release thresholds.
+These are structural limits, not measured process-memory guarantees. A single source can retain at most 40 MiB of unique leaf payload from the 10,240-piece cap and 4 KiB leaf cap. A worst-case edit that triggers compaction can transiently hold up to 60 MiB of backing payload across old retained leaves, replacement leaves, and the rechunked result. These payload-only ceilings exclude allocator metadata/slack, piece/index vectors, the caller-owned input, clones retained elsewhere, and GPUI/undo memory. Hosted run [48361201945](https://github.com/c4us4l1ty/holonomy/actions/runs/48361201945) passed the 64 KiB/1 MiB/10 MiB timing matrix and the separate `System`-allocator probe for peak extra live allocation bytes per load/window/mapping/line/search/edit operation. It saved `holonomy-v7-text-window-performance-baseline`; the artifact archive could not be downloaded from this sandbox (the storage endpoint returned EOF), so no raw timing or allocation values are recorded here. The probe does not measure RSS or set release thresholds.
 
 The prototype remains a flat vector of pieces, not a balanced rope: edits and index rebuilding are O(piece count), exact search is O(document bytes), and line lookup scans within a 4 KiB leaf after its sparse per-piece index. It has no undo/history, backward/wrapping search, viewport text adapter, IME/accessibility integration, or shell support. A single long line returns a large byte range descriptor; renderers must request its text through the bounded window API. Do not claim the shipping editor supports large documents on the basis of this model.
 
@@ -20,9 +20,9 @@ Use identical deterministic UTF-8 corpora at these logical source sizes:
 
 | Size | Purpose | Status |
 | --- | --- | --- |
-| 64 KiB | Existing prototype ceiling / compatibility baseline | Supported and tested |
-| 1 MiB | Medium-document design target | Not yet supported |
-| 10 MiB | Large-document design target | Not yet supported |
+| 64 KiB | Existing shell ceiling / compatibility baseline | Shell supported; model benchmarked |
+| 1 MiB | Medium-document design target | Model prototype exercised; not shell-integrated |
+| 10 MiB | Large-document design target | Model prototype exercised; not shell-integrated |
 
 Each corpus should include ordinary short paragraphs, mixed-width Unicode, CRLF/LF boundaries, a very long unbroken line, and newline-dense text. Report those shapes separately; a single ASCII repeated-character fixture hides important costs.
 
@@ -62,8 +62,8 @@ The prototype does not prove that a vector of pieces meets interactive latency g
 
 ## Immediate sequence
 
-1. Keep `BUILD-PLAN.md` current with PR #241 and the Unicode-tail fix.
-2. Collect the hosted model baseline and preserve its artifact; then capture a same-machine baseline before setting hard timing gates.
-3. Implement and test the chunked store independently of the current GPUI shell, using the scale and copy-budget invariants above.
-4. Integrate viewport/line virtualization only after the store passes the model tests and benchmarks; preserve the 4 KiB native-window cap.
-5. Close accessibility, IME-while-scrolled, and additional platform gaps in separate, narrowly claimed slices.
+1. Inspect the `holonomy-v7-text-window-performance-baseline` artifact from run [48361201945](https://github.com/c4us4l1ty/holonomy/actions/runs/48361201945) and compare observed p95/allocation rows with the provisional budgets. The archive is present, but this sandbox's download request returned EOF, so those values are not yet quoted here.
+2. Repeat the 64 KiB/1 MiB/10 MiB matrix on a declared same-machine reference runner before setting timing gates; retain the hosted data as exploratory only.
+3. Add differential/property coverage for UTF-16 mapping, edit boundaries, empty/trailing-newline/long-line cases, and compaction. Decide from measurements whether the flat piece vector is adequate or needs a balanced tree.
+4. Integrate viewport text windows only after the model tests pass; instrument requested/materialized bytes and prove rendering stays within 4 KiB per payload and viewport plus overscan.
+5. Close accessibility, scrolled IME, and additional platform gaps as separate evidence slices; do not expand X11/Xvfb claims.
