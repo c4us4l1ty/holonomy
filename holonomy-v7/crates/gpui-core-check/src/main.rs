@@ -5019,6 +5019,10 @@ fn main() {
                         draft
                             .set_selection_utf16(6..6)
                             .expect("native smoke caret is within the sample text");
+                    } else if native_scroll_smoke {
+                        draft
+                            .set_selection_utf16(0..0)
+                            .expect("native scroll smoke caret is at the draft start");
                     }
                     OfflineShell {
                         draft,
