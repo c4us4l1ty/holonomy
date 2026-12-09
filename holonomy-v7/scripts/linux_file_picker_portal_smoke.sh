@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+binary=${1:?usage: linux_file_picker_portal_smoke.sh LINUX_BINARY}
+binary=$(realpath -- "$binary")
+
+for command in gdbus xdg-desktop-portal xdotool; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+        echo "FAIL: required Linux portal smoke-test command is missing: $command" >&2
+        exit 2
+    fi
+done
+gtk_backend=$(command -v xdg-desktop-portal-gtk || true)
+for candidate in /usr/libexec/xdg-desktop-portal-gtk /usr/lib/xdg-desktop-portal-gtk \
+    /usr/lib/xdg-desktop-portal/xdg-desktop-portal-gtk; do
+    if [[ -z "$gtk_backend" && -x "$candidate" ]]; then
+        gtk_backend=$candidate
+    fi
+done
+if [[ -z "$gtk_backend" ]]; then
+    echo "FAIL: the xdg-desktop-portal-gtk backend executable is missing" >&2
+    exit 2
+fi
+if [[ -z ${DBUS_SESSION_BUS_ADDRESS-} || -z ${DISPLAY-} ]]; then
+    echo "FAIL: run this script inside a D-Bus session and an X11 display (for example, dbus-run-session -- xvfb-run ...)" >&2
+    exit 2
+fi
+
+work_dir=$(mktemp -d "${TMPDIR:-/tmp}/holonomy-file-picker.XXXXXX")
+chmod 700 "$work_dir"
+active_app_pid=""
+app_log=""
+portal_pid=""
+backend_pid=""
+portal_log="$work_dir/xdg-desktop-portal.log"
+backend_log="$work_dir/xdg-desktop-portal-gtk.log"
+
+cleanup() {
+    if [[ -n "$active_app_pid" ]] && kill -0 "$active_app_pid" 2>/dev/null; then
+        kill -TERM "$active_app_pid" 2>/dev/null || true
+        wait "$active_app_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$portal_pid" ]] && kill -0 "$portal_pid" 2>/dev/null; then
+        kill -TERM "$portal_pid" 2>/dev/null || true
+        wait "$portal_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$backend_pid" ]] && kill -0 "$backend_pid" 2>/dev/null; then
+        kill -TERM "$backend_pid" 2>/dev/null || true
+        wait "$backend_pid" 2>/dev/null || true
+    fi
+    if [[ ${KEEP_FILE_PICKER_SMOKE_TMP-} == 1 ]]; then
+        echo "Portal smoke artifacts retained at: $work_dir"
+    else
+        rm -rf -- "$work_dir"
+    fi
+}
+trap cleanup EXIT
+
+export HOME="$work_dir/home"
+export XDG_RUNTIME_DIR="$work_dir/runtime"
+export XDG_CONFIG_HOME="$work_dir/config"
+export XDG_DATA_HOME="$work_dir/data-home"
+export XDG_CACHE_HOME="$work_dir/cache"
+export XDG_CURRENT_DESKTOP=Generic
+export XDG_SESSION_TYPE=x11
+export GSETTINGS_BACKEND=memory
+export GDK_BACKEND=x11
+mkdir -m 700 -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/xdg-desktop-portal" \
+    "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+
+# Select the real GTK portal backend explicitly so this test cannot silently use
+# a mock/TestPlatform picker or a different desktop's unavailable implementation.
+cat >"$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf" <<'EOF'
+[preferred]
+default=gtk
+org.freedesktop.impl.portal.FileChooser=gtk
+EOF
+
+mkdir -m 700 "$work_dir/input" "$work_dir/output"
+input_markdown="$work_dir/input/private-import.md"
+input_other="$work_dir/input/not-markdown.txt"
+output_markdown="$work_dir/output/new-export.md"
+printf '# Portal import fixture\n\nSelected through the Linux file chooser.\n' >"$input_markdown"
+printf 'This is deliberately not Markdown.\n' >"$input_other"
+chmod 600 "$input_markdown" "$input_other"
+import_bytes=$(wc -c <"$input_markdown" | tr -d '[:space:]')
+expected_export_bytes=$(printf '# Portal export fixture\n\nSaved through the Linux portal.\n' | wc -c | tr -d '[:space:]')
+
+fail() {
+    echo "FAIL: $*" >&2
+    for log in "$work_dir"/*.log; do
+        if [[ -f "$log" ]]; then
+            echo "--- $log ---" >&2
+            tail -n 100 "$log" >&2 || true
+        fi
+    done
+    if [[ -f "$portal_log" ]]; then
+        echo "--- $portal_log ---" >&2
+        tail -n 100 "$portal_log" >&2 || true
+    fi
+    return 1
+}
+
+xdg-desktop-portal --replace --verbose >"$portal_log" 2>&1 &
+portal_pid=$!
+"$gtk_backend" >"$backend_log" 2>&1 &
+backend_pid=$!
+
+portal_introspection="$work_dir/portal-introspection.txt"
+portal_ready=0
+for _ in {1..100}; do
+    if gdbus introspect --session \
+        --dest org.freedesktop.portal.Desktop \
+        --object-path /org/freedesktop/portal/desktop >"$portal_introspection" 2>/dev/null \
+        && grep -Fq 'org.freedesktop.portal.FileChooser' "$portal_introspection"; then
+        portal_ready=1
+        break
+    fi
+    if ! kill -0 "$portal_pid" 2>/dev/null; then
+        fail "xdg-desktop-portal exited before exposing FileChooser" || true
+        exit 1
+    fi
+    sleep 0.1
+done
+if ((portal_ready == 0)); then
+    fail "the GTK-backed FileChooser portal interface did not become ready" || true
+    exit 1
+fi
+
+wait_for_chooser() {
+    local title_pattern=$1
+    local app_pid=$2
+    local window_id=""
+    for _ in {1..300}; do
+        window_id=$(xdotool search --onlyvisible --name "$title_pattern" 2>/dev/null | head -n 1 || true)
+        if [[ -n "$window_id" ]]; then
+            printf '%s\n' "$window_id"
+            return 0
+        fi
+        if ! kill -0 "$app_pid" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
+    fail "timed out waiting for the actual GTK portal chooser titled '$title_pattern'" || true
+    return 1
+}
+
+wait_for_marker_and_exit() {
+    local marker=$1
+    local log=$2
+    local app_pid=$3
+    for _ in {1..300}; do
+        if grep -Fq "$marker" "$log"; then
+            break
+        fi
+        if ! kill -0 "$app_pid" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
+    if ! grep -Fq "$marker" "$log"; then
+        fail "app did not report expected file-picker result '$marker'" || true
+        return 1
+    fi
+    local status=0
+    wait "$app_pid" || status=$?
+    active_app_pid=""
+    if ((status != 0)); then
+        fail "app exited with status $status after file-picker result '$marker'" || true
+        return 1
+    fi
+}
+
+start_app() {
+    local mode=$1
+    app_log="$work_dir/$mode-$RANDOM.log"
+    HOLONOMY_FILE_PICKER_SMOKE="$mode" "$binary" >"$app_log" 2>&1 &
+    active_app_pid=$!
+}
+
+choose_path_in_portal() {
+    local window_id=$1
+    local path=$2
+    xdotool windowfocus --sync "$window_id"
+    xdotool key --clearmodifiers ctrl+l
+    sleep 0.2
+    xdotool type --clearmodifiers --delay 1 "$path"
+    xdotool key --clearmodifiers Return
+    sleep 0.4
+    # GTK may first commit the location entry, then require a second Return to
+    # accept the selected file. If the chooser already closed, this is a no-op.
+    if xdotool getwindowname "$window_id" >/dev/null 2>&1; then
+        xdotool key --clearmodifiers Return
+    fi
+}
+
+run_import() {
+    local chosen_path=$1
+    local expected_result=$2
+    start_app import
+    local log=$app_log
+    local chooser
+    chooser=$(wait_for_chooser 'Open File' "$active_app_pid")
+    if [[ "$chosen_path" == CANCEL ]]; then
+        xdotool windowfocus --sync "$chooser"
+        xdotool key --clearmodifiers Escape
+    else
+        choose_path_in_portal "$chooser" "$chosen_path"
+    fi
+    wait_for_marker_and_exit "HOLONOMY_FILE_PICKER_IMPORT result=$expected_result" "$log" "$active_app_pid"
+}
+
+run_import "$input_markdown" "imported bytes=$import_bytes"
+echo "PASS: real GTK portal OpenFile chooser selected and app read a mode-0600 Markdown file ($import_bytes bytes)"
+
+run_import "$input_other" "invalid-extension"
+echo "PASS: Linux portal exposes the unfiltered selection; app rejects a non-.md file before import"
+
+run_import CANCEL "cancelled"
+echo "PASS: cancelling the real GTK portal OpenFile chooser returns cleanly without importing"
+
+start_app export
+log=$app_log
+chooser=$(wait_for_chooser 'Save File' "$active_app_pid")
+choose_path_in_portal "$chooser" "$output_markdown"
+wait_for_marker_and_exit "HOLONOMY_FILE_PICKER_EXPORT result=saved bytes=$expected_export_bytes" "$log" "$active_app_pid"
+if [[ ! -f "$output_markdown" ]]; then
+    fail "the portal-selected export path was not created" || exit 1
+fi
+actual_mode=$(stat -c '%a' -- "$output_markdown")
+if [[ "$actual_mode" != 600 ]]; then
+    fail "new export mode was $actual_mode, expected owner-only 600" || exit 1
+fi
+if ! cmp -s "$output_markdown" <(printf '# Portal export fixture\n\nSaved through the Linux portal.\n'); then
+    fail "exported Markdown bytes differ from the fixture" || exit 1
+fi
+
+echo "PASS: real GTK portal SaveFile chooser returned the path; app created mode-0600 export with exact bounded fixture bytes"
+echo "PASS: Linux portal file-picker smoke completed (GTK backend, X11/Xvfb, private D-Bus session)"

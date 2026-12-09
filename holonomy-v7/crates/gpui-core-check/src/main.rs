@@ -25,6 +25,8 @@ const ACCENT: u32 = 0x8ac7b4;
 const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
 const MAX_MARKDOWN_FILE_BYTES: usize = holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES;
 const SAMPLE_MARKDOWN_DRAFT: &str = "# Your notes\n\nClick here and start typing in Markdown.";
+const FILE_PICKER_EXPORT_SMOKE_DRAFT: &str =
+    "# Portal export fixture\n\nSaved through the Linux portal.\n";
 static EXPORT_TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Eq, PartialEq)]
@@ -979,6 +981,24 @@ enum ImportOutcome {
     Imported(MarkdownDraft),
 }
 
+fn import_smoke_summary(outcome: &ImportOutcome) -> String {
+    match outcome {
+        ImportOutcome::Cancelled => "HOLONOMY_FILE_PICKER_IMPORT result=cancelled".into(),
+        ImportOutcome::PickerFailed => "HOLONOMY_FILE_PICKER_IMPORT result=picker-failed".into(),
+        ImportOutcome::Failed(MarkdownFileError::InvalidExtension) => {
+            "HOLONOMY_FILE_PICKER_IMPORT result=invalid-extension".into()
+        }
+        ImportOutcome::Failed(_) => "HOLONOMY_FILE_PICKER_IMPORT result=failed".into(),
+        ImportOutcome::InvalidSelection => {
+            "HOLONOMY_FILE_PICKER_IMPORT result=invalid-selection".into()
+        }
+        ImportOutcome::Imported(draft) => format!(
+            "HOLONOMY_FILE_PICKER_IMPORT result=imported bytes={}",
+            draft.len_bytes()
+        ),
+    }
+}
+
 fn apply_import_outcome(draft: &mut MarkdownDraft, outcome: ImportOutcome) -> (String, bool) {
     match outcome {
         ImportOutcome::Cancelled => ("Import cancelled. The draft is unchanged.".into(), false),
@@ -1105,6 +1125,12 @@ fn begin_import(view: Entity<OfflineShell>, window: &mut Window, app: &mut App) 
                 }
             };
 
+            if std::env::var_os("HOLONOMY_FILE_PICKER_SMOKE").is_some() {
+                println!("{}", import_smoke_summary(&outcome));
+                let _ = async_cx.update(|cx| cx.quit());
+                return;
+            }
+
             let update = weak_view.update(async_cx, |shell, cx| {
                 let (status, imported) = apply_import_outcome(&mut shell.draft, outcome);
                 shell.file_operation_in_progress = false;
@@ -1147,6 +1173,20 @@ fn export_write_outcome(
             ExportOutcome::SavedPermissionsNotPreserved(bytes)
         }
         Err(error) => ExportOutcome::Failed(error),
+    }
+}
+
+fn export_smoke_summary(outcome: &ExportOutcome) -> String {
+    match outcome {
+        ExportOutcome::Cancelled => "HOLONOMY_FILE_PICKER_EXPORT result=cancelled".into(),
+        ExportOutcome::PickerFailed => "HOLONOMY_FILE_PICKER_EXPORT result=picker-failed".into(),
+        ExportOutcome::Failed(_) => "HOLONOMY_FILE_PICKER_EXPORT result=failed".into(),
+        ExportOutcome::Saved(bytes) => {
+            format!("HOLONOMY_FILE_PICKER_EXPORT result=saved bytes={bytes}")
+        }
+        ExportOutcome::SavedPermissionsNotPreserved(bytes) => format!(
+            "HOLONOMY_FILE_PICKER_EXPORT result=saved-permissions-not-preserved bytes={bytes}"
+        ),
     }
 }
 
@@ -1275,6 +1315,12 @@ fn begin_export(view: Entity<OfflineShell>, window: &mut Window, app: &mut App) 
                     }
                 },
             };
+
+            if std::env::var_os("HOLONOMY_FILE_PICKER_SMOKE").is_some() {
+                println!("{}", export_smoke_summary(&outcome));
+                let _ = async_cx.update(|cx| cx.quit());
+                return;
+            }
 
             if let Ok(focus_handle) = weak_view.update(async_cx, |shell, cx| {
                 apply_export_outcome(shell, outcome);
@@ -4425,14 +4471,27 @@ fn main() {
         std::process::exit(1);
     }
 
+    let file_picker_smoke = std::env::var("HOLONOMY_FILE_PICKER_SMOKE").ok();
+    if let Some(mode) = file_picker_smoke.as_deref() {
+        if !matches!(mode, "import" | "export") {
+            eprintln!("unsupported HOLONOMY_FILE_PICKER_SMOKE mode: {mode}");
+            std::process::exit(2);
+        }
+    }
+
     let platform = gpui_linux::current_platform(false);
-    Application::with_platform(platform).run(|cx: &mut App| {
+    Application::with_platform(platform).run(move |cx: &mut App| {
         let native_input_smoke = std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some();
+        let mut file_picker_shell = None;
         let window = cx
             .open_window(WindowOptions::default(), |_, cx| {
-                cx.new(|cx| {
+                let shell = cx.new(|cx| {
                     let source = if native_input_smoke {
                         "A🙂e\u{301}Z"
+                    } else if file_picker_smoke.as_deref() == Some("import") {
+                        ""
+                    } else if file_picker_smoke.as_deref() == Some("export") {
+                        FILE_PICKER_EXPORT_SMOKE_DRAFT
                     } else {
                         SAMPLE_MARKDOWN_DRAFT
                     };
@@ -4455,9 +4514,22 @@ fn main() {
                             "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
                         file_operation_in_progress: false,
                     }
-                })
+                });
+                file_picker_shell = Some(shell.clone());
+                shell
             })
             .expect("failed to open the Holonomy shell window");
+
+        if let Some(mode) = file_picker_smoke.as_deref() {
+            let shell = file_picker_shell.expect("file-picker smoke keeps its shell entity");
+            window
+                .update(cx, |_, window, cx| match mode {
+                    "import" => begin_import(shell, window, cx),
+                    "export" => begin_export(shell, window, cx),
+                    _ => unreachable!("file-picker smoke mode was validated before launch"),
+                })
+                .expect("failed to start the Linux file-picker smoke flow");
+        }
 
         if native_input_smoke {
             window
