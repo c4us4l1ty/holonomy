@@ -1,6 +1,5 @@
 use holonomy_v7_text_window::chunked_source::{
-    CHUNKED_SOURCE_LEAF_BYTES, CHUNKED_SOURCE_QUERY_BYTES, ChunkedSource,
-    MAX_CHUNKED_SOURCE_BYTES,
+    CHUNKED_SOURCE_LEAF_BYTES, CHUNKED_SOURCE_QUERY_BYTES, ChunkedSource, MAX_CHUNKED_SOURCE_BYTES,
 };
 use std::hint::black_box;
 #[cfg(not(feature = "allocation-probe"))]
@@ -117,7 +116,9 @@ fn run_allocation_baseline() {
 
             let mut probe = chunked.clone();
             let (_, edit_peak) = allocation_probe::measure_peak(|| {
-                probe.replace_range(0..1, "z").expect("same-length edit succeeds");
+                probe
+                    .replace_range(0..1, "z")
+                    .expect("same-length edit succeeds");
                 black_box(probe.len_bytes());
             });
             report_allocation(shape, size_bytes, "single_byte_edit", edit_peak);
@@ -141,7 +142,10 @@ fn benchmark_source(size_bytes: usize, shape: &str, pattern: &str) {
     let mut chunked = ChunkedSource::from_text(&source).expect("fixture fits the 10 MiB cap");
     assert_eq!(chunked.len_bytes(), size_bytes);
     assert!(
-        chunked.find_next_exact(NO_MATCH_QUERY, 0).unwrap().is_none(),
+        chunked
+            .find_next_exact(NO_MATCH_QUERY, 0)
+            .unwrap()
+            .is_none(),
         "no-match fixture must exercise the full scan"
     );
 
@@ -244,12 +248,7 @@ fn measure(mut operation: impl FnMut()) -> (u128, u128, u128) {
 }
 
 #[cfg(not(feature = "allocation-probe"))]
-fn report(
-    shape: &str,
-    size_bytes: usize,
-    operation: &str,
-    (p50, p95, max): (u128, u128, u128),
-) {
+fn report(shape: &str, size_bytes: usize, operation: &str, (p50, p95, max): (u128, u128, u128)) {
     println!(
         "{{\"type\":\"sample\",\"shape\":\"{}\",\"size_bytes\":{},\"operation\":\"{}\",\"p50_ns\":{},\"p95_ns\":{},\"max_ns\":{}}}",
         shape, size_bytes, operation, p50, p95, max

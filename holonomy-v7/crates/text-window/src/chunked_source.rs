@@ -245,8 +245,7 @@ impl ChunkedSource {
         if !piece.text().is_char_boundary(local_byte) {
             return Err(ChunkedSourceError::NotCharBoundary);
         }
-        Ok(self.utf16_starts[piece_index]
-            + piece.text()[..local_byte].encode_utf16().count())
+        Ok(self.utf16_starts[piece_index] + piece.text()[..local_byte].encode_utf16().count())
     }
 
     /// Map a UTF-16 range to UTF-8 bytes, expanding surrogate-interior endpoints.
@@ -275,9 +274,7 @@ impl ChunkedSource {
             return Err(ChunkedSourceError::QueryTooLarge);
         }
         self.validate_byte_boundary(start_byte)?;
-        let mut end = start_byte
-            .saturating_add(max_bytes)
-            .min(self.byte_len);
+        let mut end = start_byte.saturating_add(max_bytes).min(self.byte_len);
         while end > start_byte && !self.is_byte_boundary(end) {
             end -= 1;
         }
@@ -294,10 +291,7 @@ impl ChunkedSource {
             return Err(ChunkedSourceError::QueryTooLarge);
         }
         let requested = self.utf16_range_to_bytes(range)?;
-        let mut end = requested
-            .start
-            .saturating_add(max_bytes)
-            .min(requested.end);
+        let mut end = requested.start.saturating_add(max_bytes).min(requested.end);
         while end > requested.start && !self.is_byte_boundary(end) {
             end -= 1;
         }
@@ -407,9 +401,7 @@ impl ChunkedSource {
                 .ok_or(ChunkedSourceError::RangeOutOfBounds)?;
             self.line_break_end(break_start)
         };
-        let end = self
-            .find_line_break(line_index)
-            .unwrap_or(self.byte_len);
+        let end = self.find_line_break(line_index).unwrap_or(self.byte_len);
         Ok(start..end)
     }
 
