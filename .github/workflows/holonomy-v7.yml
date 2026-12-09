@@ -138,29 +138,6 @@ jobs:
       - name: Report isolated Linux frame and syscall audit
         if: success()
         run: python3 scripts/report_shell_smoke.py /tmp/holonomy-smoke.log /tmp/holonomy-smoke.status /tmp/holonomy-network.trace
-      - name: Exercise native X11 text input and selection in isolated network namespace
-        run: bash scripts/run_in_network_namespace.sh timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
-      - name: Exercise external IBus XIM preedit, commit, and candidate placement
-        run: |
-          set +e
-          bash scripts/run_in_network_namespace.sh timeout --signal=TERM 60s bash scripts/run_native_x11_ibus_ime_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-ibus-xim.log > /tmp/holonomy-ibus-xim-step.log 2>&1
-          status=$?
-          cat /tmp/holonomy-ibus-xim-step.log
-          if [ "$status" -ne 0 ]; then
-            python3 - <<'PY'
-          from pathlib import Path
-          text = Path('/tmp/holonomy-ibus-xim-step.log').read_text(errors='replace')
-          report = text[-7000:]
-          escaped = report.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-          print(f'::error title=External IBus XIM smoke failure::{escaped}')
-          with open('/tmp/holonomy-ibus-xim-summary.md', 'w') as summary:
-              summary.write('### External IBus XIM smoke failure\n\n```text\n')
-              summary.write(report)
-              summary.write('\n```\n')
-          PY
-            cat /tmp/holonomy-ibus-xim-summary.md >> "$GITHUB_STEP_SUMMARY"
-          fi
-          exit "$status"
       - name: Exercise Linux file pickers through xdg-desktop-portal and GTK
         run: |
           set +e
@@ -184,6 +161,29 @@ jobs:
               summary.write('\n```\n')
           PY
             cat /tmp/holonomy-file-picker-portal-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      - name: Exercise native X11 text input and selection in isolated network namespace
+        run: bash scripts/run_in_network_namespace.sh timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
+      - name: Exercise external IBus XIM preedit, commit, and candidate placement
+        run: |
+          set +e
+          bash scripts/run_in_network_namespace.sh timeout --signal=TERM 60s bash scripts/run_native_x11_ibus_ime_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-ibus-xim.log > /tmp/holonomy-ibus-xim-step.log 2>&1
+          status=$?
+          cat /tmp/holonomy-ibus-xim-step.log
+          if [ "$status" -ne 0 ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path('/tmp/holonomy-ibus-xim-step.log').read_text(errors='replace')
+          report = text[-7000:]
+          escaped = report.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f'::error title=External IBus XIM smoke failure::{escaped}')
+          with open('/tmp/holonomy-ibus-xim-summary.md', 'w') as summary:
+              summary.write('### External IBus XIM smoke failure\n\n```text\n')
+              summary.write(report)
+              summary.write('\n```\n')
+          PY
+            cat /tmp/holonomy-ibus-xim-summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
       - name: Audit active Linux dependency graph
