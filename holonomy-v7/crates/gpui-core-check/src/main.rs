@@ -3768,7 +3768,10 @@ mod tests {
                 "each forward overlap preserves the document position"
             );
         }
-        assert!(reached_tail, "scrolling can traverse the full bounded draft");
+        assert!(
+            reached_tail,
+            "scrolling can traverse the full bounded draft"
+        );
         let tail_window = cx.update(|_, app| view.read(app).preview_window.clone());
         assert_eq!(tail_window.bytes.end, original_source.len());
         let (tail_start, tail_max, tail_offset) = cx.update(|_, app| {
@@ -3785,9 +3788,9 @@ mod tests {
             tail_start,
             "scrolling beyond the draft tail does not wrap or leave the bounded source"
         );
-        assert!(cx.update(|_, app| {
-            view.read(app).draft.as_markdown() == original_source.as_str()
-        }));
+        assert!(
+            cx.update(|_, app| { view.read(app).draft.as_markdown() == original_source.as_str() })
+        );
 
         let mut returned_to_start = false;
         for _ in 0..(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
@@ -3827,10 +3830,7 @@ mod tests {
                 let shell = view.read(app);
                 let anchor_byte = shell
                     .preview_window
-                    .global_utf16_range_to_local_bytes(
-                        &shell.draft,
-                        start_utf16..start_utf16,
-                    )
+                    .global_utf16_range_to_local_bytes(&shell.draft, start_utf16..start_utf16)
                     .expect("overlapping windows retain each crossed start anchor")
                     .start;
                 (
@@ -3853,10 +3853,13 @@ mod tests {
                 "each backward overlap preserves the document position"
             );
         }
-        assert!(returned_to_start, "reverse scrolling returns to the draft start");
-        assert!(cx.update(|_, app| {
-            view.read(app).draft.as_markdown() == original_source.as_str()
-        }));
+        assert!(
+            returned_to_start,
+            "reverse scrolling returns to the draft start"
+        );
+        assert!(
+            cx.update(|_, app| { view.read(app).draft.as_markdown() == original_source.as_str() })
+        );
         let backward_tree = cx
             .accessibility_tree_update()
             .expect("the selection returns to the accessible preview when it becomes visible");
