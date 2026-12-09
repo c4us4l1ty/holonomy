@@ -39,7 +39,8 @@ jobs:
             libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-xkb-dev \
             libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libglx-mesa0 \
             xvfb xauth xdotool x11-xkb-utils x11-utils strace \
-            dbus dbus-x11 libglib2.0-bin ibus ibus-gtk3 ibus-libpinyin
+            dbus dbus-x11 libglib2.0-bin ibus ibus-gtk3 ibus-libpinyin \
+            xdg-desktop-portal xdg-desktop-portal-gtk fuse3 openbox
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.99.1
@@ -137,6 +138,31 @@ jobs:
       - name: Report isolated Linux frame and syscall audit
         if: success()
         run: python3 scripts/report_shell_smoke.py /tmp/holonomy-smoke.log /tmp/holonomy-smoke.status /tmp/holonomy-network.trace
+      - name: Exercise Linux file pickers through xdg-desktop-portal and GTK
+        run: |
+          set +e
+          bash scripts/run_in_network_namespace.sh timeout --signal=TERM 180s \
+            xvfb-run -a -s "-screen 0 1280x900x24" dbus-run-session -- \
+            bash scripts/linux_file_picker_portal_smoke.sh \
+            target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check \
+            > /tmp/holonomy-file-picker-portal.log 2>&1
+          status=$?
+          cat /tmp/holonomy-file-picker-portal.log
+          if [ "$status" -ne 0 ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          text = Path('/tmp/holonomy-file-picker-portal.log').read_text(errors='replace')
+          report = text[-2500:]
+          escaped = report.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print(f'::error title=Linux portal file-picker smoke failure::{escaped}')
+          with open('/tmp/holonomy-file-picker-portal-summary.md', 'w') as summary:
+              summary.write('### Linux portal file-picker smoke failure\n\n```text\n')
+              summary.write(report)
+              summary.write('\n```\n')
+          PY
+            cat /tmp/holonomy-file-picker-portal-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
       - name: Exercise native X11 text input and selection in isolated network namespace
         run: bash scripts/run_in_network_namespace.sh timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
       - name: Exercise external IBus XIM preedit, commit, and candidate placement
