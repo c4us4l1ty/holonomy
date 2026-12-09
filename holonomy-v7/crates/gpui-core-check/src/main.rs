@@ -3600,7 +3600,10 @@ mod tests {
         let mut app = TestAppContext::single();
         let mut source = "line\n".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES / 5);
         source.push('x');
-        assert_eq!(source.len(), holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
+        assert_eq!(
+            source.len(),
+            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
+        );
         let original_source = source.clone();
         let (view, cx) = app.add_window_view(move |_, cx| {
             let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
