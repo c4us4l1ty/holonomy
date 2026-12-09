@@ -1688,7 +1688,6 @@ impl Render for OfflineShell {
         let local_caret_byte = self
             .preview_window
             .global_utf16_range_to_local_bytes(&self.draft, caret_head..caret_head)
-            .ok()
             .map(|range| range.start);
         let rendered_source = StyledText::new(source.clone());
         let preview_layout = rendered_source.layout().clone();
@@ -3601,7 +3600,7 @@ mod tests {
         let mut app = TestAppContext::single();
         let source = "line\n".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES / 5);
         let original_source = source.clone();
-        let (view, mut cx) = app.add_window_view(move |_, cx| {
+        let (view, cx) = app.add_window_view(move |_, cx| {
             let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
             draft
                 .set_selection_utf16_oriented(0..5, true)
