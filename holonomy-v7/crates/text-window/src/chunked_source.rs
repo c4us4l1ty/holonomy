@@ -595,7 +595,8 @@ impl ChunkedSource {
     }
 
     fn line_break_end(&self, break_start: usize) -> usize {
-        if self.byte_at(break_start) == Some(b'\r') && self.byte_at(break_start + 1) == Some(b'\n') {
+        if self.byte_at(break_start) == Some(b'\r') && self.byte_at(break_start + 1) == Some(b'\n')
+        {
             break_start + 2
         } else {
             break_start + 1
