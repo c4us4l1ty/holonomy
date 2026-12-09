@@ -20,6 +20,26 @@ if [[ -z "$portal_daemon" ]]; then
     echo "FAIL: the xdg-desktop-portal daemon executable is missing" >&2
     exit 2
 fi
+document_portal=$(command -v xdg-document-portal || true)
+for candidate in /usr/libexec/xdg-document-portal /usr/lib/xdg-document-portal; do
+    if [[ -z "$document_portal" && -x "$candidate" ]]; then
+        document_portal=$candidate
+    fi
+done
+if [[ -z "$document_portal" ]]; then
+    echo "FAIL: the xdg-document-portal executable is missing" >&2
+    exit 2
+fi
+permission_store_daemon=$(command -v xdg-permission-store || true)
+for candidate in /usr/libexec/xdg-permission-store /usr/lib/xdg-permission-store; do
+    if [[ -z "$permission_store_daemon" && -x "$candidate" ]]; then
+        permission_store_daemon=$candidate
+    fi
+done
+if [[ -z "$permission_store_daemon" ]]; then
+    echo "FAIL: the xdg-permission-store executable is missing" >&2
+    exit 2
+fi
 gtk_backend=$(command -v xdg-desktop-portal-gtk || true)
 for candidate in /usr/libexec/xdg-desktop-portal-gtk /usr/lib/xdg-desktop-portal-gtk \
     /usr/lib/xdg-desktop-portal/xdg-desktop-portal-gtk; do
@@ -41,8 +61,12 @@ chmod 700 "$work_dir"
 active_app_pid=""
 app_log=""
 portal_pid=""
+document_portal_pid=""
+permission_store_pid=""
 backend_pid=""
 portal_log="$work_dir/xdg-desktop-portal.log"
+document_portal_log="$work_dir/xdg-document-portal.log"
+permission_store_log="$work_dir/xdg-permission-store.log"
 backend_log="$work_dir/xdg-desktop-portal-gtk.log"
 
 cleanup() {
@@ -53,6 +77,14 @@ cleanup() {
     if [[ -n "$portal_pid" ]] && kill -0 "$portal_pid" 2>/dev/null; then
         kill -TERM "$portal_pid" 2>/dev/null || true
         wait "$portal_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$document_portal_pid" ]] && kill -0 "$document_portal_pid" 2>/dev/null; then
+        kill -TERM "$document_portal_pid" 2>/dev/null || true
+        wait "$document_portal_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$permission_store_pid" ]] && kill -0 "$permission_store_pid" 2>/dev/null; then
+        kill -TERM "$permission_store_pid" 2>/dev/null || true
+        wait "$permission_store_pid" 2>/dev/null || true
     fi
     if [[ -n "$backend_pid" ]] && kill -0 "$backend_pid" 2>/dev/null; then
         kill -TERM "$backend_pid" 2>/dev/null || true
@@ -110,6 +142,54 @@ fail() {
     fi
     return 1
 }
+
+"$permission_store_daemon" >"$permission_store_log" 2>&1 &
+permission_store_pid=$!
+permission_store_introspection="$work_dir/permission-store-introspection.txt"
+permission_store_ready=0
+for _ in {1..100}; do
+    if gdbus introspect --session \
+        --dest org.freedesktop.impl.portal.PermissionStore \
+        --object-path /org/freedesktop/impl/portal/PermissionStore \
+        >"$permission_store_introspection" 2>/dev/null \
+        && grep -Fq 'org.freedesktop.impl.portal.PermissionStore' "$permission_store_introspection"; then
+        permission_store_ready=1
+        break
+    fi
+    if ! kill -0 "$permission_store_pid" 2>/dev/null; then
+        fail "xdg-permission-store exited before exposing its D-Bus interface" || true
+        exit 1
+    fi
+    sleep 0.1
+done
+if ((permission_store_ready == 0)); then
+    fail "xdg-permission-store did not become ready" || true
+    exit 1
+fi
+
+"$document_portal" >"$document_portal_log" 2>&1 &
+document_portal_pid=$!
+document_portal_introspection="$work_dir/document-portal-introspection.txt"
+document_portal_ready=0
+for _ in {1..100}; do
+    if gdbus introspect --session \
+        --dest org.freedesktop.portal.Documents \
+        --object-path /org/freedesktop/portal/documents \
+        >"$document_portal_introspection" 2>/dev/null \
+        && grep -Fq 'org.freedesktop.portal.Documents' "$document_portal_introspection"; then
+        document_portal_ready=1
+        break
+    fi
+    if ! kill -0 "$document_portal_pid" 2>/dev/null; then
+        fail "xdg-document-portal exited before exposing its D-Bus interface" || true
+        exit 1
+    fi
+    sleep 0.1
+done
+if ((document_portal_ready == 0)); then
+    fail "xdg-document-portal did not become ready" || true
+    exit 1
+fi
 
 "$portal_daemon" --replace --verbose >"$portal_log" 2>&1 &
 portal_pid=$!

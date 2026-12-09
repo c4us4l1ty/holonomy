@@ -40,7 +40,7 @@ jobs:
             libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libglx-mesa0 \
             xvfb xauth xdotool x11-xkb-utils x11-utils strace \
             dbus dbus-x11 libglib2.0-bin ibus ibus-gtk3 ibus-libpinyin \
-            xdg-desktop-portal xdg-desktop-portal-gtk
+            xdg-desktop-portal xdg-desktop-portal-gtk fuse3
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.99.1
