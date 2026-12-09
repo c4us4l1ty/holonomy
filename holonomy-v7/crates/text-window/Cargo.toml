@@ -11,3 +11,7 @@ unicode-segmentation = "1.13"
 
 [lib]
 path = "src/lib.rs"
+
+[[bench]]
+name = "draft_baseline"
+harness = false
