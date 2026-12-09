@@ -2416,6 +2416,25 @@ fn workspace(
                                                 shell.shift_preview_window_at_scroll_boundary(delta_y);
                                             if shifted {
                                                 cx.notify();
+                                                if std::env::var_os("HOLONOMY_NATIVE_SCROLL_SMOKE")
+                                                    .is_some()
+                                                {
+                                                    let selection = shell.draft.selection_utf16();
+                                                    println!(
+                                                        "HOLONOMY_NATIVE_SCROLL_SHIFT direction={} bytes={}..{} draft_bytes={} selection={}..{} reversed={}",
+                                                        if delta_y < px(0.) {
+                                                            "forward"
+                                                        } else {
+                                                            "backward"
+                                                        },
+                                                        shell.preview_window.bytes.start,
+                                                        shell.preview_window.bytes.end,
+                                                        shell.draft.len_bytes(),
+                                                        selection.start,
+                                                        selection.end,
+                                                        shell.draft.selection_reversed()
+                                                    );
+                                                }
                                             }
                                             shifted
                                         });
@@ -4969,6 +4988,7 @@ fn main() {
     let platform = gpui_linux::current_platform(false);
     Application::with_platform(platform).run(move |cx: &mut App| {
         let native_input_smoke = std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some();
+        let native_scroll_smoke = std::env::var_os("HOLONOMY_NATIVE_SCROLL_SMOKE").is_some();
         let window = cx
             .open_window(WindowOptions::default(), |_, cx| {
                 cx.new(|cx| {
@@ -4981,8 +5001,20 @@ fn main() {
                     } else {
                         SAMPLE_MARKDOWN_DRAFT
                     };
-                    let mut draft = MarkdownDraft::from_markdown(source)
-                        .expect("sample draft is below the fixed byte limit");
+                    let mut draft = if native_scroll_smoke {
+                        let mut scroll_source = "line\n".repeat(
+                            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES / 5,
+                        );
+                        scroll_source.push('x');
+                        assert_eq!(
+                            scroll_source.len(),
+                            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
+                        );
+                        MarkdownDraft::from_markdown(&scroll_source)
+                    } else {
+                        MarkdownDraft::from_markdown(source)
+                    }
+                    .expect("sample draft is below the fixed byte limit");
                     if native_input_smoke {
                         draft
                             .set_selection_utf16(6..6)
@@ -5028,6 +5060,46 @@ fn main() {
                     });
                 })
                 .expect("failed to configure native input smoke window");
+        }
+
+        if native_scroll_smoke {
+            window
+                .update(cx, |shell, window, cx| {
+                    window.set_window_title("Holonomy Native Scroll Smoke");
+                    let focus_handle = shell.focus_handle.clone();
+                    window.focus(&focus_handle, cx);
+                    let scroll_view = cx.entity();
+                    window.on_next_frame(move |window, _| {
+                        let scroll_view = scroll_view.clone();
+                        window.on_next_frame(move |_, cx| {
+                            let (bounds, start, end, draft_bytes, selection, reversed) =
+                                scroll_view.update(cx, |shell, _| {
+                                    (
+                                        shell.preview_scroll_handle.bounds(),
+                                        shell.preview_window.bytes.start,
+                                        shell.preview_window.bytes.end,
+                                        shell.draft.len_bytes(),
+                                        shell.draft.selection_utf16(),
+                                        shell.draft.selection_reversed(),
+                                    )
+                                });
+                            println!(
+                                "HOLONOMY_NATIVE_SCROLL_READY viewport_x={} viewport_y={} viewport_width={} viewport_height={} start={} end={} draft_bytes={} selection={}..{} reversed={}",
+                                u32::from(bounds.origin.x),
+                                u32::from(bounds.origin.y),
+                                u32::from(bounds.size.width),
+                                u32::from(bounds.size.height),
+                                start,
+                                end,
+                                draft_bytes,
+                                selection.start,
+                                selection.end,
+                                reversed
+                            );
+                        });
+                    });
+                })
+                .expect("failed to configure native scroll smoke window");
         }
 
         if std::env::var_os("HOLONOMY_SMOKE_TEST").is_some() {
