@@ -673,7 +673,7 @@ fn coalesce_adjacent_pieces(pieces: Vec<Piece>) -> Vec<Piece> {
 }
 
 fn compact_pieces(pieces: Vec<Piece>) -> Vec<Piece> {
-    let total_bytes = pieces.iter().map(Piece::len_bytes).sum();
+    let total_bytes = pieces.iter().map(Piece::len_bytes).sum::<usize>();
     let mut compacted = Vec::with_capacity(total_bytes.div_ceil(CHUNKED_SOURCE_LEAF_BYTES));
     let mut buffer = String::with_capacity(CHUNKED_SOURCE_LEAF_BYTES);
 
