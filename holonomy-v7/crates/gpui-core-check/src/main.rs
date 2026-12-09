@@ -943,8 +943,7 @@ impl OfflineShell {
     fn refresh_preview_window(&mut self) {
         self.preview_scroll_state.detached_from_selection = false;
         self.preview_scroll_state.pending_anchor = None;
-        self.preview_scroll_state.generation =
-            self.preview_scroll_state.generation.wrapping_add(1);
+        self.preview_scroll_state.generation = self.preview_scroll_state.generation.wrapping_add(1);
 
         if let Err(error) = clamp_selection_to_preview_bytes(&mut self.draft) {
             eprintln!("Failed to bound preview selection: {error:?}");
@@ -1027,9 +1026,8 @@ impl OfflineShell {
         } else {
             0
         };
-        let Some(previous_anchor_position) = self
-            .preview_layout
-            .position_for_index(previous_anchor_byte)
+        let Some(previous_anchor_position) =
+            self.preview_layout.position_for_index(previous_anchor_byte)
         else {
             return false;
         };
@@ -1038,10 +1036,9 @@ impl OfflineShell {
         } else {
             previous.utf16.start
         };
-        let Some(anchor_local_range) = next.global_utf16_range_to_local_bytes(
-            &self.draft,
-            global_anchor..global_anchor,
-        ) else {
+        let Some(anchor_local_range) =
+            next.global_utf16_range_to_local_bytes(&self.draft, global_anchor..global_anchor)
+        else {
             return false;
         };
 
@@ -1049,8 +1046,7 @@ impl OfflineShell {
         self.preview_scroll_handle
             .set_offset(gpui::point(px(0.), px(0.)));
         self.preview_scroll_state.detached_from_selection = true;
-        self.preview_scroll_state.generation =
-            self.preview_scroll_state.generation.wrapping_add(1);
+        self.preview_scroll_state.generation = self.preview_scroll_state.generation.wrapping_add(1);
         self.preview_scroll_state.pending_anchor = Some(PreviewScrollAnchor {
             local_byte_index: anchor_local_range.start,
             target_y: previous_anchor_position.y + delta_y,
@@ -3660,15 +3656,12 @@ mod tests {
         let continuation_delta = px(-48.);
         let expected_forward_anchor_y = old_end_y + continuation_delta;
         scroll(&mut *cx, continuation_delta);
-        let (forward_window, forward_anchor_y, forward_offset, forward_max, forward_selection) =
-            cx.update(|_, app| {
+        let (forward_window, forward_anchor_y, forward_offset, forward_max, forward_selection) = cx
+            .update(|_, app| {
                 let shell = view.read(app);
                 let anchor_byte = shell
                     .preview_window
-                    .global_utf16_range_to_local_bytes(
-                        &shell.draft,
-                        old_end_utf16..old_end_utf16,
-                    )
+                    .global_utf16_range_to_local_bytes(&shell.draft, old_end_utf16..old_end_utf16)
                     .expect("the overlapping next window retains the old end anchor")
                     .start;
                 (
@@ -3752,10 +3745,7 @@ mod tests {
                 let shell = view.read(app);
                 let anchor_byte = shell
                     .preview_window
-                    .global_utf16_range_to_local_bytes(
-                        &shell.draft,
-                        end_utf16..end_utf16,
-                    )
+                    .global_utf16_range_to_local_bytes(&shell.draft, end_utf16..end_utf16)
                     .expect("overlapping windows retain each crossed end anchor")
                     .start;
                 (
