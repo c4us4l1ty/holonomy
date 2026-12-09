@@ -350,12 +350,10 @@ impl MarkdownDraft {
                     .rfind(query)
                     .map(|start| start..start + query.len())
                     .or_else(|| {
-                        source[selection.end..]
-                            .rfind(query)
-                            .map(|offset| {
-                                let start = selection.end + offset;
-                                start..start + query.len()
-                            })
+                        source[selection.end..].rfind(query).map(|offset| {
+                            let start = selection.end + offset;
+                            start..start + query.len()
+                        })
                     })
             } else {
                 source[selection.end..]
@@ -1138,9 +1136,7 @@ mod tests {
     #[test]
     fn selected_text_search_cycles_matches_and_wraps_with_utf16_offsets() {
         let mut draft = MarkdownDraft::from_markdown("A🙂Z A🙂Z").unwrap();
-        draft
-            .set_selection_utf16_oriented(1..3, true)
-            .unwrap();
+        draft.set_selection_utf16_oriented(1..3, true).unwrap();
 
         assert!(draft.find_next_selected_text());
         assert_eq!(draft.selection_utf16(), 6..8);
@@ -1157,9 +1153,7 @@ mod tests {
     #[test]
     fn selected_text_search_is_a_noop_without_another_match() {
         let mut draft = MarkdownDraft::from_markdown("only 🙂 here").unwrap();
-        draft
-            .set_selection_utf16_oriented(5..7, true)
-            .unwrap();
+        draft.set_selection_utf16_oriented(5..7, true).unwrap();
         assert_eq!(draft.selection_utf16(), 5..7);
         assert!(!draft.find_next_selected_text());
         assert!(!draft.find_previous_selected_text());

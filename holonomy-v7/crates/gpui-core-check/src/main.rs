@@ -4357,8 +4357,8 @@ fn main() {
                         preview_window: PreviewWindow::default(),
                         last_preview_reveal: None,
                         selection_drag_anchor_utf16: None,
-                        document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
-                            .into(),
+                        document_status:
+                            "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
                         file_operation_in_progress: false,
                     }
                 })
