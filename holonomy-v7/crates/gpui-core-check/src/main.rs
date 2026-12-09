@@ -348,6 +348,15 @@ impl PreviewWindow {
         Ok(Self { bytes, utf16 })
     }
 
+    fn ending_at_draft_tail(draft: &MarkdownDraft) -> Result<Self, DraftError> {
+        let source = draft.as_markdown();
+        let mut start = source.len().saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
+        while !source.is_char_boundary(start) {
+            start += 1;
+        }
+        Self::from_start(draft, start)
+    }
+
     fn for_global_range(
         draft: &MarkdownDraft,
         range_utf16: Range<usize>,
@@ -355,6 +364,11 @@ impl PreviewWindow {
         let range_bytes = draft.utf16_range_to_bytes(range_utf16.clone())?;
         if range_bytes.len() > MAX_NATIVE_TEXT_QUERY_BYTES {
             return Err(DraftError::ExceedsLimit);
+        }
+
+        let tail_window = Self::ending_at_draft_tail(draft)?;
+        if tail_window.contains_global_range(draft, range_utf16.clone()) {
+            return Ok(tail_window);
         }
 
         let spare_bytes = MAX_NATIVE_TEXT_QUERY_BYTES - range_bytes.len();
@@ -956,8 +970,12 @@ impl OfflineShell {
             .len_bytes()
             .saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
         let start = previous.bytes.start.min(last_full_window_start);
-        let mut window = PreviewWindow::from_start(&self.draft, start)
-            .expect("preview window start remains inside the draft");
+        let mut window = if start >= last_full_window_start {
+            PreviewWindow::ending_at_draft_tail(&self.draft)
+        } else {
+            PreviewWindow::from_start(&self.draft, start)
+        }
+        .expect("preview window start remains inside the draft");
         let selection = self.draft.selection_utf16();
         let active_range = self
             .draft
@@ -999,6 +1017,9 @@ impl OfflineShell {
             .draft
             .len_bytes()
             .saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
+        if moving_forward && previous.bytes.end == self.draft.len_bytes() {
+            return false;
+        }
         let start = if moving_forward {
             previous
                 .bytes
@@ -1011,12 +1032,16 @@ impl OfflineShell {
                 .start
                 .saturating_sub(PREVIEW_WINDOW_SCROLL_STEP_BYTES)
         };
-        if start == previous.bytes.start {
+        if !moving_forward && start == previous.bytes.start {
             return false;
         }
 
-        let next = PreviewWindow::from_start(&self.draft, start)
-            .expect("scroll-window start remains inside the draft");
+        let next = if moving_forward && start >= last_full_window_start {
+            PreviewWindow::ending_at_draft_tail(&self.draft)
+        } else {
+            PreviewWindow::from_start(&self.draft, start)
+        }
+        .expect("scroll-window start remains inside the draft");
         if next.bytes.start == previous.bytes.start {
             return false;
         }
@@ -3120,6 +3145,33 @@ mod tests {
             preview_index_for_point(&draft, &window, &layout, caret_point),
             Some(MAX_NATIVE_TEXT_QUERY_BYTES)
         );
+    }
+
+    #[test]
+    fn preview_window_at_unicode_draft_tail_keeps_the_last_character_and_eof_caret() {
+        let source = format!("{}é", "🙂éx".repeat(9362));
+        assert_eq!(source.len(), holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES);
+        let draft = MarkdownDraft::from_markdown(&source).unwrap();
+        let draft_end = draft.len_bytes();
+        let naive_start = draft_end.saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
+        let naive_window = PreviewWindow::from_start(&draft, naive_start).unwrap();
+        assert!(
+            naive_window.bytes.end < draft_end,
+            "a fixed byte start can leave the final code point outside the preview"
+        );
+
+        let tail_window = PreviewWindow::ending_at_draft_tail(&draft).unwrap();
+        assert_eq!(tail_window.bytes.end, draft_end);
+        assert!(tail_window.bytes.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
+        assert!(source.is_char_boundary(tail_window.bytes.start));
+        assert!(tail_window.text(&draft).ends_with('é'));
+
+        let end_utf16 = source.encode_utf16().count();
+        let eof_caret = end_utf16..end_utf16;
+        let caret_window = PreviewWindow::for_global_range(&draft, eof_caret.clone()).unwrap();
+        assert_eq!(caret_window.bytes.end, draft_end);
+        assert!(caret_window.bytes.len() > 0);
+        assert!(caret_window.contains_global_range(&draft, eof_caret));
     }
 
     #[test]
