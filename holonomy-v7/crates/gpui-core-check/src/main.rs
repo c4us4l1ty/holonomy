@@ -4,9 +4,8 @@ use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, DispatchPhase, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, FontWeight, IntoElement, MouseButton, MouseMoveEvent,
-    MouseUpEvent, PathPromptOptions, Pixels, PromptButton, PromptLevel, Render, Role,
-    ScrollHandle, StyledText, TextLayout, UTF16Selection, Window, WindowOptions, canvas, div, px,
-    rgb,
+    MouseUpEvent, PathPromptOptions, Pixels, PromptButton, PromptLevel, Render, Role, ScrollHandle,
+    StyledText, TextLayout, UTF16Selection, Window, WindowOptions, canvas, div, px, rgb,
 };
 use holonomy_v7_text_window::{DraftError, MarkdownDraft};
 use std::ffi::OsString;
@@ -58,14 +57,16 @@ fn has_markdown_extension(path: &Path) -> bool {
 
 fn normalize_export_path(path: &Path) -> Result<PathBuf, MarkdownFileError> {
     match path.extension() {
-        Some(extension) if extension.to_str().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) => {
+        Some(extension)
+            if extension
+                .to_str()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md")) =>
+        {
             Ok(path.to_path_buf())
         }
         Some(_) => Err(MarkdownFileError::InvalidExtension),
         None => {
-            let file_name = path
-                .file_name()
-                .ok_or(MarkdownFileError::InvalidFileName)?;
+            let file_name = path.file_name().ok_or(MarkdownFileError::InvalidFileName)?;
             let mut file_name = file_name.to_os_string();
             file_name.push(".md");
             let mut normalized = path.to_path_buf();
@@ -162,9 +163,7 @@ fn create_export_temp_file(parent: &Path) -> Result<(PathBuf, File), MarkdownFil
             Err(error) => return Err(markdown_file_error(error)),
         }
     }
-    Err(MarkdownFileError::Io(
-        std::io::ErrorKind::AlreadyExists,
-    ))
+    Err(MarkdownFileError::Io(std::io::ErrorKind::AlreadyExists))
 }
 
 struct ExportTempCleanup(PathBuf);
@@ -977,9 +976,9 @@ fn import_error_status(error: &MarkdownFileError) -> String {
         MarkdownFileError::InvalidTarget => {
             "The selected path is not a regular file. The draft is unchanged.".into()
         }
-        MarkdownFileError::Io(kind) => format!(
-            "Could not read the .md file ({kind:?}). The draft is unchanged."
-        ),
+        MarkdownFileError::Io(kind) => {
+            format!("Could not read the .md file ({kind:?}). The draft is unchanged.")
+        }
         _ => "Could not import that .md file. The draft is unchanged.".into(),
     }
 }
@@ -1100,7 +1099,9 @@ fn apply_export_outcome(shell: &mut OfflineShell, outcome: ExportOutcome) {
     shell.file_operation_in_progress = false;
     shell.document_status = match outcome {
         ExportOutcome::Cancelled => "Export cancelled. No file was written.".into(),
-        ExportOutcome::PickerFailed => "Could not open the save picker. No file was written.".into(),
+        ExportOutcome::PickerFailed => {
+            "Could not open the save picker. No file was written.".into()
+        }
         ExportOutcome::Failed(error) => export_error_status(&error),
         ExportOutcome::Saved(bytes) => format!(
             "Exported a Markdown snapshot ({bytes} bytes). This prototype does not track saved state."
@@ -1122,7 +1123,8 @@ fn export_error_status(error: &MarkdownFileError) -> String {
             "The selected destination is not a regular file. Nothing was written.".into()
         }
         MarkdownFileError::OverwriteRequired => {
-            "That .md file already exists. Nothing was overwritten; choose it again to confirm.".into()
+            "That .md file already exists. Nothing was overwritten; choose it again to confirm."
+                .into()
         }
         MarkdownFileError::OverwriteTargetChanged => {
             "The confirmed overwrite target changed. Nothing was written.".into()
