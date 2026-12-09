@@ -136,6 +136,17 @@ fail() {
             tail -n 12 "$log" >&2 || true
         fi
     done
+    if command -v xdotool >/dev/null 2>&1; then
+        local focused_window focused_name
+        focused_window=$(xdotool getwindowfocus 2>/dev/null || true)
+        focused_name=$(xdotool getwindowname "$focused_window" 2>/dev/null || true)
+        echo "X11 focus: window=${focused_window:-none} title=${focused_name:-unknown}" >&2
+        for pattern in '^Holonomy File Picker Smoke$' '^(Open|Save) File$'; do
+            local visible_windows
+            visible_windows=$(xdotool search --onlyvisible --name "$pattern" 2>/dev/null || true)
+            echo "X11 visible windows ($pattern): ${visible_windows:-none}" >&2
+        done
+    fi
     return 1
 }
 
@@ -308,21 +319,50 @@ start_app() {
     active_app_pid=$!
 }
 
+chooser_is_visible() {
+    local window_id=$1
+    xdotool search --onlyvisible --name '^(Open|Save) File$' 2>/dev/null \
+        | grep -Fxq "$window_id"
+}
+
+activate_window() {
+    local window_id=$1
+    xdotool windowactivate --sync "$window_id" 2>/dev/null \
+        || xdotool windowfocus --sync "$window_id"
+}
+
 choose_path_in_portal() {
     local window_id=$1
     local path=$2
-    xdotool windowfocus --sync "$window_id"
-    sleep 0.3
-    xdotool key --clearmodifiers ctrl+l
-    sleep 0.3
-    xdotool type --clearmodifiers --delay 1 "$path"
-    xdotool key --clearmodifiers Return
+    activate_window "$window_id"
     sleep 0.4
-    # GTK may first commit the location entry, then require a second Return to
-    # accept the selected file. If the chooser already closed, this is a no-op.
-    if xdotool getwindowname "$window_id" >/dev/null 2>&1; then
-        xdotool key --clearmodifiers Return
-    fi
+    xdotool key --clearmodifiers ctrl+l
+    sleep 0.4
+    # GTK's location entry can miss characters when XTEST input is sent too
+    # quickly while the portal dialog is still acquiring focus.
+    xdotool type --clearmodifiers --delay 10 "$path"
+    sleep 0.2
+    xdotool key --clearmodifiers Return
+
+    # A file path may first be committed into the chooser's location entry;
+    # GTK then keeps the dialog visible with that file selected. Only send the
+    # second Return while the actual dialog is still mapped, never merely
+    # because its hidden X window still exists.
+    for _ in {1..30}; do
+        if ! chooser_is_visible "$window_id"; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    activate_window "$window_id"
+    xdotool key --clearmodifiers Return
+    for _ in {1..50}; do
+        if ! chooser_is_visible "$window_id"; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    fail "GTK portal chooser remained visible after selecting '$path'" || return 1
 }
 
 run_import() {
@@ -332,13 +372,13 @@ run_import() {
     local log=$app_log
     local app_window
     app_window=$(wait_for_app_window "$active_app_pid")
-    xdotool windowfocus --sync "$app_window"
+    activate_window "$app_window"
     sleep 0.2
     xdotool key --clearmodifiers ctrl+o
     local chooser
     chooser=$(wait_for_chooser 'Open File' "$active_app_pid")
     if [[ "$chosen_path" == CANCEL ]]; then
-        xdotool windowfocus --sync "$chooser"
+        activate_window "$chooser"
         xdotool key --clearmodifiers Escape
     else
         choose_path_in_portal "$chooser" "$chosen_path"
@@ -358,7 +398,7 @@ echo "PASS: cancelling the real GTK portal OpenFile chooser returns cleanly with
 start_app export
 log=$app_log
 app_window=$(wait_for_app_window "$active_app_pid")
-xdotool windowfocus --sync "$app_window"
+activate_window "$app_window"
 sleep 0.2
 xdotool key --clearmodifiers ctrl+s
 chooser=$(wait_for_chooser 'Save File' "$active_app_pid")
@@ -380,11 +420,11 @@ echo "PASS: real GTK portal SaveFile chooser returned the path; app created mode
 start_app export
 log=$app_log
 app_window=$(wait_for_app_window "$active_app_pid")
-xdotool windowfocus --sync "$app_window"
+activate_window "$app_window"
 sleep 0.2
 xdotool key --clearmodifiers ctrl+s
 chooser=$(wait_for_chooser 'Save File' "$active_app_pid")
-xdotool windowfocus --sync "$chooser"
+activate_window "$chooser"
 xdotool key --clearmodifiers Escape
 wait_for_marker_and_exit "HOLONOMY_FILE_PICKER_EXPORT result=cancelled" "$log" "$active_app_pid"
 if [[ -e "$work_dir/output/cancelled.md" ]]; then
