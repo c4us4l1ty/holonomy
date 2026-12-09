@@ -4,7 +4,7 @@ set -euo pipefail
 binary=${1:?usage: linux_file_picker_portal_smoke.sh LINUX_BINARY}
 binary=$(realpath -- "$binary")
 
-for command in gdbus xdotool; do
+for command in dbus-update-activation-environment gdbus xdotool; do
     if ! command -v "$command" >/dev/null 2>&1; then
         echo "FAIL: required Linux portal smoke-test command is missing: $command" >&2
         exit 2
@@ -63,11 +63,9 @@ app_log=""
 portal_pid=""
 document_portal_pid=""
 permission_store_pid=""
-backend_pid=""
 portal_log="$work_dir/xdg-desktop-portal.log"
 document_portal_log="$work_dir/xdg-document-portal.log"
 permission_store_log="$work_dir/xdg-permission-store.log"
-backend_log="$work_dir/xdg-desktop-portal-gtk.log"
 
 cleanup() {
     if [[ -n "$active_app_pid" ]] && kill -0 "$active_app_pid" 2>/dev/null; then
@@ -85,10 +83,6 @@ cleanup() {
     if [[ -n "$permission_store_pid" ]] && kill -0 "$permission_store_pid" 2>/dev/null; then
         kill -TERM "$permission_store_pid" 2>/dev/null || true
         wait "$permission_store_pid" 2>/dev/null || true
-    fi
-    if [[ -n "$backend_pid" ]] && kill -0 "$backend_pid" 2>/dev/null; then
-        kill -TERM "$backend_pid" 2>/dev/null || true
-        wait "$backend_pid" 2>/dev/null || true
     fi
     if [[ ${KEEP_FILE_PICKER_SMOKE_TMP-} == 1 ]]; then
         echo "Portal smoke artifacts retained at: $work_dir"
@@ -139,15 +133,30 @@ fail() {
     return 1
 }
 
+# dbus-run-session starts before this script creates a private HOME and XDG
+# runtime/data tree. Copy the final environment into D-Bus activation so any
+# service it must activate cannot inherit the caller's unrelated paths.
+dbus-update-activation-environment --all
+
+bus_name_has_owner() {
+    local reply
+    reply=$(gdbus call --session \
+        --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.NameHasOwner "$1" 2>/dev/null || true)
+    [[ "$reply" == "(true,)" ]]
+}
+
 "$permission_store_daemon" >"$permission_store_log" 2>&1 &
 permission_store_pid=$!
 permission_store_introspection="$work_dir/permission-store-introspection.txt"
 permission_store_ready=0
 for _ in {1..100}; do
-    if gdbus introspect --session \
-        --dest org.freedesktop.impl.portal.PermissionStore \
-        --object-path /org/freedesktop/impl/portal/PermissionStore \
-        >"$permission_store_introspection" 2>/dev/null \
+    if bus_name_has_owner org.freedesktop.impl.portal.PermissionStore \
+        && gdbus introspect --session \
+            --dest org.freedesktop.impl.portal.PermissionStore \
+            --object-path /org/freedesktop/impl/portal/PermissionStore \
+            >"$permission_store_introspection" 2>/dev/null \
         && grep -Fq 'org.freedesktop.impl.portal.PermissionStore' "$permission_store_introspection"; then
         permission_store_ready=1
         break
@@ -168,10 +177,11 @@ document_portal_pid=$!
 document_portal_introspection="$work_dir/document-portal-introspection.txt"
 document_portal_ready=0
 for _ in {1..100}; do
-    if gdbus introspect --session \
-        --dest org.freedesktop.portal.Documents \
-        --object-path /org/freedesktop/portal/documents \
-        >"$document_portal_introspection" 2>/dev/null \
+    if bus_name_has_owner org.freedesktop.portal.Documents \
+        && gdbus introspect --session \
+            --dest org.freedesktop.portal.Documents \
+            --object-path /org/freedesktop/portal/documents \
+            >"$document_portal_introspection" 2>/dev/null \
         && grep -Fq 'org.freedesktop.portal.Documents' "$document_portal_introspection"; then
         document_portal_ready=1
         break
@@ -189,15 +199,15 @@ fi
 
 "$portal_daemon" --replace --verbose >"$portal_log" 2>&1 &
 portal_pid=$!
-"$gtk_backend" >"$backend_log" 2>&1 &
-backend_pid=$!
 
 portal_introspection="$work_dir/portal-introspection.txt"
 portal_ready=0
 for _ in {1..100}; do
-    if gdbus introspect --session \
-        --dest org.freedesktop.portal.Desktop \
-        --object-path /org/freedesktop/portal/desktop >"$portal_introspection" 2>/dev/null \
+    if bus_name_has_owner org.freedesktop.portal.Desktop \
+        && gdbus introspect --session \
+            --dest org.freedesktop.portal.Desktop \
+            --object-path /org/freedesktop/portal/desktop \
+            >"$portal_introspection" 2>/dev/null \
         && grep -Fq 'org.freedesktop.portal.FileChooser' "$portal_introspection"; then
         portal_ready=1
         break
