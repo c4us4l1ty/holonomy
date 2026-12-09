@@ -14,7 +14,8 @@ BOUNDS = re.compile(
     r"x=(\d+) y=(\d+) width=(\d+) height=(\d+)"
 )
 MARKED = re.compile(
-    r"(?m)^HOLONOMY_NATIVE_MARKED=(.*?) range=Some\((\d+)\.\.(\d+)\)$"
+    r"(?m)^HOLONOMY_NATIVE_MARKED bytes=(\d+) utf16=(\d+) "
+    r"selection=\d+\.\.\d+ marked=Some\((\d+)\.\.(\d+)\)$"
 )
 PLACEMENT_TOLERANCE_PIXELS = 96
 
@@ -32,16 +33,15 @@ def shaped_caret_spot(log: str) -> tuple[int, int, int]:
     marked_matches = MARKED.findall(log)
     if not marked_matches:
         raise RuntimeError("app did not report a non-empty XIM marked-text range")
-    marked_text, marked_start, marked_end = marked_matches[-1]
-    marked_start = int(marked_start)
-    marked_end = int(marked_end)
-    if marked_start >= marked_end:
+    marked_bytes, draft_utf16_length, marked_start, marked_end = map(
+        int, marked_matches[-1]
+    )
+    if marked_bytes == 0 or marked_start >= marked_end:
         raise RuntimeError(f"app reported an empty XIM marked range {marked_start}..{marked_end}")
-    marked_text_end = len(marked_text.encode("utf-16-le")) // 2
-    if marked_end != marked_text_end:
+    if marked_end != draft_utf16_length:
         raise RuntimeError(
             "XIM smoke expects the pinyin composition at the end of the draft; "
-            f"marked range ends at {marked_end}, draft ends at {marked_text_end} UTF-16 units"
+            f"marked range ends at {marked_end}, draft ends at {draft_utf16_length} UTF-16 units"
         )
 
     bounds_matches = BOUNDS.findall(log)

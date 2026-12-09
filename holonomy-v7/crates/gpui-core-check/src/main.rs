@@ -4,11 +4,17 @@ use gpui::prelude::*;
 use gpui::{
     App, Application, Bounds, Context, DispatchPhase, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, FontWeight, IntoElement, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render, Role, ScrollHandle, StyledText, TextLayout, UTF16Selection,
-    Window, WindowOptions, canvas, div, px, rgb,
+    MouseUpEvent, PathPromptOptions, Pixels, PromptButton, PromptLevel, Render, Role,
+    ScrollHandle, StyledText, TextLayout, UTF16Selection, Window, WindowOptions, canvas, div, px,
+    rgb,
 };
 use holonomy_v7_text_window::{DraftError, MarkdownDraft};
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CANVAS: u32 = 0x11141b;
 const SURFACE: u32 = 0x181c25;
@@ -18,7 +24,215 @@ const TEXT: u32 = 0xe8ebf2;
 const MUTED: u32 = 0x929bad;
 const ACCENT: u32 = 0x8ac7b4;
 const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
+const MAX_MARKDOWN_FILE_BYTES: usize = holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES;
 const SAMPLE_MARKDOWN_DRAFT: &str = "# Your notes\n\nClick here and start typing in Markdown.";
+static EXPORT_TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug, Eq, PartialEq)]
+enum MarkdownFileError {
+    InvalidExtension,
+    InvalidFileName,
+    InvalidUtf8,
+    ExceedsLimit,
+    InvalidTarget,
+    OverwriteRequired,
+    OverwriteTargetChanged,
+    Io(std::io::ErrorKind),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExportTargetState {
+    Missing,
+    ExistingFile,
+}
+
+fn markdown_file_error(error: std::io::Error) -> MarkdownFileError {
+    MarkdownFileError::Io(error.kind())
+}
+
+fn has_markdown_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+}
+
+fn normalize_export_path(path: &Path) -> Result<PathBuf, MarkdownFileError> {
+    match path.extension() {
+        Some(extension) if extension.to_str().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) => {
+            Ok(path.to_path_buf())
+        }
+        Some(_) => Err(MarkdownFileError::InvalidExtension),
+        None => {
+            let file_name = path
+                .file_name()
+                .ok_or(MarkdownFileError::InvalidFileName)?;
+            let mut file_name = file_name.to_os_string();
+            file_name.push(".md");
+            let mut normalized = path.to_path_buf();
+            normalized.set_file_name(file_name);
+            Ok(normalized)
+        }
+    }
+}
+
+fn safe_markdown_file_name(path: &Path) -> String {
+    let Some(file_name) = path.file_name() else {
+        return "selected file".into();
+    };
+    let file_name = file_name.to_string_lossy();
+    let mut escaped = String::new();
+    for character in file_name.chars().take(64) {
+        escaped.extend(character.escape_debug());
+    }
+    if file_name.chars().count() > 64 {
+        escaped.push('…');
+    }
+    if escaped.is_empty() {
+        "selected file".into()
+    } else {
+        escaped
+    }
+}
+
+fn read_markdown_file(path: &Path) -> Result<MarkdownDraft, MarkdownFileError> {
+    if !has_markdown_extension(path) {
+        return Err(MarkdownFileError::InvalidExtension);
+    }
+
+    let metadata = fs::metadata(path).map_err(markdown_file_error)?;
+    if !metadata.is_file() {
+        return Err(MarkdownFileError::InvalidTarget);
+    }
+    if metadata.len() > MAX_MARKDOWN_FILE_BYTES as u64 {
+        return Err(MarkdownFileError::ExceedsLimit);
+    }
+
+    let file = File::open(path).map_err(markdown_file_error)?;
+    let mut limited = file.take((MAX_MARKDOWN_FILE_BYTES + 1) as u64);
+    let mut bytes = Vec::with_capacity(MAX_MARKDOWN_FILE_BYTES + 1);
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(markdown_file_error)?;
+    if bytes.len() > MAX_MARKDOWN_FILE_BYTES {
+        return Err(MarkdownFileError::ExceedsLimit);
+    }
+
+    let source = String::from_utf8(bytes).map_err(|_| MarkdownFileError::InvalidUtf8)?;
+    let mut draft =
+        MarkdownDraft::from_markdown(&source).map_err(|_| MarkdownFileError::ExceedsLimit)?;
+    draft
+        .set_selection_utf16(0..0)
+        .expect("the start of the imported Markdown file is a valid selection");
+    Ok(draft)
+}
+
+fn inspect_export_target(path: &Path) -> Result<ExportTargetState, MarkdownFileError> {
+    if !has_markdown_extension(path) {
+        return Err(MarkdownFileError::InvalidExtension);
+    }
+
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(ExportTargetState::ExistingFile),
+        Ok(_) => Err(MarkdownFileError::InvalidTarget),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(ExportTargetState::Missing)
+        }
+        Err(error) => Err(markdown_file_error(error)),
+    }
+}
+
+fn export_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn create_export_temp_file(parent: &Path) -> Result<(PathBuf, File), MarkdownFileError> {
+    for _ in 0..64 {
+        let sequence = EXPORT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut name = OsString::from(".holonomy-export-");
+        name.push(std::process::id().to_string());
+        name.push("-");
+        name.push(sequence.to_string());
+        name.push(".tmp");
+        let path = parent.join(name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(markdown_file_error(error)),
+        }
+    }
+    Err(MarkdownFileError::Io(
+        std::io::ErrorKind::AlreadyExists,
+    ))
+}
+
+struct ExportTempCleanup(PathBuf);
+
+impl Drop for ExportTempCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn write_markdown_file(
+    path: &Path,
+    contents: &str,
+    allow_overwrite: bool,
+) -> Result<(), MarkdownFileError> {
+    if !has_markdown_extension(path) {
+        return Err(MarkdownFileError::InvalidExtension);
+    }
+    if contents.len() > MAX_MARKDOWN_FILE_BYTES {
+        return Err(MarkdownFileError::ExceedsLimit);
+    }
+
+    let target_state = inspect_export_target(path)?;
+    match (target_state, allow_overwrite) {
+        (ExportTargetState::ExistingFile, false) => {
+            return Err(MarkdownFileError::OverwriteRequired);
+        }
+        (ExportTargetState::Missing, true) => {
+            return Err(MarkdownFileError::OverwriteTargetChanged);
+        }
+        _ => {}
+    }
+
+    let (temp_path, mut temp_file) = create_export_temp_file(export_parent(path))?;
+    let _cleanup = ExportTempCleanup(temp_path.clone());
+    temp_file
+        .write_all(contents.as_bytes())
+        .map_err(markdown_file_error)?;
+    temp_file.sync_all().map_err(markdown_file_error)?;
+    drop(temp_file);
+
+    match target_state {
+        ExportTargetState::Missing => {
+            if let Err(error) = fs::hard_link(&temp_path, path) {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    return Err(MarkdownFileError::OverwriteRequired);
+                }
+                return Err(markdown_file_error(error));
+            }
+        }
+        ExportTargetState::ExistingFile => {
+            fs::rename(&temp_path, path).map_err(markdown_file_error)?;
+        }
+    }
+    Ok(())
+}
+
+fn native_text_summary(draft: &MarkdownDraft) -> String {
+    let selection = draft.selection_utf16();
+    format!(
+        "bytes={} utf16={} selection={}..{} marked={:?}",
+        draft.len_bytes(),
+        draft.as_markdown().encode_utf16().count(),
+        selection.start,
+        selection.end,
+        draft.marked_range_utf16()
+    )
+}
 
 #[derive(Clone, Copy)]
 enum HistoryAction {
@@ -30,6 +244,12 @@ enum HistoryAction {
 enum FormatAction {
     Bold,
     Italic,
+}
+
+#[derive(Clone, Copy)]
+enum FindAction {
+    Next,
+    Previous,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -195,6 +415,24 @@ fn format_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<Form
     }
 }
 
+fn find_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<FindAction> {
+    if modifiers.alt || modifiers.function || !modifiers.secondary(cx) {
+        return None;
+    }
+    match (key, modifiers.shift) {
+        ("f", false) => Some(FindAction::Next),
+        ("f", true) => Some(FindAction::Previous),
+        _ => None,
+    }
+}
+
+fn apply_find_action(draft: &mut MarkdownDraft, action: FindAction) -> bool {
+    match action {
+        FindAction::Next => draft.find_next_selected_text(),
+        FindAction::Previous => draft.find_previous_selected_text(),
+    }
+}
+
 fn apply_format_action(
     draft: &mut MarkdownDraft,
     preview_window: &PreviewWindow,
@@ -222,6 +460,25 @@ struct OfflineShell {
     preview_window: PreviewWindow,
     last_preview_reveal: Option<(usize, Range<usize>, String, (u32, u32))>,
     selection_drag_anchor_utf16: Option<usize>,
+    document_status: String,
+    file_operation_in_progress: bool,
+}
+
+#[derive(Clone, Copy)]
+enum DocumentAction {
+    Import,
+    Export,
+}
+
+fn document_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<DocumentAction> {
+    if modifiers.alt || modifiers.function || modifiers.shift || !modifiers.secondary(cx) {
+        return None;
+    }
+    match key {
+        "o" => Some(DocumentAction::Import),
+        "s" => Some(DocumentAction::Export),
+        _ => None,
+    }
 }
 
 fn apply_navigation_key(draft: &mut MarkdownDraft, key: &str, extend: bool) -> bool {
@@ -674,6 +931,311 @@ impl OfflineShell {
     }
 }
 
+enum ImportOutcome {
+    Cancelled,
+    PickerFailed,
+    InvalidSelection,
+    Failed(MarkdownFileError),
+    Imported(MarkdownDraft),
+}
+
+fn apply_import_outcome(draft: &mut MarkdownDraft, outcome: ImportOutcome) -> (String, bool) {
+    match outcome {
+        ImportOutcome::Cancelled => ("Import cancelled. The draft is unchanged.".into(), false),
+        ImportOutcome::PickerFailed => (
+            "Could not open the file picker. The draft is unchanged.".into(),
+            false,
+        ),
+        ImportOutcome::InvalidSelection => (
+            "Choose exactly one .md file. The draft is unchanged.".into(),
+            false,
+        ),
+        ImportOutcome::Failed(error) => (import_error_status(&error), false),
+        ImportOutcome::Imported(imported) => {
+            let bytes = imported.len_bytes();
+            *draft = imported;
+            (
+                format!("Imported Markdown into the in-memory draft ({bytes} bytes)."),
+                true,
+            )
+        }
+    }
+}
+
+fn import_error_status(error: &MarkdownFileError) -> String {
+    match error {
+        MarkdownFileError::InvalidExtension => {
+            "Only .md files can be imported. The draft is unchanged.".into()
+        }
+        MarkdownFileError::InvalidUtf8 => {
+            "The selected file is not valid UTF-8. The draft is unchanged.".into()
+        }
+        MarkdownFileError::ExceedsLimit => format!(
+            "The .md file exceeds the prototype's {} KiB limit. The draft is unchanged.",
+            MAX_MARKDOWN_FILE_BYTES / 1024
+        ),
+        MarkdownFileError::InvalidTarget => {
+            "The selected path is not a regular file. The draft is unchanged.".into()
+        }
+        MarkdownFileError::Io(kind) => format!(
+            "Could not read the .md file ({kind:?}). The draft is unchanged."
+        ),
+        _ => "Could not import that .md file. The draft is unchanged.".into(),
+    }
+}
+
+fn begin_import(view: Entity<OfflineShell>, window: &mut Window, app: &mut App) {
+    if view.read(app).file_operation_in_progress {
+        return;
+    }
+
+    let receiver = app.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Import Markdown".into()),
+        extensions: Some(vec!["md".into()]),
+    });
+    let window_handle = window.window_handle();
+    view.update(app, |shell, cx| {
+        shell.file_operation_in_progress = true;
+        shell.document_status = "Choose one .md file to import.".into();
+        cx.notify();
+
+        cx.spawn(async move |weak_view, async_cx| {
+            let outcome = match receiver.await {
+                Err(_) | Ok(Err(_)) => ImportOutcome::PickerFailed,
+                Ok(Ok(None)) => ImportOutcome::Cancelled,
+                Ok(Ok(Some(paths))) if paths.len() != 1 => ImportOutcome::InvalidSelection,
+                Ok(Ok(Some(mut paths))) => {
+                    let path = paths.pop().expect("single selected path was checked");
+                    let file_name = safe_markdown_file_name(&path);
+                    match async_cx
+                        .background_executor()
+                        .spawn(async move { read_markdown_file(&path) })
+                        .await
+                    {
+                        Err(error) => ImportOutcome::Failed(error),
+                        Ok(imported) => {
+                            let needs_confirmation = match weak_view.update(
+                                async_cx,
+                                |shell, _| {
+                                    !shell.draft.is_empty()
+                                        && shell.draft.as_markdown() != imported.as_markdown()
+                                },
+                            ) {
+                                Ok(needs_confirmation) => needs_confirmation,
+                                Err(_) => return,
+                            };
+
+                            let confirmed = if needs_confirmation {
+                                let detail = format!(
+                                    "Importing ‘{file_name}’ will replace the entire in-memory draft. Export the current text first if you want to keep it."
+                                );
+                                let confirmation = async_cx.update_window(
+                                    window_handle,
+                                    |_, window, app| {
+                                        window.prompt(
+                                            PromptLevel::Warning,
+                                            "Replace the current draft?",
+                                            Some(&detail),
+                                            &[
+                                                PromptButton::cancel("Keep current draft"),
+                                                PromptButton::ok("Replace draft"),
+                                            ],
+                                            app,
+                                        )
+                                    },
+                                );
+                                match confirmation {
+                                    Ok(receiver) => matches!(receiver.await, Ok(1)),
+                                    Err(_) => false,
+                                }
+                            } else {
+                                true
+                            };
+
+                            if confirmed {
+                                ImportOutcome::Imported(imported)
+                            } else {
+                                ImportOutcome::Cancelled
+                            }
+                        }
+                    }
+                }
+            };
+
+            let update = weak_view.update(async_cx, |shell, cx| {
+                let (status, imported) = apply_import_outcome(&mut shell.draft, outcome);
+                shell.file_operation_in_progress = false;
+                shell.document_status = status;
+                if imported {
+                    shell.refresh_preview_window();
+                }
+                cx.notify();
+                (shell.focus_handle.clone(), imported)
+            });
+            if let Ok((focus_handle, imported)) = update {
+                let _ = async_cx.update_window(window_handle, |_, window, app| {
+                    window.focus(&focus_handle, app);
+                    if imported {
+                        window.notify_text_input_changed(&focus_handle);
+                        window.notify_text_selection_changed(&focus_handle);
+                    }
+                });
+            }
+        })
+        .detach();
+    });
+}
+
+enum ExportOutcome {
+    Cancelled,
+    PickerFailed,
+    Failed(MarkdownFileError),
+    Saved(usize),
+}
+
+fn apply_export_outcome(shell: &mut OfflineShell, outcome: ExportOutcome) {
+    shell.file_operation_in_progress = false;
+    shell.document_status = match outcome {
+        ExportOutcome::Cancelled => "Export cancelled. No file was written.".into(),
+        ExportOutcome::PickerFailed => "Could not open the save picker. No file was written.".into(),
+        ExportOutcome::Failed(error) => export_error_status(&error),
+        ExportOutcome::Saved(bytes) => format!(
+            "Exported a Markdown snapshot ({bytes} bytes). This prototype does not track saved state."
+        ),
+    };
+}
+
+fn export_error_status(error: &MarkdownFileError) -> String {
+    match error {
+        MarkdownFileError::InvalidExtension => {
+            "Export requires a .md file name. Nothing was written.".into()
+        }
+        MarkdownFileError::InvalidFileName => "Choose a file name. Nothing was written.".into(),
+        MarkdownFileError::ExceedsLimit => format!(
+            "The draft exceeds the prototype's {} KiB export limit. Nothing was written.",
+            MAX_MARKDOWN_FILE_BYTES / 1024
+        ),
+        MarkdownFileError::InvalidTarget => {
+            "The selected destination is not a regular file. Nothing was written.".into()
+        }
+        MarkdownFileError::OverwriteRequired => {
+            "That .md file already exists. Nothing was overwritten; choose it again to confirm.".into()
+        }
+        MarkdownFileError::OverwriteTargetChanged => {
+            "The confirmed overwrite target changed. Nothing was written.".into()
+        }
+        MarkdownFileError::Io(kind) => {
+            format!("Local file I/O failed ({kind:?}). Nothing was written.")
+        }
+        MarkdownFileError::InvalidUtf8 => {
+            "The export text is not valid UTF-8. Nothing was written.".into()
+        }
+    }
+}
+
+fn begin_export(view: Entity<OfflineShell>, window: &mut Window, app: &mut App) {
+    if view.read(app).file_operation_in_progress {
+        return;
+    }
+
+    let directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let receiver = app.prompt_for_new_path(&directory, Some("Untitled.md"));
+    let window_handle = window.window_handle();
+    view.update(app, |shell, cx| {
+        let source = shell.draft.as_markdown().to_owned();
+        shell.file_operation_in_progress = true;
+        shell.document_status = "Choose a destination for the .md export.".into();
+        cx.notify();
+
+        cx.spawn(async move |weak_view, async_cx| {
+            let outcome = match receiver.await {
+                Err(_) | Ok(Err(_)) => ExportOutcome::PickerFailed,
+                Ok(Ok(None)) => ExportOutcome::Cancelled,
+                Ok(Ok(Some(selected_path))) => match normalize_export_path(&selected_path) {
+                    Err(error) => ExportOutcome::Failed(error),
+                    Ok(path) => {
+                        let target_path = path.clone();
+                        match async_cx
+                            .background_executor()
+                            .spawn(async move { inspect_export_target(&target_path) })
+                            .await
+                        {
+                            Err(error) => ExportOutcome::Failed(error),
+                            Ok(ExportTargetState::Missing) => {
+                                let bytes = source.len();
+                                let result = async_cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        write_markdown_file(&path, &source, false)
+                                    })
+                                    .await;
+                                match result {
+                                    Ok(()) => ExportOutcome::Saved(bytes),
+                                    Err(error) => ExportOutcome::Failed(error),
+                                }
+                            }
+                            Ok(ExportTargetState::ExistingFile) => {
+                                let file_name = safe_markdown_file_name(&path);
+                                let detail = format!(
+                                    "‘{file_name}’ already exists. Replace its contents with this draft? It will only be overwritten if you choose Overwrite."
+                                );
+                                let confirmation = async_cx.update_window(
+                                    window_handle,
+                                    |_, window, app| {
+                                        window.prompt(
+                                            PromptLevel::Warning,
+                                            "Overwrite existing Markdown file?",
+                                            Some(&detail),
+                                            &[
+                                                PromptButton::cancel("Cancel"),
+                                                PromptButton::ok("Overwrite"),
+                                            ],
+                                            app,
+                                        )
+                                    },
+                                );
+                                let overwrite = match confirmation {
+                                    Ok(receiver) => matches!(receiver.await, Ok(1)),
+                                    Err(_) => false,
+                                };
+                                if !overwrite {
+                                    ExportOutcome::Cancelled
+                                } else {
+                                    let bytes = source.len();
+                                    let result = async_cx
+                                        .background_executor()
+                                        .spawn(async move {
+                                            write_markdown_file(&path, &source, true)
+                                        })
+                                        .await;
+                                    match result {
+                                        Ok(()) => ExportOutcome::Saved(bytes),
+                                        Err(error) => ExportOutcome::Failed(error),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            };
+
+            if let Ok(focus_handle) = weak_view.update(async_cx, |shell, cx| {
+                apply_export_outcome(shell, outcome);
+                cx.notify();
+                shell.focus_handle.clone()
+            }) {
+                let _ = async_cx.update_window(window_handle, |_, window, app| {
+                    window.focus(&focus_handle, app);
+                });
+            }
+        })
+        .detach();
+    });
+}
+
 impl EntityInputHandler for OfflineShell {
     fn text_for_range(
         &mut self,
@@ -731,14 +1293,12 @@ impl EntityInputHandler for OfflineShell {
         {
             self.refresh_preview_window();
             if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
-                println!("HOLONOMY_NATIVE_TEXT={}", self.draft.as_markdown());
+                // Smoke diagnostics expose lengths/ranges only, never Markdown source.
+                println!("HOLONOMY_NATIVE_TEXT {}", native_text_summary(&self.draft));
                 if text.contains('\n') {
-                    let selection = self.draft.selection_utf16();
                     println!(
-                        "HOLONOMY_NATIVE_NEWLINE source={:?} selection={}..{}",
-                        self.draft.as_markdown(),
-                        selection.start,
-                        selection.end
+                        "HOLONOMY_NATIVE_NEWLINE {}",
+                        native_text_summary(&self.draft)
                     );
                 }
             }
@@ -770,9 +1330,8 @@ impl EntityInputHandler for OfflineShell {
             self.refresh_preview_window();
             if std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some() {
                 println!(
-                    "HOLONOMY_NATIVE_MARKED={} range={:?}",
-                    self.draft.as_markdown(),
-                    self.draft.marked_range_utf16()
+                    "HOLONOMY_NATIVE_MARKED {}",
+                    native_text_summary(&self.draft)
                 );
             }
             window.notify_text_input_changed(&self.focus_handle);
@@ -882,6 +1441,8 @@ impl Render for OfflineShell {
             .global_utf16_range_to_local_utf16(global_selection)
             .unwrap_or_default();
         let selection_reversed = self.draft.selection_reversed();
+        let document_status = self.document_status.clone();
+        let file_operation_in_progress = self.file_operation_in_progress;
         let caret_head = self.draft.selection_head_utf16();
         // A resize can reflow the caret or shrink the viewport without changing
         // source or selection, so include the window size in the reveal key.
@@ -934,6 +1495,8 @@ impl Render for OfflineShell {
                 rendered_source,
                 selection,
                 selection_reversed,
+                document_status,
+                file_operation_in_progress,
             )))
             .child(status_bar())
     }
@@ -1048,7 +1611,7 @@ fn sidebar() -> impl IntoElement {
                     div()
                         .text_size(px(11.))
                         .text_color(rgb(MUTED))
-                        .child("Document actions are not connected yet."),
+                        .child("Single-file .md import/export only."),
                 ),
         )
 }
@@ -1116,6 +1679,77 @@ fn formatting_action_button(
         .child(label)
 }
 
+fn find_action_button(
+    id: &'static str,
+    label: &'static str,
+    accessible_name: &'static str,
+    shortcuts: &'static str,
+    action: FindAction,
+    view: Entity<OfflineShell>,
+    focus_handle: FocusHandle,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .accessibility_id(id)
+        .aria_label(accessible_name)
+        .aria_keyshortcuts(shortcuts)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            let changed = view.update(cx, |shell, cx| {
+                let changed = apply_find_action(&mut shell.draft, action);
+                if changed {
+                    shell.refresh_preview_window();
+                    cx.notify();
+                }
+                changed
+            });
+            window.focus(&focus_handle, cx);
+            if changed {
+                window.notify_text_selection_changed(&focus_handle);
+            }
+        })
+        .px_2()
+        .py_1()
+        .bg(rgb(SURFACE_HIGHLIGHT))
+        .border_1()
+        .border_color(rgb(LINE))
+        .text_color(rgb(TEXT))
+        .text_size(px(11.))
+        .child(label)
+}
+
+fn document_action_button(
+    id: &'static str,
+    label: &'static str,
+    accessible_name: &'static str,
+    shortcuts: &'static str,
+    action: DocumentAction,
+    busy: bool,
+    view: Entity<OfflineShell>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .accessibility_id(id)
+        .aria_label(accessible_name)
+        .aria_keyshortcuts(shortcuts)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| match action {
+            DocumentAction::Import => begin_import(view.clone(), window, cx),
+            DocumentAction::Export => begin_export(view.clone(), window, cx),
+        })
+        .px_3()
+        .py_1()
+        .bg(rgb(SURFACE_HIGHLIGHT))
+        .border_1()
+        .border_color(rgb(LINE))
+        .text_color(rgb(TEXT))
+        .opacity(if busy { 0.55 } else { 1. })
+        .font_weight(FontWeight(600.))
+        .child(label)
+}
+
 fn formatting_toolbar(view: Entity<OfflineShell>, focus_handle: FocusHandle) -> impl IntoElement {
     div()
         .w_full()
@@ -1137,15 +1771,35 @@ fn formatting_toolbar(view: Entity<OfflineShell>, focus_handle: FocusHandle) -> 
             "Italic Markdown source",
             "Control+I Meta+I",
             FormatAction::Italic,
+            view.clone(),
+            focus_handle.clone(),
+        ))
+        .child(div().w(px(10.)))
+        .child(find_action_button(
+            "markdown-find-next-action",
+            "Find next",
+            "Find next occurrence of selected text",
+            "Control+F Meta+F",
+            FindAction::Next,
+            view.clone(),
+            focus_handle.clone(),
+        ))
+        .child(div().w(px(5.)))
+        .child(find_action_button(
+            "markdown-find-previous-action",
+            "Find previous",
+            "Find previous occurrence of selected text",
+            "Control+Shift+F Meta+Shift+F",
+            FindAction::Previous,
             view,
             focus_handle,
         ))
-        .child(div().w(px(10.)))
+        .child(div().w(px(8.)))
         .child(
             div()
                 .text_color(rgb(MUTED))
-                .text_size(px(11.))
-                .child("Wrap selected source as Markdown"),
+                .text_size(px(10.))
+                .child("Select a phrase to find its next or previous source match"),
         )
 }
 
@@ -1157,7 +1811,20 @@ fn workspace(
     rendered_source: StyledText,
     selection: Range<usize>,
     selection_reversed: bool,
+    document_status: String,
+    file_operation_in_progress: bool,
 ) -> impl IntoElement {
+    let file_action_label = if file_operation_in_progress {
+        "Working…"
+    } else {
+        "Import .md"
+    };
+    let export_action_label = if file_operation_in_progress {
+        "Working…"
+    } else {
+        "Export .md"
+    };
+
     div()
         .flex_1()
         .h_full()
@@ -1184,6 +1851,40 @@ fn workspace(
                         .child("A small, local Markdown draft. Click the source area to edit."),
                 )
                 .child(div().h(px(22.)))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .child(document_action_button(
+                            "markdown-import-action",
+                            file_action_label,
+                            "Import a Markdown .md file",
+                            "Control+O Meta+O",
+                            DocumentAction::Import,
+                            file_operation_in_progress,
+                            view.clone(),
+                        ))
+                        .child(div().w(px(8.)))
+                        .child(document_action_button(
+                            "markdown-export-action",
+                            export_action_label,
+                            "Export the current draft as a Markdown .md file",
+                            "Control+S Meta+S",
+                            DocumentAction::Export,
+                            file_operation_in_progress,
+                            view.clone(),
+                        )),
+                )
+                .child(div().h(px(5.)))
+                .child(
+                    div()
+                        .w_full()
+                        .text_color(rgb(MUTED))
+                        .text_size(px(10.))
+                        .child(document_status),
+                )
+                .child(div().h(px(8.)))
                 .child(formatting_toolbar(view.clone(), focus_handle.clone()))
                 .child(div().h(px(8.)))
                 .child(
@@ -1238,6 +1939,18 @@ fn workspace(
                                 let stroke = &event.keystroke;
                                 let modifiers = stroke.modifiers;
                                 let key = stroke.key.as_str();
+                                if let Some(action) = document_action(key, modifiers, cx) {
+                                    match action {
+                                        DocumentAction::Import => {
+                                            begin_import(keyboard_view.clone(), window, cx)
+                                        }
+                                        DocumentAction::Export => {
+                                            begin_export(keyboard_view.clone(), window, cx)
+                                        }
+                                    }
+                                    cx.stop_propagation();
+                                    return;
+                                }
                                 if let Some(action) = history_action(key, modifiers, cx) {
                                     let text_changed = keyboard_view.update(cx, |shell, cx| {
                                         let changed = match action {
@@ -1252,6 +1965,21 @@ fn workspace(
                                     });
                                     if text_changed {
                                         window.notify_text_input_changed(&keyboard_focus);
+                                        window.notify_text_selection_changed(&keyboard_focus);
+                                    }
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                                if let Some(action) = find_action(key, modifiers, cx) {
+                                    let changed = keyboard_view.update(cx, |shell, cx| {
+                                        let changed = apply_find_action(&mut shell.draft, action);
+                                        if changed {
+                                            shell.refresh_preview_window();
+                                            cx.notify();
+                                        }
+                                        changed
+                                    });
+                                    if changed {
                                         window.notify_text_selection_changed(&keyboard_focus);
                                     }
                                     cx.stop_propagation();
@@ -1372,12 +2100,9 @@ fn workspace(
                                             .is_some()
                                     {
                                         let shell = keyboard_view.read(cx);
-                                        let selection = shell.draft.selection_utf16();
                                         println!(
-                                            "HOLONOMY_NATIVE_NEWLINE source={:?} selection={}..{}",
-                                            shell.draft.as_markdown(),
-                                            selection.start,
-                                            selection.end
+                                            "HOLONOMY_NATIVE_NEWLINE {}",
+                                            native_text_summary(&shell.draft)
                                         );
                                     }
                                     if text_changed {
@@ -1570,6 +2295,314 @@ mod tests {
         PreviewWindow::from_start(draft, 0).expect("the first preview window is in bounds")
     }
 
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "holonomy-v7-file-test-{}-{}",
+                std::process::id(),
+                EXPORT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).expect("create isolated file-test directory");
+            Self(path)
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_shell(draft: MarkdownDraft, focus_handle: FocusHandle) -> OfflineShell {
+        OfflineShell {
+            draft,
+            focus_handle,
+            preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            preview_window: PreviewWindow::default(),
+            last_preview_reveal: None,
+            selection_drag_anchor_utf16: None,
+            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            file_operation_in_progress: false,
+        }
+    }
+
+    #[test]
+    fn markdown_path_policy_requires_md_and_adds_it_to_extensionless_exports() {
+        assert!(has_markdown_extension(Path::new("notes.md")));
+        assert!(has_markdown_extension(Path::new("notes.MD")));
+        assert!(!has_markdown_extension(Path::new("notes.txt")));
+
+        let directory = TestDirectory::new();
+        assert_eq!(
+            normalize_export_path(&directory.path("notes")),
+            Ok(directory.path("notes.md"))
+        );
+        assert_eq!(
+            normalize_export_path(&directory.path("notes.txt")),
+            Err(MarkdownFileError::InvalidExtension)
+        );
+        assert_eq!(
+            normalize_export_path(Path::new("/")),
+            Err(MarkdownFileError::InvalidFileName)
+        );
+    }
+
+    #[test]
+    fn markdown_import_enforces_utf8_size_and_keeps_the_current_draft_on_failure() {
+        let directory = TestDirectory::new();
+        let valid_path = directory.path("incoming.md");
+        let invalid_utf8_path = directory.path("invalid.md");
+        let oversized_path = directory.path("oversized.md");
+        let wrong_extension_path = directory.path("notes.txt");
+        let non_file_path = directory.path("not-a-file.md");
+        let missing_path = directory.path("missing.md");
+        fs::write(&valid_path, "Imported 🙂\nline two").unwrap();
+        fs::write(&invalid_utf8_path, [0xff, 0xfe, 0xfd]).unwrap();
+        fs::write(
+            &oversized_path,
+            vec![b'x'; MAX_MARKDOWN_FILE_BYTES + 1],
+        )
+        .unwrap();
+        fs::write(&wrong_extension_path, "not imported").unwrap();
+        fs::create_dir(&non_file_path).unwrap();
+
+        let mut current = MarkdownDraft::from_markdown("keep this draft").unwrap();
+        let imported = read_markdown_file(&valid_path).unwrap();
+        let (status, changed) = apply_import_outcome(&mut current, ImportOutcome::Imported(imported));
+        assert!(changed);
+        assert!(status.contains("Imported Markdown"));
+        assert_eq!(current.as_markdown(), "Imported 🙂\nline two");
+        assert_eq!(current.selection_utf16(), 0..0);
+
+        for (path, expected_error) in [
+            (&invalid_utf8_path, MarkdownFileError::InvalidUtf8),
+            (&oversized_path, MarkdownFileError::ExceedsLimit),
+            (&wrong_extension_path, MarkdownFileError::InvalidExtension),
+            (&non_file_path, MarkdownFileError::InvalidTarget),
+        ] {
+            let before = current.as_markdown().to_owned();
+            let error = read_markdown_file(path).unwrap_err();
+            assert_eq!(error, expected_error);
+            let (_, changed) = apply_import_outcome(&mut current, ImportOutcome::Failed(error));
+            assert!(!changed);
+            assert_eq!(current.as_markdown(), before);
+        }
+
+        let before = current.as_markdown().to_owned();
+        let missing = read_markdown_file(&missing_path).unwrap_err();
+        assert!(matches!(missing, MarkdownFileError::Io(std::io::ErrorKind::NotFound)));
+        let (_, changed) = apply_import_outcome(&mut current, ImportOutcome::Failed(missing));
+        assert!(!changed);
+        assert_eq!(current.as_markdown(), before);
+
+        let (_, changed) = apply_import_outcome(&mut current, ImportOutcome::Cancelled);
+        assert!(!changed);
+        assert_eq!(current.as_markdown(), before);
+
+        let exact_limit_path = directory.path("exact-limit.md");
+        fs::write(
+            &exact_limit_path,
+            vec![b'x'; MAX_MARKDOWN_FILE_BYTES],
+        )
+        .unwrap();
+        assert_eq!(
+            read_markdown_file(&exact_limit_path).unwrap().len_bytes(),
+            MAX_MARKDOWN_FILE_BYTES
+        );
+    }
+
+    #[test]
+    fn markdown_export_requires_confirmation_and_leaves_existing_files_on_failure() {
+        let directory = TestDirectory::new();
+        let output_path = directory.path("export.md");
+        let exact_limit = "x".repeat(MAX_MARKDOWN_FILE_BYTES);
+        let next_content = "replacement 🙂";
+
+        write_markdown_file(&output_path, "first version", false).unwrap();
+        assert_eq!(fs::read_to_string(&output_path).unwrap(), "first version");
+        assert_eq!(
+            write_markdown_file(&output_path, next_content, false),
+            Err(MarkdownFileError::OverwriteRequired)
+        );
+        assert_eq!(
+            fs::read_to_string(&output_path).unwrap(),
+            "first version",
+            "a destination must not be overwritten without confirmation"
+        );
+        write_markdown_file(&output_path, next_content, true).unwrap();
+        assert_eq!(fs::read_to_string(&output_path).unwrap(), next_content);
+
+        let extensionless = directory.path("extensionless");
+        let normalized = normalize_export_path(&extensionless).unwrap();
+        write_markdown_file(&normalized, &exact_limit, false).unwrap();
+        assert_eq!(normalized, directory.path("extensionless.md"));
+        assert_eq!(fs::read(&normalized).unwrap().len(), MAX_MARKDOWN_FILE_BYTES);
+
+        assert_eq!(
+            write_markdown_file(&output_path, &format!("{exact_limit}x"), true),
+            Err(MarkdownFileError::ExceedsLimit)
+        );
+        assert_eq!(fs::read_to_string(&output_path).unwrap(), next_content);
+        assert_eq!(
+            write_markdown_file(&directory.path("wrong.txt"), "text", false),
+            Err(MarkdownFileError::InvalidExtension)
+        );
+        let vanished_target = directory.path("vanished.md");
+        assert_eq!(
+            write_markdown_file(&vanished_target, "text", true),
+            Err(MarkdownFileError::OverwriteTargetChanged),
+            "a confirmed target that disappears is not silently recreated"
+        );
+        assert!(!vanished_target.exists());
+
+        let directory_target = directory.path("folder.md");
+        fs::create_dir(&directory_target).unwrap();
+        assert_eq!(
+            inspect_export_target(&directory_target),
+            Err(MarkdownFileError::InvalidTarget)
+        );
+        assert_eq!(
+            fs::read_dir(&directory.0)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".holonomy-export-"))
+                .count(),
+            0,
+            "temporary export files are cleaned up after success and failure"
+        );
+    }
+
+    #[test]
+    fn markdown_file_actions_confirm_replacements_and_preserve_cancellation() {
+        let directory = TestDirectory::new();
+        let imported_path = directory.path("incoming.md");
+        let extensionless_export = directory.path("exported-note");
+        let overwrite_path = directory.path("existing.md");
+        let imported_source = "Imported from disk 🙂\nsecond line";
+        fs::write(&imported_path, imported_source).unwrap();
+        fs::write(&overwrite_path, "keep until confirmed").unwrap();
+
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| {
+            test_shell(
+                MarkdownDraft::from_markdown("Keep current draft").unwrap(),
+                cx.focus_handle(),
+            )
+        });
+        let focus_handle = cx.update(|window, app| {
+            let focus_handle = view.read(app).focus_handle.clone();
+            window.focus(&focus_handle, app);
+            focus_handle
+        });
+        assert!(cx.simulate_accessibility_activation().is_some());
+
+        cx.simulate_keystrokes("ctrl-o");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files);
+            assert!(!options.directories);
+            assert!(!options.multiple);
+            assert_eq!(
+                options
+                    .extensions
+                    .as_ref()
+                    .map(|extensions| extensions.iter().map(|ext| ext.as_ref()).collect::<Vec<_>>()),
+                Some(vec!["md"])
+            );
+            None
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "Keep current draft"
+        );
+
+        cx.simulate_keystrokes("ctrl-o");
+        let selected_import_path = imported_path.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![selected_import_path]));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        let (message, detail) = cx.pending_prompt().expect("draft replacement is confirmed");
+        assert!(message.contains("Replace the current draft"));
+        assert!(detail.contains("replace the entire in-memory draft"));
+        cx.simulate_prompt_answer("Keep current draft");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            "Keep current draft",
+            "cancelling import preserves the existing draft"
+        );
+
+        cx.simulate_keystrokes("ctrl-o");
+        let selected_import_path = imported_path.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![selected_import_path]));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Replace draft");
+        cx.run_until_parked();
+        let (draft_text, busy, status) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.draft.as_markdown().to_owned(),
+                shell.file_operation_in_progress,
+                shell.document_status.clone(),
+            )
+        });
+        assert_eq!(draft_text, imported_source);
+        assert!(!busy);
+        assert!(status.contains("Imported Markdown"));
+
+        cx.simulate_keystrokes("ctrl-s");
+        let selected_export_path = extensionless_export.clone();
+        cx.simulate_new_path_selection(move |_| Some(selected_export_path));
+        cx.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(directory.path("exported-note.md")).unwrap(),
+            imported_source,
+            "an extensionless save selection is exported as .md"
+        );
+
+        cx.simulate_keystrokes("ctrl-s");
+        let selected_overwrite_path = overwrite_path.clone();
+        cx.simulate_new_path_selection(move |_| Some(selected_overwrite_path));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        let (message, detail) = cx.pending_prompt().expect("existing file asks before overwrite");
+        assert!(message.contains("Overwrite existing Markdown file"));
+        assert!(detail.contains("only be overwritten if you choose Overwrite"));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(&overwrite_path).unwrap(),
+            "keep until confirmed",
+            "cancelling the overwrite prompt leaves the destination untouched"
+        );
+
+        cx.simulate_keystrokes("ctrl-s");
+        let selected_overwrite_path = overwrite_path.clone();
+        cx.simulate_new_path_selection(move |_| Some(selected_overwrite_path));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Overwrite");
+        cx.run_until_parked();
+        assert_eq!(fs::read_to_string(&overwrite_path).unwrap(), imported_source);
+        assert_eq!(
+            cx.update(|_, app| view.read(app).focus_handle.clone()),
+            focus_handle,
+            "file dialogs return focus to the editor"
+        );
+    }
+
     #[test]
     fn default_sample_is_valid_multiline_markdown_source() {
         let draft = MarkdownDraft::from_markdown(SAMPLE_MARKDOWN_DRAFT).unwrap();
@@ -1578,6 +2611,22 @@ mod tests {
             "# Your notes\n\nClick here and start typing in Markdown."
         );
         assert_eq!(SAMPLE_MARKDOWN_DRAFT.lines().count(), 3);
+    }
+
+    #[test]
+    fn native_smoke_summaries_expose_only_lengths_and_ranges() {
+        let mut draft = MarkdownDraft::from_markdown("secret").unwrap();
+        let summary = native_text_summary(&draft);
+        assert_eq!(summary, "bytes=6 utf16=6 selection=6..6 marked=None");
+        assert!(!summary.contains("secret"));
+
+        draft
+            .replace_and_mark_utf16_range(6..6, "🙂", 2..2)
+            .unwrap();
+        assert_eq!(
+            native_text_summary(&draft),
+            "bytes=10 utf16=8 selection=8..8 marked=Some(6..8)"
+        );
     }
 
     #[test]
@@ -1741,6 +2790,62 @@ mod tests {
     }
 
     #[test]
+    fn find_selection_moves_the_active_preview_to_matches_outside_the_current_window() {
+        let source = format!("needle{}needle", "x".repeat(5000));
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| {
+            let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+            draft.set_selection_utf16(0..6).unwrap();
+            OfflineShell {
+                draft,
+                focus_handle: cx.focus_handle(),
+                preview_layout: TextLayout::default(),
+                preview_scroll_handle: ScrollHandle::new(),
+                preview_window: PreviewWindow::default(),
+                last_preview_reveal: None,
+                selection_drag_anchor_utf16: None,
+                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+                file_operation_in_progress: false,
+            }
+        });
+        cx.update(|_, app| view.update(app, |shell, _| shell.refresh_preview_window()));
+        assert_eq!(cx.update(|_, app| view.read(app).preview_window.bytes.start), 0);
+
+        assert!(cx.update(|_, app| {
+            view.update(app, |shell, _| apply_find_action(&mut shell.draft, FindAction::Next))
+        }));
+        cx.update(|_, app| view.update(app, |shell, _| shell.refresh_preview_window()));
+        let (selection, contains_match) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.draft.selection_utf16(),
+                shell
+                    .preview_window
+                    .contains_global_range(&shell.draft, 5006..5012),
+            )
+        });
+        assert_eq!(selection, 5006..5012);
+        assert!(contains_match);
+        assert!(cx.update(|_, app| view.read(app).preview_window.bytes.start > 0));
+
+        assert!(cx.update(|_, app| {
+            view.update(app, |shell, _| {
+                apply_find_action(&mut shell.draft, FindAction::Previous)
+            })
+        }));
+        cx.update(|_, app| view.update(app, |shell, _| shell.refresh_preview_window()));
+        let (selection, contains_match) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.draft.selection_utf16(),
+                shell.preview_window.contains_global_range(&shell.draft, 0..6),
+            )
+        });
+        assert_eq!(selection, 0..6);
+        assert!(contains_match);
+    }
+
+    #[test]
     fn moving_window_routes_selection_ime_deletion_formatting_and_history_across_4k() {
         let prefix = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2);
         let tail = "Z".repeat(5000);
@@ -1851,6 +2956,8 @@ mod tests {
                 preview_window: PreviewWindow::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
+                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+                file_operation_in_progress: false,
             }
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -2040,6 +3147,8 @@ mod tests {
                 preview_window: PreviewWindow::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
+                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+                file_operation_in_progress: false,
             }
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -2101,6 +3210,8 @@ mod tests {
                 preview_window: PreviewWindow::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
+                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+                file_operation_in_progress: false,
             }
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -2166,6 +3277,8 @@ mod tests {
             preview_window: PreviewWindow::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
+            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            file_operation_in_progress: false,
         });
         assert!(cx.simulate_accessibility_activation().is_some());
 
@@ -2294,6 +3407,8 @@ mod tests {
             preview_window: PreviewWindow::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
+            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            file_operation_in_progress: false,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -2378,6 +3493,8 @@ mod tests {
             preview_window: PreviewWindow::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
+            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            file_operation_in_progress: false,
         });
         assert!(cx.simulate_accessibility_activation().is_some());
 
@@ -2465,6 +3582,8 @@ mod tests {
             preview_window: PreviewWindow::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
+            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            file_operation_in_progress: false,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -2581,6 +3700,8 @@ mod tests {
             preview_window: PreviewWindow::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
+            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            file_operation_in_progress: false,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -2678,6 +3799,8 @@ mod tests {
             preview_window: PreviewWindow::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
+            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            file_operation_in_progress: false,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -2756,6 +3879,75 @@ mod tests {
     }
 
     #[test]
+    fn find_shortcuts_select_next_and_previous_source_match_accessibly() {
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown("one cat two cat").unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            preview_window: PreviewWindow::default(),
+            last_preview_reveal: None,
+            selection_drag_anchor_utf16: None,
+            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            file_operation_in_progress: false,
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell
+                    .draft
+                    .set_selection_utf16_oriented(4..7, true)
+                    .unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        let (selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.selection_utf16(), draft.selection_reversed())
+        });
+        assert_eq!(selection, 12..15);
+        assert!(!reversed);
+        let forward_update = cx
+            .accessibility_tree_update()
+            .expect("Find next must update the accessible selection");
+        let forward_selection = forward_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.text_selection())
+            .expect("focused editor must expose the found range");
+        assert_eq!(forward_selection.anchor.character_index, 12);
+        assert_eq!(forward_selection.focus.character_index, 15);
+
+        cx.simulate_keystrokes("ctrl-shift-f");
+        cx.run_until_parked();
+        let (selection, reversed) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.selection_utf16(), draft.selection_reversed())
+        });
+        assert_eq!(selection, 4..7);
+        assert!(!reversed);
+        let backward_update = cx
+            .accessibility_tree_update()
+            .expect("Find previous must update the accessible selection");
+        let backward_selection = backward_update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::TextInput)
+            .and_then(|(_, node)| node.text_selection())
+            .expect("TextInput must expose the previous found range");
+        assert_eq!(backward_selection.anchor.character_index, 4);
+        assert_eq!(backward_selection.focus.character_index, 7);
+    }
+
+    #[test]
     fn dispatched_deletion_keys_edit_graphemes_and_update_accessibility() {
         let mut app = TestAppContext::single();
         let text = "A🙂e\u{301}Z";
@@ -2767,6 +3959,8 @@ mod tests {
             preview_window: PreviewWindow::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
+            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            file_operation_in_progress: false,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -3146,6 +4340,8 @@ fn main() {
                         preview_window: PreviewWindow::default(),
                         last_preview_reveal: None,
                         selection_drag_anchor_utf16: None,
+                        document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+                        file_operation_in_progress: false,
                     }
                 })
             })

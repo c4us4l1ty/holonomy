@@ -6,7 +6,7 @@ from verify_ibus_candidate_placement import shaped_caret_spot
 
 
 VALID_LOG = (
-    "HOLONOMY_NATIVE_MARKED=A🙂e\u0301Z你好 range=Some(6..8)\n"
+    "HOLONOMY_NATIVE_MARKED bytes=15 utf16=8 selection=8..8 marked=Some(6..8)\n"
     "HOLONOMY_NATIVE_IME_BOUNDS range=8..8 x=100 y=200 width=1 height=20\n"
 )
 
@@ -21,9 +21,12 @@ class IBusCandidatePlacementTests(unittest.TestCase):
             shaped_caret_spot(stale)
 
     def test_rejects_geometry_when_the_composition_is_not_at_draft_end(self) -> None:
-        log = VALID_LOG.replace("A🙂e\u0301Z你好", "A🙂e\u0301Z你好! ")
+        log = VALID_LOG.replace("utf16=8", "utf16=9")
         with self.assertRaisesRegex(RuntimeError, "expects the pinyin composition at the end"):
             shaped_caret_spot(log)
+
+    def test_smoke_fixture_contains_no_preedit_text(self) -> None:
+        self.assertNotIn("你好", VALID_LOG)
 
 
 if __name__ == "__main__":
