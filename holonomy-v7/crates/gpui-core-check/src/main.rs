@@ -2598,7 +2598,10 @@ mod tests {
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("Overwrite");
         cx.run_until_parked();
-        assert_eq!(fs::read_to_string(&overwrite_path).unwrap(), imported_source);
+        assert_eq!(
+            fs::read_to_string(&overwrite_path).unwrap(),
+            imported_source
+        );
         assert_eq!(
             cx.update(|_, app| view.read(app).focus_handle.clone()),
             focus_handle,
@@ -2807,15 +2810,21 @@ mod tests {
                 preview_window: PreviewWindow::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
-                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
+                    .into(),
                 file_operation_in_progress: false,
             }
         });
         cx.update(|_, app| view.update(app, |shell, _| shell.refresh_preview_window()));
-        assert_eq!(cx.update(|_, app| view.read(app).preview_window.bytes.start), 0);
+        assert_eq!(
+            cx.update(|_, app| view.read(app).preview_window.bytes.start),
+            0
+        );
 
         assert!(cx.update(|_, app| {
-            view.update(app, |shell, _| apply_find_action(&mut shell.draft, FindAction::Next))
+            view.update(app, |shell, _| {
+                apply_find_action(&mut shell.draft, FindAction::Next)
+            })
         }));
         cx.update(|_, app| view.update(app, |shell, _| shell.refresh_preview_window()));
         let (selection, contains_match) = cx.update(|_, app| {
@@ -2841,7 +2850,9 @@ mod tests {
             let shell = view.read(app);
             (
                 shell.draft.selection_utf16(),
-                shell.preview_window.contains_global_range(&shell.draft, 0..6),
+                shell
+                    .preview_window
+                    .contains_global_range(&shell.draft, 0..6),
             )
         });
         assert_eq!(selection, 0..6);
@@ -2959,7 +2970,8 @@ mod tests {
                 preview_window: PreviewWindow::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
-                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
+                    .into(),
                 file_operation_in_progress: false,
             }
         });
@@ -3150,7 +3162,8 @@ mod tests {
                 preview_window: PreviewWindow::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
-                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
+                    .into(),
                 file_operation_in_progress: false,
             }
         });
@@ -3213,7 +3226,8 @@ mod tests {
                 preview_window: PreviewWindow::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
-                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
+                    .into(),
                 file_operation_in_progress: false,
             }
         });
@@ -4343,7 +4357,8 @@ fn main() {
                         preview_window: PreviewWindow::default(),
                         last_preview_reveal: None,
                         selection_drag_anchor_utf16: None,
-                        document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+                        document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
+                            .into(),
                         file_operation_in_progress: false,
                     }
                 })
