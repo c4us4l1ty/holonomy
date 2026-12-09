@@ -223,6 +223,24 @@ if ((portal_ready == 0)); then
     exit 1
 fi
 
+wait_for_app_window() {
+    local app_pid=$1
+    local window_id=""
+    for _ in {1..300}; do
+        window_id=$(xdotool search --onlyvisible --name '^Holonomy File Picker Smoke$' 2>/dev/null | head -n 1 || true)
+        if [[ -n "$window_id" ]]; then
+            printf '%s\n' "$window_id"
+            return 0
+        fi
+        if ! kill -0 "$app_pid" 2>/dev/null; then
+            break
+        fi
+        sleep 0.1
+    done
+    fail "timed out waiting for the real GPUI X11 file-picker smoke window" || true
+    return 1
+}
+
 wait_for_chooser() {
     local title_pattern=$1
     local app_pid=$2
@@ -296,6 +314,10 @@ run_import() {
     local expected_result=$2
     start_app import
     local log=$app_log
+    local app_window
+    app_window=$(wait_for_app_window "$active_app_pid")
+    xdotool windowfocus --sync "$app_window"
+    xdotool key --clearmodifiers ctrl+o
     local chooser
     chooser=$(wait_for_chooser 'Open File' "$active_app_pid")
     if [[ "$chosen_path" == CANCEL ]]; then
@@ -318,6 +340,9 @@ echo "PASS: cancelling the real GTK portal OpenFile chooser returns cleanly with
 
 start_app export
 log=$app_log
+app_window=$(wait_for_app_window "$active_app_pid")
+xdotool windowfocus --sync "$app_window"
+xdotool key --clearmodifiers ctrl+s
 chooser=$(wait_for_chooser 'Save File' "$active_app_pid")
 choose_path_in_portal "$chooser" "$output_markdown"
 wait_for_marker_and_exit "HOLONOMY_FILE_PICKER_EXPORT result=saved bytes=$expected_export_bytes" "$log" "$active_app_pid"
