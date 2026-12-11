@@ -47,6 +47,11 @@ pub enum StoreError {
         /// The file as it is now.
         found: Option<FileState>,
     },
+    /// Another process is actively editing this document.
+    Locked {
+        /// The file that is locked.
+        path: PathBuf,
+    },
     /// A save was attempted on a document that was never opened or created.
     NoDocument,
     /// The file was written by a newer build. Distinguishes "too new to open
@@ -82,6 +87,9 @@ impl std::fmt::Display for StoreError {
             ),
             StoreError::Conflict { .. } => {
                 write!(f, "the file changed on disk since it was opened")
+            }
+            StoreError::Locked { path } => {
+                write!(f, "{} is locked by another process", path.display())
             }
             StoreError::NoDocument => write!(f, "no document is open"),
             StoreError::NewerVersion { version, supported } => write!(
@@ -134,6 +142,87 @@ impl From<format::FormatError> for StoreError {
             } => StoreError::NewerVersion { version, supported },
             other => StoreError::Format(other),
         }
+    }
+}
+
+/// An exclusive advisory lock on a document, held for as long as the value lives.
+///
+/// On Unix this is `flock(LOCK_EX | LOCK_NB)` on the file itself: a second
+/// process cannot take it, so two editors cannot interleave a save. The lock is
+/// released when the value is dropped, or by the kernel if the process dies —
+/// there is no stale-lock file to clean up, which is why the lock lives on the
+/// document rather than on a sidecar.
+///
+/// **Limits.** `flock` is advisory: a process that does not take the lock can
+/// still write the file, and network filesystems may not honour it. It closes the
+/// race between two *cooperating* editors, not against arbitrary writers — the
+/// content and conflict checks remain the real defence. On non-Unix targets no
+/// lock is taken and [`Lock::try_exclusive`] always succeeds, which is recorded
+/// here rather than silently claimed.
+pub struct Lock {
+    #[cfg(unix)]
+    file: std::fs::File,
+    path: PathBuf,
+}
+
+impl Lock {
+    /// Try to take the exclusive lock for `path`, without blocking.
+    ///
+    /// Fails with [`StoreError::Locked`] if another process holds it.
+    pub fn try_exclusive(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        let path = path.into();
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .open(&path)
+                .map_err(|source| StoreError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+            // SAFETY: `file` outlives the call, and the fd is valid for its life.
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                let source = std::io::Error::last_os_error();
+                return if source.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                    Err(StoreError::Locked { path })
+                } else {
+                    Err(StoreError::Io { path, source })
+                };
+            }
+            Ok(Self { file, path })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self { path })
+        }
+    }
+
+    /// The path this lock guards.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // Best effort: closing the fd releases the lock anyway (and does so
+            // even if the process dies), so an error here is not actionable and
+            // dropping must not panic.
+            unsafe {
+                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Lock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lock").field("path", &self.path).finish()
     }
 }
 
@@ -245,6 +334,20 @@ impl Store {
             },
             discarded,
         ))
+    }
+
+    /// Open a document and take its exclusive lock in one step.
+    ///
+    /// The lock is held for the life of the store, so a second process editing
+    /// the same file fails at open rather than at save.
+    pub fn open_locked(
+        path: impl Into<PathBuf>,
+        passphrase: &[u8],
+    ) -> Result<(Self, Lock), StoreError> {
+        let path = path.into();
+        let lock = Lock::try_exclusive(&path)?;
+        let store = Self::open(path, passphrase)?;
+        Ok((store, lock))
     }
 
     /// The document's path.
@@ -558,6 +661,44 @@ mod tests {
         // Recovery must not "repair" it either.
         assert!(Store::open_recovering(&path, b"pw").is_err());
         assert_eq!(fs::read(&path).unwrap(), damaged);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_lock_on_the_same_file_is_refused() {
+        let scratch = Scratch::new("lock");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "shared").unwrap();
+
+        let (store, lock) = Store::open_locked(&path, b"pw").unwrap();
+        assert_eq!(store.text(), "shared");
+        assert_eq!(lock.path(), path.as_path());
+
+        // `flock` is per open file description, so a second open in this same
+        // process is refused exactly as another process's would be.
+        assert!(matches!(
+            Lock::try_exclusive(&path),
+            Err(StoreError::Locked { .. })
+        ));
+        // Releasing the first lock makes the file available again.
+        drop(lock);
+        let again = Lock::try_exclusive(&path).unwrap();
+        drop(again);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn taking_a_lock_does_not_modify_the_document() {
+        let scratch = Scratch::new("lockclean");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "body").unwrap();
+        let before = file_digest(&path);
+        {
+            let _lock = Lock::try_exclusive(&path).unwrap();
+        }
+        assert_eq!(file_digest(&path), before);
+        // The lock is taken on the document itself, so no sidecar file appears.
+        assert_eq!(scratch.entries(), vec!["note.wavefunction"]);
     }
 
     #[test]
