@@ -351,10 +351,12 @@ mod tests {
         assert_eq!(record_count_for_payload(1), 1);
         assert_eq!(record_count_for_payload(TARGET_RECORD_PLAINTEXT), 1);
         assert_eq!(record_count_for_payload(TARGET_RECORD_PLAINTEXT + 1), 2);
+        // 10 MiB is an exact multiple of the 16 KiB target: 640 records.
         assert_eq!(
             record_count_for_payload(10 * 1024 * 1024),
-            (10 * 1024 * 1024) / TARGET_RECORD_PLAINTEXT + 1
+            (10 * 1024 * 1024) / TARGET_RECORD_PLAINTEXT
         );
+        assert_eq!(record_count_for_payload(10 * 1024 * 1024), 640);
     }
 
     #[test]
