@@ -488,6 +488,76 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap().len(), damaged.len());
     }
 
+    /// A digest of a file's bytes plus its length, to prove a cycle did not
+    /// touch it. (`DefaultHasher` is not cryptographic; this is a test helper
+    /// checking for *change*, not for authenticity.)
+    fn file_digest(path: &Path) -> (Vec<u8>, u64) {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let bytes = fs::read(path).unwrap();
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        (hasher.finish().to_le_bytes().to_vec(), bytes.len() as u64)
+    }
+
+    #[test]
+    fn open_and_close_does_not_rewrite_the_file() {
+        // Block 5's non-destructive rule: opening a document must not modify it.
+        // Content, length, *and* modification time are checked, because a
+        // rewrite that preserved content would still churn the file.
+        let scratch = Scratch::new("invariant");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "unchanged by opening").unwrap();
+
+        let before_bytes = fs::read(&path).unwrap();
+        let before_digest = file_digest(&path);
+        let before_mtime = fs::metadata(&path).unwrap().modified().unwrap();
+
+        {
+            let store = Store::open(&path, b"pw").unwrap();
+            assert_eq!(store.text(), "unchanged by opening");
+            assert!(!store.is_dirty());
+            // Dropping the store is the "close".
+        }
+
+        assert_eq!(fs::read(&path).unwrap(), before_bytes);
+        assert_eq!(file_digest(&path), before_digest);
+        assert_eq!(
+            fs::metadata(&path).unwrap().modified().unwrap(),
+            before_mtime
+        );
+        // Opening creates no temp file either.
+        assert_eq!(scratch.entries(), vec!["note.wavefunction"]);
+    }
+
+    #[test]
+    fn a_newer_version_file_is_refused_and_left_byte_identical() {
+        let scratch = Scratch::new("newer");
+        let path = scratch.path("future.wavefunction");
+        Store::create(&path, b"pw", "written by a later build").unwrap();
+
+        // Bump the header's format version, as a newer build would have.
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[6..8].copy_from_slice(&2u16.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let damaged = fs::read(&path).unwrap();
+
+        match Store::open(&path, b"pw") {
+            Err(StoreError::NewerVersion { version, supported }) => {
+                assert_eq!(version, 2);
+                assert_eq!(supported, 1);
+            }
+            Ok(_) => panic!("a newer-version file must not open"),
+            Err(other) => panic!("expected NewerVersion, got {other}"),
+        }
+        // Crucially: untouched, so an older build cannot destroy a newer file.
+        assert_eq!(fs::read(&path).unwrap(), damaged);
+
+        // Recovery must not "repair" it either.
+        assert!(Store::open_recovering(&path, b"pw").is_err());
+        assert_eq!(fs::read(&path).unwrap(), damaged);
+    }
+
     #[test]
     fn open_refuses_an_oversized_file_before_reading_it() {
         let scratch = Scratch::new("huge");
