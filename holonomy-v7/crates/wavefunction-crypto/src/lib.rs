@@ -229,7 +229,10 @@ pub const MASTER_KEY_LEN: usize = 32;
 
 /// Derive a 32-byte master key from a passphrase with Argon2id at the profile
 /// fixed by design §4. `salt` must be [`ARGON2_SALT_LEN`] bytes.
-pub fn argon2id_derive(passphrase: &[u8], salt: &[u8]) -> Result<[u8; MASTER_KEY_LEN], CryptoError> {
+pub fn argon2id_derive(
+    passphrase: &[u8],
+    salt: &[u8],
+) -> Result<[u8; MASTER_KEY_LEN], CryptoError> {
     if salt.len() != ARGON2_SALT_LEN {
         return Err(CryptoError::WrongKeyLength);
     }
@@ -313,11 +316,9 @@ mod tests {
                 .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
                 .collect()
         }
-        let key: [u8; 32] = hex(
-            "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
-        )
-        .try_into()
-        .unwrap();
+        let key: [u8; 32] = hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+            .try_into()
+            .unwrap();
         let nonce = hex("404142434445464748494a4b4c4d4e4f5051525354555657");
         let aad = hex("50515253c0c1c2c3c4c5c6c7");
         let plaintext = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
@@ -366,7 +367,10 @@ mod tests {
     #[test]
     fn aead_round_trips_unicode_and_empty() {
         let key = [3u8; 32];
-        for (i, body) in ["", "Café 🙂 e\u{301}", "line1\nline2\r\n"].iter().enumerate() {
+        for (i, body) in ["", "Café 🙂 e\u{301}", "line1\nline2\r\n"]
+            .iter()
+            .enumerate()
+        {
             let nonce = [i as u8; AEAD_NONCE_LEN];
             let sealed = aead_seal(&key, &nonce, b"aad", body.as_bytes()).unwrap();
             let opened = aead_open(&key, &nonce, b"aad", &sealed).unwrap();
@@ -425,4 +429,3 @@ mod tests {
         );
     }
 }
-
