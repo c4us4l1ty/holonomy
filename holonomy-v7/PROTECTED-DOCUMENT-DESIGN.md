@@ -1,6 +1,6 @@
 # Protected document core: `.wavefunction` format design (Block 4)
 
-Status: **construction specified with normative references; design confirmations recorded (§13); implementation may begin; independent crypto review and device measurements still outstanding. No cryptographic code exists in `holonomy-v7/` yet.**
+Status: **implementation in progress. Key schedule (HKDF-SHA-256), record AEAD (XChaCha20-Poly1305) and Argon2id are implemented in `crates/wavefunction-crypto` with normative KATs; the X-Wing KEM is not implemented; no `.wavefunction` file writer exists yet. Design confirmations recorded (§13). Independent cryptographic review and device measurements still outstanding.**
 
 This document is the Block 4 exit prerequisite from `BUILD-PLAN.md`: "Design and independently review `.wavefunction` KEM/AEAD/PQC roles, Argon2id profile, record bounds, nonce/key epochs, and variable-length format **before implementation**." The cryptography is now *selected, not invented*: every primitive cites a normative source (RFC 9106, FIPS 203, draft-irtf-cfrg-xchacha, draft-connolly-cfrg-xwing-kem, RFC 5869). The remaining blockers are a handful of "confirm only" approvals and four measurements on real hardware — see §13. It does not claim confidentiality, durability, or release readiness. It must stay consistent with `PRD.md` sections 4.2, FILE-3, FILE-4, and 4.5; where they disagree, the PRD wins and this document is wrong.
 
