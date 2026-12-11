@@ -6,6 +6,7 @@ members = [
     "crates/wavefunction-size",
     "crates/wavefunction-kat",
     "crates/wavefunction-crypto",
+    "crates/wavefunction-format",
     "vendor/xim-ctext",
 ]
 default-members = ["crates/text-window"]
