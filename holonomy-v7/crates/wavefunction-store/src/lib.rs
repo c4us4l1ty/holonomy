@@ -475,7 +475,8 @@ mod tests {
                 assert_eq!(size, MAX_OPEN_BYTES + 1);
                 assert_eq!(limit, MAX_OPEN_BYTES);
             }
-            other => panic!("expected TooLarge, got {other:?}"),
+            Ok(_) => panic!("expected TooLarge, got an open document"),
+            Err(other) => panic!("expected TooLarge, got {other}"),
         }
     }
 
