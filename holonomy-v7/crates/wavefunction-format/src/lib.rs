@@ -39,6 +39,8 @@ pub enum FormatError {
     TruncatedHeader,
     /// The ciphertext payload is not a valid UTF-8 document after decryption.
     NotUtf8,
+    /// A committed record is missing, reordered, or duplicated.
+    BadSequence,
     /// Underlying crypto error.
     Crypto(crypto::CryptoError),
 }
@@ -416,15 +418,40 @@ fn unwrap_file_key(
     crypto::FileKey::from_bytes(&key_bytes).map_err(FormatError::Crypto)
 }
 
+/// Largest text chunk that still fits one bounded record.
+pub const MAX_TEXT_SEGMENT: usize = size::MAX_RECORD_PLAINTEXT;
+
+/// Split `text` into record-sized chunks at `char` boundaries.
+///
+/// A multi-byte character is never split across records, so every segment is
+/// valid UTF-8 on its own. Empty text yields no segments.
+fn split_segments(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut end = 0;
+    for (index, character) in text.char_indices() {
+        let next = index + character.len_utf8() - start;
+        if next > MAX_TEXT_SEGMENT {
+            out.push(&text[start..end]);
+            start = index;
+            end = index + character.len_utf8();
+        } else {
+            end = index + character.len_utf8();
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
 /// Encrypt a UTF-8 document into `.wavefunction` bytes.
 ///
 /// Builds a fresh header (random `file_id` and salt), wraps a random file key
-/// under `passphrase` via Argon2id, then writes one `TEXT_SEGMENT` record and a
-/// `COMMIT` record. The text must fit one bounded record (≤ 64 KiB).
+/// under `passphrase` via Argon2id, then writes one `MANIFEST` record, one
+/// `TEXT_SEGMENT` record per ≤64 KiB chunk of `text`, and a closing `COMMIT`
+/// record that names every covered sequence number.
 pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatError> {
-    if text.len() > size::MAX_RECORD_PLAINTEXT {
-        return Err(FormatError::BadLength);
-    }
     let salt = random_bytes::<{ size::SALT_LEN }>()?;
     let master = crypto::argon2id_derive(passphrase, &salt)?;
     let file_key = crypto::FileKey::from_bytes(&random_bytes::<32>()?)?;
@@ -444,6 +471,7 @@ pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatEr
     let record_key = file_key.derive_record_key(0)?;
 
     let mut out = header.to_bytes();
+    let mut covered: Vec<(u64, u8)> = Vec::new();
 
     // Manifest record: empty plaintext marker establishing the body kind.
     let m_aad = build_aad(
@@ -457,35 +485,40 @@ pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatEr
     );
     let manifest = seal_record(&record_key, 0, 0, record_type::MANIFEST, &m_aad, b"")?;
     out.extend_from_slice(&manifest.to_bytes());
+    covered.push((0, record_type::MANIFEST));
 
-    // Text segment record.
-    let t_aad = build_aad(
-        &header.file_id,
-        FORMAT_VERSION,
-        1,
-        record_type::TEXT_SEGMENT,
-        0,
-        text.len() as u32,
-        &header_hash,
-    );
-    let text_record = seal_record(
-        &record_key,
-        1,
-        0,
-        record_type::TEXT_SEGMENT,
-        &t_aad,
-        text.as_bytes(),
-    )?;
-    out.extend_from_slice(&text_record.to_bytes());
+    // One text segment per bounded chunk, in order.
+    for segment in split_segments(text) {
+        let seq = covered.len() as u64;
+        let aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            seq,
+            record_type::TEXT_SEGMENT,
+            0,
+            segment.len() as u32,
+            &header_hash,
+        );
+        let record = seal_record(
+            &record_key,
+            seq,
+            0,
+            record_type::TEXT_SEGMENT,
+            &aad,
+            segment.as_bytes(),
+        )?;
+        out.extend_from_slice(&record.to_bytes());
+        covered.push((seq, record_type::TEXT_SEGMENT));
+    }
 
-    // Commit record binds the covered seqs and both hashes (design §7); its
+    // Commit record binds every covered seq and its type (design §7); its
     // plaintext is the canonical list the reader verifies against.
-    let commit_plain =
-        commit_payload(&[(0, record_type::MANIFEST), (1, record_type::TEXT_SEGMENT)]);
+    let commit_seq = covered.len() as u64;
+    let commit_plain = commit_payload(&covered);
     let c_aad = build_aad(
         &header.file_id,
         FORMAT_VERSION,
-        2,
+        commit_seq,
         record_type::COMMIT,
         0,
         commit_plain.len() as u32,
@@ -493,7 +526,7 @@ pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatEr
     );
     let commit = seal_record(
         &record_key,
-        2,
+        commit_seq,
         0,
         record_type::COMMIT,
         &c_aad,
@@ -519,8 +552,11 @@ fn commit_payload(entries: &[(u64, u8)]) -> Vec<u8> {
 ///
 /// Parses the header, unwraps the file key with `passphrase`, verifies every
 /// record's AEAD (including the fixed AAD that binds `file_id`, `seq`, `type`,
-/// `epoch`, `plain_len`, and header hash), concatenates text segments, and
-/// checks the commit's covered sequence.
+/// `epoch`, `plain_len`, and header hash), then requires the body to be a
+/// `MANIFEST` at sequence 0, contiguous `TEXT_SEGMENT` records, and a closing
+/// `COMMIT` whose payload names exactly the covered records. A dropped,
+/// reordered, duplicated, or appended record fails with
+/// [`FormatError::BadSequence`].
 pub fn read_document(passphrase: &[u8], bytes: &[u8]) -> Result<Document, FormatError> {
     let (header, header_len) = Header::parse(bytes)?;
     let master = crypto::argon2id_derive(passphrase, &header.salt)?;
@@ -546,16 +582,27 @@ pub fn read_document(passphrase: &[u8], bytes: &[u8]) -> Result<Document, Format
             &header_hash,
         );
         let plain = open_record(&record_key, &record, &aad)?;
+
+        if commit_seen {
+            // Nothing may follow the closing commit record.
+            return Err(FormatError::BadSequence);
+        }
+        if record.seq != covered.len() as u64 {
+            return Err(FormatError::BadSequence);
+        }
         match record.record_type {
-            record_type::TEXT_SEGMENT => {
+            record_type::MANIFEST if record.seq == 0 => {
+                if !plain.is_empty() {
+                    return Err(FormatError::BadLength);
+                }
+                covered.push((record.seq, record.record_type));
+            }
+            record_type::TEXT_SEGMENT if record.seq > 0 => {
                 let segment = std::str::from_utf8(&plain).map_err(|_| FormatError::NotUtf8)?;
                 text.push_str(segment);
                 covered.push((record.seq, record.record_type));
             }
-            record_type::MANIFEST => {
-                covered.push((record.seq, record.record_type));
-            }
-            record_type::COMMIT => {
+            record_type::COMMIT if record.seq > 0 => {
                 // The commit payload must equal the canonical covered list.
                 let expected = commit_payload(&covered);
                 if plain != expected {
@@ -563,7 +610,9 @@ pub fn read_document(passphrase: &[u8], bytes: &[u8]) -> Result<Document, Format
                 }
                 commit_seen = true;
             }
-            _ => {}
+            // Unknown types are rejected by `Record::parse`; any known type in
+            // the wrong position (e.g. a second manifest) is a sequence fault.
+            _ => return Err(FormatError::BadSequence),
         }
     }
 
@@ -776,6 +825,136 @@ mod tests {
         assert_eq!(
             read_document(b"pw", &bytes).unwrap_err(),
             FormatError::RecordAuthFailed
+        );
+    }
+
+    /// Split a written document into its records, for structural assertions.
+    fn records_of(bytes: &[u8]) -> Vec<Record> {
+        let (_, header_len) = Header::parse(bytes).unwrap();
+        let mut out = Vec::new();
+        let mut cursor = header_len;
+        while cursor < bytes.len() {
+            let (record, consumed) = Record::parse(&bytes[cursor..]).unwrap();
+            cursor += consumed;
+            out.push(record);
+        }
+        out
+    }
+
+    #[test]
+    fn splits_long_text_into_bounded_records() {
+        // 3 * MAX + a tail forces four text segments.
+        let chunk = "a".repeat(MAX_TEXT_SEGMENT);
+        let text = format!("{chunk}{chunk}{chunk}tail");
+        let bytes = write_document(b"pw", &text).unwrap();
+        let records = records_of(&bytes);
+        let types: Vec<u8> = records.iter().map(|r| r.record_type).collect();
+        assert_eq!(
+            types,
+            vec![
+                record_type::MANIFEST,
+                record_type::TEXT_SEGMENT,
+                record_type::TEXT_SEGMENT,
+                record_type::TEXT_SEGMENT,
+                record_type::TEXT_SEGMENT,
+                record_type::COMMIT,
+            ]
+        );
+        for record in &records {
+            assert!(record.plain_len as usize <= size::MAX_RECORD_PLAINTEXT);
+        }
+        assert_eq!(read_document(b"pw", &bytes).unwrap().text, text);
+    }
+
+    #[test]
+    fn never_splits_a_multibyte_character() {
+        // "é" is 2 bytes; MAX_TEXT_SEGMENT is even, so this hits the boundary
+        // mid-character and the split must move back to the char edge.
+        let text = "é".repeat(MAX_TEXT_SEGMENT / 2 + 1);
+        let bytes = write_document(b"pw", &text).unwrap();
+        let segments = records_of(&bytes)
+            .into_iter()
+            .filter(|r| r.record_type == record_type::TEXT_SEGMENT)
+            .count();
+        assert_eq!(segments, 2);
+        assert_eq!(read_document(b"pw", &bytes).unwrap().text, text);
+    }
+
+    #[test]
+    fn empty_document_has_manifest_and_commit_only() {
+        let bytes = write_document(b"pw", "").unwrap();
+        let types: Vec<u8> = records_of(&bytes).iter().map(|r| r.record_type).collect();
+        assert_eq!(
+            types,
+            vec![record_type::MANIFEST, record_type::COMMIT]
+        );
+        assert_eq!(read_document(b"pw", &bytes).unwrap().text, "");
+    }
+
+    #[test]
+    fn unicode_round_trips_across_records() {
+        let unit = "line ☃ with combining e\u{301} and emoji 🦀\n";
+        let text = unit.repeat(MAX_TEXT_SEGMENT / unit.len() + 3);
+        assert!(text.len() > MAX_TEXT_SEGMENT);
+        let bytes = write_document(b"pw", &text).unwrap();
+        assert_eq!(read_document(b"pw", &bytes).unwrap().text, text);
+    }
+
+    #[test]
+    fn dropped_record_is_rejected() {
+        let bytes = write_document(b"pw", "hello there").unwrap();
+        let (_, header_len) = Header::parse(&bytes).unwrap();
+        let records = records_of(&bytes);
+        // Re-encode the body without the text segment, keeping the commit.
+        let mut doctored = bytes[..header_len].to_vec();
+        doctored.extend_from_slice(&records[0].to_bytes());
+        doctored.extend_from_slice(&records[2].to_bytes());
+        assert_eq!(
+            read_document(b"pw", &doctored).unwrap_err(),
+            FormatError::BadSequence
+        );
+    }
+
+    #[test]
+    fn reordered_records_are_rejected() {
+        let bytes = write_document(b"pw", "hello there").unwrap();
+        let (_, header_len) = Header::parse(&bytes).unwrap();
+        let records = records_of(&bytes);
+        let mut doctored = bytes[..header_len].to_vec();
+        doctored.extend_from_slice(&records[1].to_bytes());
+        doctored.extend_from_slice(&records[0].to_bytes());
+        doctored.extend_from_slice(&records[2].to_bytes());
+        assert_eq!(
+            read_document(b"pw", &doctored).unwrap_err(),
+            FormatError::BadSequence
+        );
+    }
+
+    #[test]
+    fn truncated_commit_boundary_is_rejected() {
+        let bytes = write_document(b"pw", "hello there").unwrap();
+        let records = records_of(&bytes);
+        let (_, header_len) = Header::parse(&bytes).unwrap();
+        let mut doctored = bytes[..header_len].to_vec();
+        for record in records.iter().take(2) {
+            doctored.extend_from_slice(&record.to_bytes());
+        }
+        assert_eq!(
+            read_document(b"pw", &doctored).unwrap_err(),
+            FormatError::BadLength
+        );
+    }
+
+    #[test]
+    fn trailing_record_after_commit_is_rejected() {
+        let bytes = write_document(b"pw", "body").unwrap();
+        let records = records_of(&bytes);
+        let mut doctored = bytes.clone();
+        // Append a replayed manifest after the commit.
+        doctored.extend_from_slice(&records[0].to_bytes());
+        assert_eq!(
+            read_document(b"pw", &doctored).unwrap_err(),
+            FormatError::BadSequence
         );
     }
 
