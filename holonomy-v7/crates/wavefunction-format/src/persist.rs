@@ -60,12 +60,20 @@ impl std::fmt::Display for PersistError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PersistError::Io { path, step, source } => {
-                write!(f, "could not save {} during {step:?}: {source}", path.display())
+                write!(
+                    f,
+                    "could not save {} during {step:?}: {source}",
+                    path.display()
+                )
             }
             PersistError::Replaced { path, .. } => {
                 write!(f, "{} changed on disk while saving", path.display())
             }
-            PersistError::ShortWrite { path, wrote, expected } => write!(
+            PersistError::ShortWrite {
+                path,
+                wrote,
+                expected,
+            } => write!(
                 f,
                 "short write to {}: wrote {wrote} of {expected} bytes",
                 path.display()
@@ -315,7 +323,10 @@ mod tests {
         let error = save_document(&path, b"my new version", Some(observed)).unwrap_err();
         match error {
             PersistError::Replaced { found, .. } => {
-                assert_eq!(found.unwrap().len, b"theirs, much longer than mine".len() as u64);
+                assert_eq!(
+                    found.unwrap().len,
+                    b"theirs, much longer than mine".len() as u64
+                );
             }
             other => panic!("expected Replaced, got {other:?}"),
         }
@@ -421,12 +432,24 @@ mod tests {
         assert!(read_document(b"pw", &v1).is_ok());
         let on_disk = fs::read(&path).unwrap();
         assert_eq!(on_disk, v1);
-        assert_eq!(recover_document(b"pw", &on_disk).unwrap().document.text, "committed");
+        assert_eq!(
+            recover_document(b"pw", &on_disk)
+                .unwrap()
+                .document
+                .text,
+            "committed"
+        );
 
         // And a successful publish of v2 is what changes that.
         save_document(&path, &v2, None).unwrap();
         let on_disk = fs::read(&path).unwrap();
-        assert_eq!(recover_document(b"pw", &on_disk).unwrap().document.text, "committed more");
+        assert_eq!(
+            recover_document(b"pw", &on_disk)
+                .unwrap()
+                .document
+                .text,
+            "committed more"
+        );
     }
 
     #[test]
