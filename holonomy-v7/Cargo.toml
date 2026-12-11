@@ -5,6 +5,7 @@ members = [
     "crates/gpui-core-check",
     "crates/wavefunction-size",
     "crates/wavefunction-kat",
+    "crates/wavefunction-crypto",
     "vendor/xim-ctext",
 ]
 default-members = ["crates/text-window"]
