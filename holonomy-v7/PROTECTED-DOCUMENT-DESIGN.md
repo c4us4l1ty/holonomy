@@ -1,10 +1,10 @@
 # Protected document core: `.wavefunction` format design (Block 4)
 
-Status: **construction specified with normative references; not implemented; awaiting confirmation + device measurements. No cryptographic code exists in `holonomy-v7/`.**
+Status: **construction specified with normative references; design confirmations recorded (§13); implementation may begin; independent crypto review and device measurements still outstanding. No cryptographic code exists in `holonomy-v7/` yet.**
 
 This document is the Block 4 exit prerequisite from `BUILD-PLAN.md`: "Design and independently review `.wavefunction` KEM/AEAD/PQC roles, Argon2id profile, record bounds, nonce/key epochs, and variable-length format **before implementation**." The cryptography is now *selected, not invented*: every primitive cites a normative source (RFC 9106, FIPS 203, draft-irtf-cfrg-xchacha, draft-connolly-cfrg-xwing-kem, RFC 5869). The remaining blockers are a handful of "confirm only" approvals and four measurements on real hardware — see §13. It does not claim confidentiality, durability, or release readiness. It must stay consistent with `PRD.md` sections 4.2, FILE-3, FILE-4, and 4.5; where they disagree, the PRD wins and this document is wrong.
 
-**Do not implement from this document until the §13 confirmations are recorded and the §13 measurements produced.** Inventing cryptographic structure is prohibited; this revision only *selects* standard algorithms and composes them with a documented envelope. Any `REVIEW:` tagged "(confirm only)" is a yes/no on a stated decision — not an invitation to redesign it in prose.
+**Implementation may now begin against the recorded decisions in §13.** The "confirm only" design questions are approved there. This is *not* an independent security review: the PRD's independent-review mandate is still unmet, and no confidentiality/durability/release claim is valid until that review and the §14 measurements land. Inventing cryptographic structure remains prohibited; every primitive is selected from a normative source, not designed here.
 
 ## 1. Goals and non-goals
 
@@ -178,7 +178,22 @@ Detected: bit-flips, trunk, reorder, retype, record swap between files, forged/t
 - Resource: peak plaintext owned, peak Argon2id memory, encrypted bytes per save, save-growth, all reported in the release ledger.
 - Fuzz the parser/envelope with bounded inputs; no panic on malformed input.
 
-## 13. Review status
+## 13. Recorded confirmations
+
+The "`REVIEW:` (confirm only)" items below have been **approved** and are now binding decisions. Approval here means "the stated decision is correct and may be implemented"; it is *not* an independent security audit of the cryptographic implementation, which remains required separately (§2.1, §13).
+
+| Item | Decision approved | Rationale | Recorded |
+| --- | --- | --- | --- |
+| AAD layout (§5) | 84-byte fixed layout with `aad_reserved` byte; field order `file_id, format_version, seq, type, epoch, plain_len, header_hash, aad_reserved` | Fixed-width, no serialization ambiguity; reserved byte leaves room without a break | `wavefunction-size` asserts offsets/length in tests |
+| `file_id` provenance (§5) | Random 32-byte value minted once per file; new on compaction | Stable across appends; binds records to one file; no determinism preimage | `wavefunction-size` `FILE_ID_LEN` |
+| Unknown record types (§6) | Hard error; reserved ranges `0x01–0x0F` structural, `0x10–0x1F` commit/witness, `0x20–0x7F` content, `0x80–0xFF` reserved | Silent skip could drop committed content or bypass integrity | `wavefunction-size` registry test |
+| Zero recipient slots in v1 (§3) | v1 ships passphrase-only; header carries zero X-Wing slots | Passphrase-first product; format carries slots for later without a break | §3 |
+| Witness link (§7) | SHA-256 over the full commit record's canonical bytes | Nothing left unauthenticated; simplest to reason about | §7 |
+| No external monotonic anchor (§7) | Out of scope for v1; rollback-to-prefix disclosed as residual risk | Offline mandate forbids network notary; OS counters not portable | §7, PRD FILE-3 |
+
+**Caveat recorded explicitly:** these approvals are *internal consistency confirmations*, not an independent cryptographic review. The PRD mandates independent review before release, and that has **not** happened. Implementation may now proceed against these decisions, but no confidentiality/durability/release claim may be made until (a) the §13 measurements land and (b) an independent reviewer signs off.
+
+## 14. Review status
 
 The eight questions in the first version of this document have been resolved or split into a *design decision* (now made, cited) plus a *measurement* (still required before claiming a number). Status:
 
@@ -197,9 +212,9 @@ The eight questions in the first version of this document have been resolved or 
 
 **KAT harness is now in place.** `crates/wavefunction-kat` defines the fixture format, validates every shipped vector's byte shape against the fixed sizes and the pinned X-Wing draft revision, and provides an `Implementation` trait a real backend plugs into so comparisons run the moment crypto exists. The shipped fixtures are shape-only placeholders; CI fails on a malformed or wrong-sized fixture. Item 8's "verify KAT at a matched draft revision" is therefore ready to execute — it now needs the pinned backend, not more scaffolding.
 
-**Net effect: the *construction* is fully specified and cited; what remains is (a) a few "confirm only" approvals, and (b) three device/implementation measurements (on-device Argon2id cost, per-filesystem durability fault-injection, and KAT verification at a pinned draft revision).** Block 4 stays "design in review; no code" until (a) confirmations are recorded and (b) the measurements are produced on a real device/runner. It is no longer blocked on *undecided cryptography* — only on confirmation and measurement. The one remaining *implementation risk*, not a design question, is that the PQ crates are unaudited and pre-1.0; see §2.1.
+**Net effect: the design is settled — construction specified and cited (§2–§12) and confirmations recorded (§13) — so implementation may begin.** What still gates *claims* (not the start of coding) is: (a) three device/implementation measurements (on-device Argon2id cost, per-filesystem durability fault-injection, and KAT execution at a pinned draft revision), and (b) the PRD's **independent cryptographic review**, which has not occurred. The standing *implementation risk* is that the PQ crates are unaudited and pre-1.0 (§2.1); that risk is accepted for prototype code only, not for a release.
 
-## 14. References
+## 15. References
 
 - **RFC 9106** — Argon2 Memory-Hard Function (Argon2id, parameter recommendations). <https://www.rfc-editor.org/rfc/rfc9106>
 - **FIPS 203** — ML-KEM (Module-Lattice-Based Key-Encapsulation Mechanism Standard).
