@@ -6,6 +6,7 @@
 //! callbacks short and account for every copy it creates.
 
 pub mod chunked_source;
+pub mod viewport_adapter;
 
 use std::collections::VecDeque;
 use std::io::{self, Error, ErrorKind, Read};

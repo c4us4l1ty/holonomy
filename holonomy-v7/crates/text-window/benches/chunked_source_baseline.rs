@@ -1,6 +1,7 @@
 use holonomy_v7_text_window::chunked_source::{
     CHUNKED_SOURCE_LEAF_BYTES, CHUNKED_SOURCE_QUERY_BYTES, ChunkedSource, MAX_CHUNKED_SOURCE_BYTES,
 };
+use holonomy_v7_text_window::viewport_adapter::ViewportAdapter;
 use std::hint::black_box;
 #[cfg(not(feature = "allocation-probe"))]
 use std::time::Instant;
@@ -100,6 +101,15 @@ fn run_allocation_baseline() {
             });
             report_allocation(shape, size_bytes, "byte_to_utf16_mapping", mapping_peak);
 
+            let (_, viewport_peak) = allocation_probe::measure_peak(|| {
+                let adapter = ViewportAdapter::new(&chunked);
+                let frame = adapter
+                    .frame(chunked.line_count() / 2, 40, 8)
+                    .expect("mid-document viewport is bounded");
+                black_box((frame.materialized_bytes, frame.requested_source_bytes));
+            });
+            report_allocation(shape, size_bytes, "viewport_frame_copy", viewport_peak);
+
             let (_, line_peak) = allocation_probe::measure_peak(|| {
                 black_box(chunked.line_range(chunked.line_count() / 2).unwrap());
             });
@@ -181,6 +191,18 @@ fn benchmark_source(size_bytes: usize, shape: &str, pattern: &str) {
         "byte_to_utf16_mapping",
         measure(|| {
             black_box(chunked.byte_offset_to_utf16(window_start).unwrap());
+        }),
+    );
+    report(
+        shape,
+        size_bytes,
+        "viewport_frame_copy",
+        measure(|| {
+            let adapter = ViewportAdapter::new(&chunked);
+            let frame = adapter
+                .frame(chunked.line_count() / 2, 40, 8)
+                .expect("mid-document viewport is bounded");
+            black_box((frame.materialized_bytes, frame.requested_source_bytes));
         }),
     );
     report(
