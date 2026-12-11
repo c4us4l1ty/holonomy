@@ -7,9 +7,14 @@ name: holonomy v7 lockfile sync
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'holonomy-v7/Cargo.toml'
+      - 'holonomy-v7/crates/**/Cargo.toml'
 
 permissions:
   contents: write
+  pull-requests: read
 
 jobs:
   sync-lockfile:
