@@ -21,7 +21,7 @@ python3 holonomy-v7/scripts/check_offline.py
 With the pinned Rust toolchain and Linux GUI build dependencies installed, run the workspace checks from `holonomy-v7/`:
 
 ```sh
-cargo fmt -p holonomy-v7-text-window -p holonomy-v7-gpui-core-check -p holonomy-v7-wavefunction-size -p holonomy-v7-wavefunction-kat -p holonomy-v7-wavefunction-crypto -p holonomy-v7-wavefunction-format -- --check
+cargo fmt -p holonomy-v7-text-window -p holonomy-v7-gpui-core-check -p holonomy-v7-wavefunction-size -p holonomy-v7-wavefunction-kat -p holonomy-v7-wavefunction-crypto -p holonomy-v7-wavefunction-format -p holonomy-v7-wavefunction-store -- --check
 cargo test --locked --workspace
 cargo run --locked -p holonomy-v7-wavefunction-size --bin wavefunction-size-report
 cargo run --locked -p holonomy-v7-wavefunction-kat --bin wavefunction-kat-report -- holonomy-v7/crates/wavefunction-kat/fixtures --pinned-draft 11
