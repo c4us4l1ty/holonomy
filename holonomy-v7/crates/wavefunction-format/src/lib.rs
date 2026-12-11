@@ -1831,10 +1831,8 @@ mod tests {
         // The uncommitted segment is not surfaced as text.
         assert_eq!(recovery.document.text, "one");
         assert_eq!(recovery.document.commits, 1);
-        assert_eq!(
-            recovery.discarded,
-            records[2].byte_len() + partial.len() / 2
-        );
+        // Everything past the first file's commit is uncommitted tail.
+        assert_eq!(recovery.discarded, crashed.len() - first.len());
     }
 
     #[test]
