@@ -23,6 +23,8 @@ Non-goals and explicit non-claims (from 4.5):
 - Not secure against a compromised OS/kernel/display stack or an unlocked, observed process.
 - Compaction cannot erase ciphertext in external backups.
 
+**Compaction (§9) is implemented** as `compact_document`: it re-reads and re-verifies every record, then writes a fresh file with a **new salt, new `file_id`, and new file key**, emitting a `COMPACTION` record that carries `previous_file_id` and `previous_commit_hash`, followed by the text and a closing `COMMIT`. Old ciphertext is never verified in place and never overwritten in place — the caller replaces the file only after the new bytes verify. Tests cover: text preserved, keys rotated, the compaction record chained to the old head, and a tampered source refusing to compact.
+
 ## 2. Cryptographic primitives (selected, referenced)
 
 The PRD requires post-quantum confidentiality and mandates independent review of the exact envelope and algorithms. Each primitive below is a **named, externally specified construction** chosen verbatim, not invented. A reviewer should confirm the crate choices, not the constructions.
@@ -222,9 +224,9 @@ Committing therefore keeps history in the file: a file after two saves holds `MA
 
 **This closes the revert-to-previous-commit gap, but only against a stored head.** Because history is retained, rolling back to an earlier save produces a file that is a *prefix* of the newer one and still verifies on its own — the format alone cannot tell it is stale. What detects it is comparing the file's `commit_hash` against a previously persisted head; a test asserts the two heads differ while both files parse. The residual "byte-perfect revert to an earlier valid prefix is undetectable without an external anchor" risk in §7 and the PRD therefore still stands, unchanged.
 
-Note the trade-off this creates: the file grows with the number of saves, not just with the text, because no commit has yet been dropped. Compaction (§9) is what reclaims it, and it is not implemented.
+Note the trade-off this creates: the file grows with the number of saves, not just with the text, because no commit is ever dropped. Compaction (§9) is what reclaims it.
 
-**Not yet covered:** compaction, the `epoch` rekey path (always 0), an `fsync`/durability contract (§8), the recovery scanner that would discard a partially written tail instead of rejecting it (PRD FILE-6), and the delete/truncate-tail case (nothing repairs it). Append still re-runs Argon2id because it takes the passphrase. No size or latency measurement of the append or chunked path has been taken on device.
+**Not yet covered:** the `epoch` rekey path (always 0 — record keys never rotate mid-file), an `fsync`/durability contract (§8), the recovery scanner that would discard a partially written tail instead of rejecting it (PRD FILE-6), and the delete/truncate-tail case (nothing repairs it). Append and compaction both re-run Argon2id because they take the passphrase. Compaction's caller contract — write new bytes atomically, verify, then replace — is documented but has no filesystem implementation yet, so no durability claim follows from it. No size or latency measurement of the append, chunked, or compaction path has been taken on device.
 
 ## 15. References
 

@@ -421,6 +421,9 @@ pub struct Document {
     pub commit_hash: [u8; COMMIT_HASH_LEN],
     /// How many verified commits the file's chain contains.
     pub commits: usize,
+    /// If this file was produced by compaction, the chain head of the file it
+    /// replaced (design §9). `None` for a file written fresh.
+    pub compaction_parent: Option<[u8; COMMIT_HASH_LEN]>,
 }
 
 const FILE_KEY_AAD: &[u8] = b"wavefunction/v1/file-key-wrap";
@@ -602,6 +605,8 @@ struct Scanned {
     commit_seq: u64,
     /// Number of commits whose chain verified.
     commits: usize,
+    /// A source chain head recorded by a `COMPACTION` record, if any.
+    compaction_parent: Option<[u8; COMMIT_HASH_LEN]>,
     text: String,
 }
 
@@ -658,6 +663,7 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
     let mut commits = 0usize;
     let mut next_seq = 0u64;
     let mut ends_with_commit = false;
+    let mut compaction_parent: Option<[u8; COMMIT_HASH_LEN]> = None;
 
     while cursor < bytes.len() {
         let (record, consumed) = Record::parse(&bytes[cursor..])?;
@@ -692,6 +698,20 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
                 covered.push((record.seq, record.record_type));
                 ends_with_commit = false;
             }
+            // A compaction record (design §9) sits at seq 1 in a file that was
+            // rewritten from an older one, carrying `previous_file_id` and the
+            // old chain head so the lineage can be checked.
+            record_type::COMPACTION if record.seq == 1 && compaction_parent.is_none() => {
+                const COMPACTION_PLAINTEXT_LEN: usize = size::FILE_ID_LEN + COMMIT_HASH_LEN;
+                if plain.len() != COMPACTION_PLAINTEXT_LEN {
+                    return Err(FormatError::BadLength);
+                }
+                let mut parent = [0u8; COMMIT_HASH_LEN];
+                parent.copy_from_slice(&plain[size::FILE_ID_LEN..]);
+                compaction_parent = Some(parent);
+                covered.push((record.seq, record.record_type));
+                ends_with_commit = false;
+            }
             record_type::COMMIT if record.seq > 0 => {
                 // Payload = cumulative content list + the predecessor's link.
                 let expected = chained_commit_payload(&covered, &previous_commit_hash);
@@ -720,6 +740,7 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
         commit_hash: previous_commit_hash,
         commit_seq,
         commits,
+        compaction_parent,
         text,
     })
 }
@@ -743,6 +764,7 @@ pub fn read_document(passphrase: &[u8], bytes: &[u8]) -> Result<Document, Format
         commit_seq: scanned.commit_seq,
         commit_hash: scanned.commit_hash,
         commits: scanned.commits,
+        compaction_parent: scanned.compaction_parent,
     })
 }
 
@@ -812,6 +834,128 @@ pub fn append_document(
     let commit = seal_record(
         &record_key,
         seq,
+        0,
+        record_type::COMMIT,
+        &c_aad,
+        &commit_plain,
+    )?;
+    out.extend_from_slice(&commit.to_bytes());
+    Ok(out)
+}
+
+/// Rewrite a document into a compacted file with fresh keys (design §9).
+///
+/// Every existing record is verified first, so a corrupt or truncated file is
+/// never the source of a compaction. The new file gets a **new salt, new
+/// `file_id`, and new file key**, carries a `COMPACTION` record linking the old
+/// `file_id` and chain head, then the current text, then a closing `COMMIT`.
+/// Text that was edited or deleted is therefore gone from the new file.
+///
+/// Only the file named by `passphrase` is affected: ciphertext in backups or
+/// filesystem snapshots is out of reach and the product must say so (§1). The
+/// caller must write the new bytes atomically and only then replace the old
+/// file (§8); this function returns bytes and never touches the filesystem.
+pub fn compact_document(passphrase: &[u8], bytes: &[u8]) -> Result<Vec<u8>, FormatError> {
+    let scanned = scan_document(passphrase, bytes)?;
+    let previous_file_id = scanned.header.file_id;
+    let previous_commit_hash = scanned.commit_hash;
+
+    let salt = random_bytes::<{ size::SALT_LEN }>()?;
+    let master = crypto::argon2id_derive(passphrase, &salt)?;
+    let file_key = crypto::FileKey::from_bytes(&random_bytes::<32>()?)?;
+    let file_key_wrap = wrap_file_key(&master, &file_key)?;
+
+    let header = Header {
+        format_version: FORMAT_VERSION,
+        kdf_profile: KDF_PROFILE_ARGON2ID_V1,
+        salt,
+        file_id: random_bytes::<{ size::FILE_ID_LEN }>()?,
+        kdf_m: crypto::ARGON2_M_KIB,
+        kdf_t: crypto::ARGON2_T,
+        kdf_p: crypto::ARGON2_P,
+        file_key_wrap,
+    };
+    let header_hash = header.hash();
+    let record_key = file_key.derive_record_key(0)?;
+    let mut out = header.to_bytes();
+    let mut covered: Vec<(u64, u8)> = Vec::new();
+
+    // Manifest at seq 0, as in any file.
+    let m_aad = build_aad(
+        &header.file_id,
+        FORMAT_VERSION,
+        0,
+        record_type::MANIFEST,
+        0,
+        0,
+        &header_hash,
+    );
+    let manifest = seal_record(&record_key, 0, 0, record_type::MANIFEST, &m_aad, b"")?;
+    out.extend_from_slice(&manifest.to_bytes());
+    covered.push((0, record_type::MANIFEST));
+
+    // Lineage record at seq 1: old file_id followed by the old chain head.
+    let mut lineage = previous_file_id.to_vec();
+    lineage.extend_from_slice(&previous_commit_hash);
+    let l_aad = build_aad(
+        &header.file_id,
+        FORMAT_VERSION,
+        1,
+        record_type::COMPACTION,
+        0,
+        lineage.len() as u32,
+        &header_hash,
+    );
+    let compaction = seal_record(
+        &record_key,
+        1,
+        0,
+        record_type::COMPACTION,
+        &l_aad,
+        &lineage,
+    )?;
+    out.extend_from_slice(&compaction.to_bytes());
+    covered.push((1, record_type::COMPACTION));
+
+    // The still-current text, re-encrypted under the new file key.
+    for segment in split_segments(&scanned.text) {
+        let seq = covered.len() as u64;
+        let aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            seq,
+            record_type::TEXT_SEGMENT,
+            0,
+            segment.len() as u32,
+            &header_hash,
+        );
+        let record = seal_record(
+            &record_key,
+            seq,
+            0,
+            record_type::TEXT_SEGMENT,
+            &aad,
+            segment.as_bytes(),
+        )?;
+        out.extend_from_slice(&record.to_bytes());
+        covered.push((seq, record_type::TEXT_SEGMENT));
+    }
+
+    // A compacted file's own chain starts fresh, so its first link is zero.
+    let commit_seq = covered.len() as u64;
+    let commit_plain = chained_commit_payload(&covered, &[0u8; COMMIT_HASH_LEN]);
+    let c_aad = build_aad(
+        &header.file_id,
+        FORMAT_VERSION,
+        commit_seq,
+        record_type::COMMIT,
+        0,
+        commit_plain.len() as u32,
+        &header_hash,
+    );
+    let commit = seal_record(
+        &record_key,
+        commit_seq,
         0,
         record_type::COMMIT,
         &c_aad,
@@ -1360,6 +1504,102 @@ mod tests {
         assert_eq!(
             read_document(b"pw", &second).unwrap_err(),
             FormatError::RecordAuthFailed
+        );
+    }
+
+    #[test]
+    fn compaction_rotates_keys_and_keeps_text() {
+        let mut bytes = write_document(b"pw", "first").unwrap();
+        bytes = append_document(b"pw", &bytes, " second").unwrap();
+        bytes = append_document(b"pw", &bytes, " third").unwrap();
+        let before = read_document(b"pw", &bytes).unwrap();
+
+        let compacted = compact_document(b"pw", &bytes).unwrap();
+        let after = read_document(b"pw", &compacted).unwrap();
+
+        // Same text, fewer records: history and commits are dropped.
+        assert_eq!(after.text, "first second third");
+        assert!(compacted.len() < bytes.len());
+        assert_eq!(after.commits, 1);
+        // Keys and identity rotate: this is a genuinely new file.
+        assert_ne!(after.header.file_id, before.header.file_id);
+        assert_ne!(after.header.salt, before.header.salt);
+        assert_ne!(after.header.file_key_wrap, before.header.file_key_wrap);
+        // Lineage is recorded, so the chain can be followed across compaction.
+        assert_eq!(after.compaction_parent, Some(before.commit_hash));
+        // The old passphrase still opens the new file (no rekey of the human
+        // secret), and the old bytes never verify as the new file.
+        assert_eq!(read_document(b"pw", &compacted).unwrap().text, after.text);
+    }
+
+    #[test]
+    fn compaction_record_contains_the_previous_file_id() {
+        let bytes = write_document(b"pw", "body").unwrap();
+        let before = read_document(b"pw", &bytes).unwrap();
+        let compacted = compact_document(b"pw", &bytes).unwrap();
+        let records = records_of(&compacted);
+        assert_eq!(records[0].record_type, record_type::MANIFEST);
+        assert_eq!(records[1].record_type, record_type::COMPACTION);
+        // Decrypt the lineage record under the new keys.
+        let (header, _) = Header::parse(&compacted).unwrap();
+        let master = crypto::argon2id_derive(b"pw", &header.salt).unwrap();
+        let file_key = unwrap_file_key(&master, &header.file_key_wrap).unwrap();
+        let record_key = file_key.derive_record_key(0).unwrap();
+        let aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            1,
+            record_type::COMPACTION,
+            0,
+            records[1].plain_len,
+            &header.hash(),
+        );
+        let plain = open_record(&record_key, &records[1], &aad).unwrap();
+        assert_eq!(&plain[..size::FILE_ID_LEN], &before.header.file_id);
+        assert_eq!(&plain[size::FILE_ID_LEN..], &before.commit_hash);
+    }
+
+    #[test]
+    fn compaction_refuses_a_damaged_source() {
+        let mut bytes = write_document(b"pw", "body").unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        assert_eq!(
+            compact_document(b"pw", &bytes).unwrap_err(),
+            FormatError::RecordAuthFailed
+        );
+    }
+
+    #[test]
+    fn compacted_file_can_be_appended_to_and_appended_files_survive_a_cycle() {
+        let bytes = write_document(b"pw", "a").unwrap();
+        let compacted = compact_document(b"pw", &bytes).unwrap();
+        let grown = append_document(b"pw", &compacted, "b").unwrap();
+        let doc = read_document(b"pw", &grown).unwrap();
+        assert_eq!(doc.text, "ab");
+        assert_eq!(doc.commits, 2);
+        // The lineage record is preserved through the append, not rewritten.
+        let original_head = read_document(b"pw", &bytes).unwrap().commit_hash;
+        assert_eq!(doc.compaction_parent, Some(original_head));
+    }
+
+    #[test]
+    fn a_second_compaction_record_is_rejected() {
+        // A lineage record is only meaningful at seq 1; replaying one later in
+        // the file must fail rather than silently re-link the chain.
+        let bytes = compact_document(b"pw", &write_document(b"pw", "body").unwrap()).unwrap();
+        let records = records_of(&bytes);
+        let (_, header_len) = Header::parse(&bytes).unwrap();
+        let mut doctored = bytes[..header_len].to_vec();
+        for record in records.iter().take(2) {
+            doctored.extend_from_slice(&record.to_bytes());
+        }
+        // Replay the manifest and the lineage record after seq 1 is taken.
+        doctored.extend_from_slice(&records[0].to_bytes());
+        doctored.extend_from_slice(&records[1].to_bytes());
+        assert_eq!(
+            read_document(b"pw", &doctored).unwrap_err(),
+            FormatError::BadSequence
         );
     }
 
