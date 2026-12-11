@@ -392,6 +392,33 @@ mod tests {
         );
     }
 
+    /// The shipped fixtures must parse and shape-validate, or CI's fixture
+    /// directory check would fail. This keeps them honest as the format evolves.
+    #[test]
+    fn shipped_sample_fixtures_validate() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().map(|e| e == "kat").unwrap_or(false) {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let fixture = Fixture::parse(&text).unwrap();
+                match fixture.kind().as_str() {
+                    "xwing" => {
+                        XWingVector::from_fixture(&fixture).unwrap();
+                        seen += 1;
+                    }
+                    "aead" => {
+                        AeadVector::from_fixture(&fixture).unwrap();
+                        seen += 1;
+                    }
+                    other => panic!("fixture {} has unknown kind {other}", path.display()),
+                }
+            }
+        }
+        assert!(seen >= 2, "expected the shipped xwing and aead fixtures");
+    }
+
     #[test]
     fn shape_only_when_no_backend() {
         let fixture = Fixture::parse(&format!(

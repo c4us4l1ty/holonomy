@@ -53,7 +53,7 @@ jobs:
         run: python3 scripts/check_offline.py
       - name: Check formatting
         run: |
-          if cargo fmt -p holonomy-v7-text-window -p holonomy-v7-gpui-core-check -p holonomy-v7-wavefunction-size -- --check > /tmp/rustfmt.out 2>&1; then
+          if cargo fmt -p holonomy-v7-text-window -p holonomy-v7-gpui-core-check -p holonomy-v7-wavefunction-size -p holonomy-v7-wavefunction-kat -- --check > /tmp/rustfmt.out 2>&1; then
             cat /tmp/rustfmt.out
           else
             cat /tmp/rustfmt.out
@@ -148,6 +148,21 @@ jobs:
             echo
             echo '```jsonl'
             cat target/performance-baseline/wavefunction-size.jsonl
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Validate .wavefunction KAT fixtures (shape only, no crypto)
+        run: |
+          mkdir -p target/performance-baseline
+          cargo run --locked --quiet -p holonomy-v7-wavefunction-kat --bin wavefunction-kat-report -- \
+            crates/wavefunction-kat/fixtures --pinned-draft 11 \
+            | tee target/performance-baseline/wavefunction-kat.jsonl
+          {
+            echo '### `.wavefunction` KAT fixtures (shape validation, no crypto)'
+            echo
+            echo 'Validates that every shipped KAT fixture parses and has the byte sizes fixed by the design (X-Wing pk 1216 / ct 1120 / ss 32; XChaCha key 32, nonce 24, ct = pt + 16-byte tag) and matches the pinned X-Wing draft revision. The fixtures are shape-only placeholders; real vectors arrive when a crypto backend is pinned. No cryptography is exercised.'
+            echo
+            echo '```jsonl'
+            cat target/performance-baseline/wavefunction-kat.jsonl
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Build Linux GPUI shell executable

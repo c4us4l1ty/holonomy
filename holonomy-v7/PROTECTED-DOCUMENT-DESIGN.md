@@ -191,9 +191,11 @@ The eight questions in the first version of this document have been resolved or 
 | 5 | Record-type registry | reject-unknown-types; reserved ranges (§6) | confirm ranges |
 | 6 | Durability claim | software atomicity now; power-loss TBD (§8) | per-filesystem fault-injection |
 | 7 | External monotonic anchor | none in v1; rollback-to-prefix disclosed (§7) | confirm out of scope |
-| 8 | Crate selection & pinning | RustCrypto, Apache-2.0/MIT, but **pre-1.0 + unaudited**; `x-wing` on draft-06 vs current -11 (§2.1) | pin crate+draft, verify KAT at matched revision |
+| 8 | Crate selection & pinning | RustCrypto, Apache-2.0/MIT, but **pre-1.0 + unaudited**; `x-wing` on draft-06 vs current -11 (§2.1) | pin crate+draft, run KAT at matched revision (harness ready: `crates/wavefunction-kat`) |
 
 **Envelope-size measurement is now CI-gated.** `crates/wavefunction-size` computes and asserts the §10 size budgets on every run (non-cryptographic framing accounting; see §10). This closes the "does a 1 KiB note fit in ≤64 KiB / is overhead ≤5%+64 KiB" question at the accounting level. The remaining real-crypto cross-check waits on implementation.
+
+**KAT harness is now in place.** `crates/wavefunction-kat` defines the fixture format, validates every shipped vector's byte shape against the fixed sizes and the pinned X-Wing draft revision, and provides an `Implementation` trait a real backend plugs into so comparisons run the moment crypto exists. The shipped fixtures are shape-only placeholders; CI fails on a malformed or wrong-sized fixture. Item 8's "verify KAT at a matched draft revision" is therefore ready to execute — it now needs the pinned backend, not more scaffolding.
 
 **Net effect: the *construction* is fully specified and cited; what remains is (a) a few "confirm only" approvals, and (b) three device/implementation measurements (on-device Argon2id cost, per-filesystem durability fault-injection, and KAT verification at a pinned draft revision).** Block 4 stays "design in review; no code" until (a) confirmations are recorded and (b) the measurements are produced on a real device/runner. It is no longer blocked on *undecided cryptography* — only on confirmation and measurement. The one remaining *implementation risk*, not a design question, is that the PQ crates are unaudited and pre-1.0; see §2.1.
 
