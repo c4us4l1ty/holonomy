@@ -130,7 +130,8 @@ impl Header {
             .copy_from_slice(&self.kdf_t.to_le_bytes());
         out[header_offsets::KDF_P..header_offsets::KDF_P + 4]
             .copy_from_slice(&self.kdf_p.to_le_bytes());
-        out[header_offsets::FILE_KEY_WRAP..header_offsets::FILE_KEY_WRAP + size::PASSPHRASE_SLOT_LEN]
+        out[header_offsets::FILE_KEY_WRAP
+            ..header_offsets::FILE_KEY_WRAP + size::PASSPHRASE_SLOT_LEN]
             .copy_from_slice(&self.file_key_wrap);
         let header_len = out.len() as u32;
         out[header_offsets::HEADER_LEN..header_offsets::HEADER_LEN + 4]
@@ -365,8 +366,13 @@ pub fn open_record(
     record: &Record,
     aad: &[u8],
 ) -> Result<Vec<u8>, FormatError> {
-    crypto::aead_open(record_key.as_bytes(), &record.nonce, aad, &record.ciphertext)
-        .map_err(|_| FormatError::RecordAuthFailed)
+    crypto::aead_open(
+        record_key.as_bytes(),
+        &record.nonce,
+        aad,
+        &record.ciphertext,
+    )
+    .map_err(|_| FormatError::RecordAuthFailed)
 }
 
 /// A parsed `.wavefunction` document: header plus decrypted text segments.
@@ -440,7 +446,15 @@ pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatEr
     let mut out = header.to_bytes();
 
     // Manifest record: empty plaintext marker establishing the body kind.
-    let m_aad = build_aad(&header.file_id, FORMAT_VERSION, 0, record_type::MANIFEST, 0, 0, &header_hash);
+    let m_aad = build_aad(
+        &header.file_id,
+        FORMAT_VERSION,
+        0,
+        record_type::MANIFEST,
+        0,
+        0,
+        &header_hash,
+    );
     let manifest = seal_record(&record_key, 0, 0, record_type::MANIFEST, &m_aad, b"")?;
     out.extend_from_slice(&manifest.to_bytes());
 
@@ -454,12 +468,20 @@ pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatEr
         text.len() as u32,
         &header_hash,
     );
-    let text_record = seal_record(&record_key, 1, 0, record_type::TEXT_SEGMENT, &t_aad, text.as_bytes())?;
+    let text_record = seal_record(
+        &record_key,
+        1,
+        0,
+        record_type::TEXT_SEGMENT,
+        &t_aad,
+        text.as_bytes(),
+    )?;
     out.extend_from_slice(&text_record.to_bytes());
 
     // Commit record binds the covered seqs and both hashes (design §7); its
     // plaintext is the canonical list the reader verifies against.
-    let commit_plain = commit_payload(&[(0, record_type::MANIFEST), (1, record_type::TEXT_SEGMENT)]);
+    let commit_plain =
+        commit_payload(&[(0, record_type::MANIFEST), (1, record_type::TEXT_SEGMENT)]);
     let c_aad = build_aad(
         &header.file_id,
         FORMAT_VERSION,
@@ -469,7 +491,14 @@ pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatEr
         commit_plain.len() as u32,
         &header_hash,
     );
-    let commit = seal_record(&record_key, 2, 0, record_type::COMMIT, &c_aad, &commit_plain)?;
+    let commit = seal_record(
+        &record_key,
+        2,
+        0,
+        record_type::COMMIT,
+        &c_aad,
+        &commit_plain,
+    )?;
     out.extend_from_slice(&commit.to_bytes());
 
     Ok(out)
@@ -614,7 +643,15 @@ mod tests {
     fn aad_layout_is_84_bytes_and_offset_correct() {
         let file_id = [0xAA; size::FILE_ID_LEN];
         let header_hash = [0xBB; 32];
-        let aad = build_aad(&file_id, FORMAT_VERSION, 0x0102_0304_0506_0708, 0x02, 7, 100, &header_hash);
+        let aad = build_aad(
+            &file_id,
+            FORMAT_VERSION,
+            0x0102_0304_0506_0708,
+            0x02,
+            7,
+            100,
+            &header_hash,
+        );
         assert_eq!(aad.len(), 84);
         // file_id at 0
         assert_eq!(&aad[0..32], &[0xAA; 32]);
@@ -652,7 +689,15 @@ mod tests {
             11,
             &header.hash(),
         );
-        let record = seal_record(&key, 0, 0, record_type::TEXT_SEGMENT, &aad, b"hello world").unwrap();
+        let record = seal_record(
+            &key,
+            0,
+            0,
+            record_type::TEXT_SEGMENT,
+            &aad,
+            b"hello world",
+        )
+        .unwrap();
         assert_eq!(record.byte_len(), size::RECORD_FRAME_LEN + 11 + size::AEAD_TAG_LEN);
 
         let bytes = record.to_bytes();
