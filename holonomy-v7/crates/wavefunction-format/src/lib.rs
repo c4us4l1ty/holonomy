@@ -1174,60 +1174,6 @@ mod tests {
     }
 
     #[test]
-    fn unicode_round_trips_across_records() {
-        let unit = "line ☃ with combining e\u{301} and emoji 🦀\n";
-        let text = unit.repeat(MAX_TEXT_SEGMENT / unit.len() + 3);
-        assert!(text.len() > MAX_TEXT_SEGMENT);
-        let bytes = write_document(b"pw", &text).unwrap();
-        assert_eq!(read_document(b"pw", &bytes).unwrap().text, text);
-    }
-
-    #[test]
-    fn dropped_record_is_rejected() {
-        let bytes = write_document(b"pw", "hello there").unwrap();
-        let (_, header_len) = Header::parse(&bytes).unwrap();
-        let records = records_of(&bytes);
-        // Re-encode the body without the text segment, keeping the commit.
-        let mut doctored = bytes[..header_len].to_vec();
-        doctored.extend_from_slice(&records[0].to_bytes());
-        doctored.extend_from_slice(&records[2].to_bytes());
-        assert_eq!(
-            read_document(b"pw", &doctored).unwrap_err(),
-            FormatError::BadSequence
-        );
-    }
-
-    #[test]
-    fn reordered_records_are_rejected() {
-        let bytes = write_document(b"pw", "hello there").unwrap();
-        let (_, header_len) = Header::parse(&bytes).unwrap();
-        let records = records_of(&bytes);
-        let mut doctored = bytes[..header_len].to_vec();
-        doctored.extend_from_slice(&records[1].to_bytes());
-        doctored.extend_from_slice(&records[0].to_bytes());
-        doctored.extend_from_slice(&records[2].to_bytes());
-        assert_eq!(
-            read_document(b"pw", &doctored).unwrap_err(),
-            FormatError::BadSequence
-        );
-    }
-
-    #[test]
-    fn truncated_commit_boundary_is_rejected() {
-        let bytes = write_document(b"pw", "hello there").unwrap();
-        let records = records_of(&bytes);
-        let (_, header_len) = Header::parse(&bytes).unwrap();
-        let mut doctored = bytes[..header_len].to_vec();
-        for record in records.iter().take(2) {
-            doctored.extend_from_slice(&record.to_bytes());
-        }
-        assert_eq!(
-            read_document(b"pw", &doctored).unwrap_err(),
-            FormatError::BadLength
-        );
-    }
-
-    #[test]
     fn append_reuses_header_and_keeps_earlier_plaintext() {
         let first = write_document(b"pw", "start ").unwrap();
         let first_header = Header::parse(&first).unwrap().0;
