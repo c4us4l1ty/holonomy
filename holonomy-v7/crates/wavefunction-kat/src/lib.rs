@@ -68,10 +68,7 @@ impl fmt::Display for KatError {
                 field,
                 expected,
                 actual,
-            } => write!(
-                f,
-                "field `{field}` is {actual} bytes, expected {expected}"
-            ),
+            } => write!(f, "field `{field}` is {actual} bytes, expected {expected}"),
             KatError::UnknownKind(kind) => write!(f, "unknown or missing kind `{kind}`"),
             KatError::MalformedLine(line) => write!(f, "malformed line {line}"),
         }
@@ -238,13 +235,8 @@ pub trait Implementation {
     /// Seal `plaintext` under `key`/`nonce` with `aad` as associated data.
     fn aead_seal(&self, key: &[u8], nonce: &[u8], aad: &[u8], plaintext: &[u8]) -> Vec<u8>;
     /// Open `ciphertext`; `None` on authentication failure.
-    fn aead_open(
-        &self,
-        key: &[u8],
-        nonce: &[u8],
-        aad: &[u8],
-        ciphertext: &[u8],
-    ) -> Option<Vec<u8>>;
+    fn aead_open(&self, key: &[u8], nonce: &[u8], aad: &[u8], ciphertext: &[u8])
+    -> Option<Vec<u8>>;
 }
 
 /// Outcome of running one vector against a backend.
@@ -259,7 +251,10 @@ pub enum VectorOutcome {
 }
 
 /// Run every X-Wing vector. With `None`, only shape is checked.
-pub fn run_xwing(vectors: &[XWingVector], backend: Option<&dyn Implementation>) -> Vec<VectorOutcome> {
+pub fn run_xwing(
+    vectors: &[XWingVector],
+    backend: Option<&dyn Implementation>,
+) -> Vec<VectorOutcome> {
     vectors
         .iter()
         .map(|vector| match backend {
@@ -277,7 +272,10 @@ pub fn run_xwing(vectors: &[XWingVector], backend: Option<&dyn Implementation>) 
 }
 
 /// Run every AEAD vector. With `None`, only shape is checked.
-pub fn run_aead(vectors: &[AeadVector], backend: Option<&dyn Implementation>) -> Vec<VectorOutcome> {
+pub fn run_aead(
+    vectors: &[AeadVector],
+    backend: Option<&dyn Implementation>,
+) -> Vec<VectorOutcome> {
     vectors
         .iter()
         .map(|vector| match backend {
@@ -462,12 +460,16 @@ mod tests {
             ct: vec![0; size::XWING_CIPHERTEXT_LEN],
             ss: vec![7; 32],
         };
-        let backend = EchoBackend { secret: vec![7; 32] };
+        let backend = EchoBackend {
+            secret: vec![7; 32],
+        };
         assert_eq!(
             run_xwing(std::slice::from_ref(&good), Some(&backend)),
             vec![VectorOutcome::Match]
         );
-        let wrong = EchoBackend { secret: vec![9; 32] };
+        let wrong = EchoBackend {
+            secret: vec![9; 32],
+        };
         assert_eq!(
             run_xwing(std::slice::from_ref(&good), Some(&wrong)),
             vec![VectorOutcome::Mismatch("xwing decapsulation secret")]

@@ -125,13 +125,7 @@ fn collect_fixtures(target: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(target)?
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file()
-                && path
-                    .extension()
-                    .map(|ext| ext == "kat")
-                    .unwrap_or(false)
-        })
+        .filter(|path| path.is_file() && path.extension().map(|ext| ext == "kat").unwrap_or(false))
         .collect();
     files.sort();
     Ok(files)
