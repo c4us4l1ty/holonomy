@@ -9,5 +9,8 @@ publish.workspace = true
 [dependencies]
 holonomy-v7-wavefunction-format = { path = "../wavefunction-format" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [lib]
 path = "src/lib.rs"

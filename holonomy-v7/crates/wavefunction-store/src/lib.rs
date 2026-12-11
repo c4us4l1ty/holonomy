@@ -47,8 +47,22 @@ pub enum StoreError {
         /// The file as it is now.
         found: Option<FileState>,
     },
+    /// Another process is actively editing this document.
+    Locked {
+        /// The file that is locked.
+        path: PathBuf,
+    },
     /// A save was attempted on a document that was never opened or created.
     NoDocument,
+    /// The file was written by a newer build. Distinguishes "too new to open
+    /// safely" from "corrupt", so the UI can say "update the app" and, above
+    /// all, never rewrite the file (design §9, PRD upgrade invariance).
+    NewerVersion {
+        /// The version found in the header.
+        version: u16,
+        /// The newest version this build understands.
+        supported: u16,
+    },
     /// The file is larger than this build will open. Bounds memory before any
     /// read, so a very large (or hostile) file cannot exhaust the process.
     TooLarge {
@@ -74,7 +88,15 @@ impl std::fmt::Display for StoreError {
             StoreError::Conflict { .. } => {
                 write!(f, "the file changed on disk since it was opened")
             }
+            StoreError::Locked { path } => {
+                write!(f, "{} is locked by another process", path.display())
+            }
             StoreError::NoDocument => write!(f, "no document is open"),
+            StoreError::NewerVersion { version, supported } => write!(
+                f,
+                "file is format version {version}; this build understands up to {supported}",
+            )
+            .and_then(|()| write!(f, ". Update the app; the file was not modified.")),
             StoreError::TooLarge { size, limit } => write!(
                 f,
                 "file is {size} bytes, larger than the {limit}-byte open limit"
@@ -110,7 +132,97 @@ impl From<PersistError> for StoreError {
 
 impl From<format::FormatError> for StoreError {
     fn from(error: format::FormatError) -> Self {
-        StoreError::Format(error)
+        match error {
+            // A newer file is the one case where the caller must be told, in its
+            // own terms, that the fix is to update rather than to repair.
+            format::FormatError::UnsupportedVersion {
+                version,
+                supported,
+                newer: true,
+            } => StoreError::NewerVersion { version, supported },
+            other => StoreError::Format(other),
+        }
+    }
+}
+
+/// An exclusive advisory lock on a document, held for as long as the value lives.
+///
+/// On Unix this is `flock(LOCK_EX | LOCK_NB)` on the file itself: a second
+/// process cannot take it, so two editors cannot interleave a save. The lock is
+/// released when the value is dropped, or by the kernel if the process dies —
+/// there is no stale-lock file to clean up, which is why the lock lives on the
+/// document rather than on a sidecar.
+///
+/// **Limits.** `flock` is advisory: a process that does not take the lock can
+/// still write the file, and network filesystems may not honour it. It closes the
+/// race between two *cooperating* editors, not against arbitrary writers — the
+/// content and conflict checks remain the real defence. On non-Unix targets no
+/// lock is taken and [`Lock::try_exclusive`] always succeeds, which is recorded
+/// here rather than silently claimed.
+pub struct Lock {
+    #[cfg(unix)]
+    file: std::fs::File,
+    path: PathBuf,
+}
+
+impl Lock {
+    /// Try to take the exclusive lock for `path`, without blocking.
+    ///
+    /// Fails with [`StoreError::Locked`] if another process holds it.
+    pub fn try_exclusive(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        let path = path.into();
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .open(&path)
+                .map_err(|source| StoreError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+            // SAFETY: `file` outlives the call, and the fd is valid for its life.
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                let source = std::io::Error::last_os_error();
+                return if source.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                    Err(StoreError::Locked { path })
+                } else {
+                    Err(StoreError::Io { path, source })
+                };
+            }
+            Ok(Self { file, path })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self { path })
+        }
+    }
+
+    /// The path this lock guards.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // Best effort: closing the fd releases the lock anyway (and does so
+            // even if the process dies), so an error here is not actionable and
+            // dropping must not panic.
+            unsafe {
+                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Lock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lock").field("path", &self.path).finish()
     }
 }
 
@@ -162,6 +274,11 @@ impl Store {
 
     /// Open and authenticate an existing document.
     ///
+    /// **Opening never writes.** The file's bytes, length, and mtime are
+    /// untouched, so an open/close cycle is hash-invariant (Block 5's
+    /// non-destructive rule). A file written by a newer build returns
+    /// [`StoreError::NewerVersion`] and is likewise left exactly as it was.
+    ///
     /// A file with an uncommitted tail is **not** opened: it returns
     /// [`StoreError::NeedsRecovery`] so the caller asks before discarding bytes.
     pub fn open(path: impl Into<PathBuf>, passphrase: &[u8]) -> Result<Self, StoreError> {
@@ -176,7 +293,9 @@ impl Store {
                 });
             }
             Ok(_) => {}
-            Err(error) => return Err(StoreError::Format(error)),
+            // Go through `From` so a newer-version file surfaces as
+            // `NewerVersion` rather than a generic format error.
+            Err(error) => return Err(error.into()),
         }
         let session = format::Session::unlock(passphrase, &bytes)?;
         let saved_text = session.text().to_string();
@@ -215,6 +334,20 @@ impl Store {
             },
             discarded,
         ))
+    }
+
+    /// Open a document and take its exclusive lock in one step.
+    ///
+    /// The lock is held for the life of the store, so a second process editing
+    /// the same file fails at open rather than at save.
+    pub fn open_locked(
+        path: impl Into<PathBuf>,
+        passphrase: &[u8],
+    ) -> Result<(Self, Lock), StoreError> {
+        let path = path.into();
+        let lock = Lock::try_exclusive(&path)?;
+        let store = Self::open(path, passphrase)?;
+        Ok((store, lock))
     }
 
     /// The document's path.
@@ -458,6 +591,114 @@ mod tests {
         assert_eq!(recovered.text(), "committed more");
         // The file is only repaired once the caller actually saves.
         assert_eq!(fs::read(&path).unwrap().len(), damaged.len());
+    }
+
+    /// A digest of a file's bytes plus its length, to prove a cycle did not
+    /// touch it. (`DefaultHasher` is not cryptographic; this is a test helper
+    /// checking for *change*, not for authenticity.)
+    fn file_digest(path: &Path) -> (Vec<u8>, u64) {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let bytes = fs::read(path).unwrap();
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        (hasher.finish().to_le_bytes().to_vec(), bytes.len() as u64)
+    }
+
+    #[test]
+    fn open_and_close_does_not_rewrite_the_file() {
+        // Block 5's non-destructive rule: opening a document must not modify it.
+        // Content, length, *and* modification time are checked, because a
+        // rewrite that preserved content would still churn the file.
+        let scratch = Scratch::new("invariant");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "unchanged by opening").unwrap();
+
+        let before_bytes = fs::read(&path).unwrap();
+        let before_digest = file_digest(&path);
+        let before_mtime = fs::metadata(&path).unwrap().modified().unwrap();
+
+        {
+            let store = Store::open(&path, b"pw").unwrap();
+            assert_eq!(store.text(), "unchanged by opening");
+            assert!(!store.is_dirty());
+            // Dropping the store is the "close".
+        }
+
+        assert_eq!(fs::read(&path).unwrap(), before_bytes);
+        assert_eq!(file_digest(&path), before_digest);
+        assert_eq!(
+            fs::metadata(&path).unwrap().modified().unwrap(),
+            before_mtime
+        );
+        // Opening creates no temp file either.
+        assert_eq!(scratch.entries(), vec!["note.wavefunction"]);
+    }
+
+    #[test]
+    fn a_newer_version_file_is_refused_and_left_byte_identical() {
+        let scratch = Scratch::new("newer");
+        let path = scratch.path("future.wavefunction");
+        Store::create(&path, b"pw", "written by a later build").unwrap();
+
+        // Bump the header's format version, as a newer build would have.
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[6..8].copy_from_slice(&2u16.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let damaged = fs::read(&path).unwrap();
+
+        match Store::open(&path, b"pw") {
+            Err(StoreError::NewerVersion { version, supported }) => {
+                assert_eq!(version, 2);
+                assert_eq!(supported, 1);
+            }
+            Ok(_) => panic!("a newer-version file must not open"),
+            Err(other) => panic!("expected NewerVersion, got {other}"),
+        }
+        // Crucially: untouched, so an older build cannot destroy a newer file.
+        assert_eq!(fs::read(&path).unwrap(), damaged);
+
+        // Recovery must not "repair" it either.
+        assert!(Store::open_recovering(&path, b"pw").is_err());
+        assert_eq!(fs::read(&path).unwrap(), damaged);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_lock_on_the_same_file_is_refused() {
+        let scratch = Scratch::new("lock");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "shared").unwrap();
+
+        let (store, lock) = Store::open_locked(&path, b"pw").unwrap();
+        assert_eq!(store.text(), "shared");
+        assert_eq!(lock.path(), path.as_path());
+
+        // `flock` is per open file description, so a second open in this same
+        // process is refused exactly as another process's would be.
+        assert!(matches!(
+            Lock::try_exclusive(&path),
+            Err(StoreError::Locked { .. })
+        ));
+        // Releasing the first lock makes the file available again.
+        drop(lock);
+        let again = Lock::try_exclusive(&path).unwrap();
+        drop(again);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn taking_a_lock_does_not_modify_the_document() {
+        let scratch = Scratch::new("lockclean");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "body").unwrap();
+        let before = file_digest(&path);
+        {
+            let _lock = Lock::try_exclusive(&path).unwrap();
+        }
+        assert_eq!(file_digest(&path), before);
+        // The lock is taken on the document itself, so no sidecar file appears.
+        assert_eq!(scratch.entries(), vec!["note.wavefunction"]);
     }
 
     #[test]
