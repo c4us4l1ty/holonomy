@@ -16,14 +16,13 @@
 
 use hkdf::Hkdf;
 use sha2::Sha256;
+use std::fmt;
 use zeroize::Zeroize;
 
 /// Fixed length of the 32-byte file key (FK) wrapped in the header (§3).
 pub const FILE_KEY_LEN: usize = 32;
 /// Fixed length of a per-epoch record key derived from FK.
 pub const RECORD_KEY_LEN: usize = 32;
-/// HKDF algorithm id per RFC 5869 signalling SHA-256 entries.
-const HKDF_SHA256_ALG: &str = "HKDF-SHA-256";
 
 /// Domain-separation context for the record-key derivation (§3).
 ///
@@ -94,6 +93,13 @@ impl Drop for FileKey {
     }
 }
 
+/// Redacting `Debug`: key material must never appear in logs or panics.
+impl fmt::Debug for FileKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FileKey(<redacted>)")
+    }
+}
+
 /// A per-epoch record key. Zeroised on drop.
 pub struct RecordKey([u8; RECORD_KEY_LEN]);
 
@@ -107,6 +113,13 @@ impl RecordKey {
 impl Drop for RecordKey {
     fn drop(&mut self) {
         self.0.zeroize();
+    }
+}
+
+/// Redacting `Debug`: key material must never appear in logs or panics.
+impl fmt::Debug for RecordKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RecordKey(<redacted>)")
     }
 }
 
@@ -180,6 +193,21 @@ mod tests {
         // Different epochs must produce different keys (domain separation).
         assert_ne!(k1a.as_bytes(), k2.as_bytes());
         assert_eq!(k1a.as_bytes().len(), RECORD_KEY_LEN);
+    }
+
+    #[test]
+    fn debug_never_leaks_key_material() {
+        let fk = FileKey::from_bytes(&[0xab; 32]).unwrap();
+        let rk = fk.derive_record_key(0).unwrap();
+        let fk_text = format!("{fk:?}");
+        let rk_text = format!("{rk:?}");
+        assert!(fk_text.contains("redacted"));
+        assert!(rk_text.contains("redacted"));
+        // Neither the raw key bytes nor the hex of 0xab may appear.
+        // Neither the raw key bytes nor their hex may appear.
+        assert!(!fk_text.contains("171"));
+        assert!(!fk_text.contains("abab"));
+        assert!(!rk_text.contains(&format!("{:02x}", rk.as_bytes()[0])));
     }
 
     #[test]
