@@ -1161,10 +1161,10 @@ mod tests {
             append_document(b"pw", &broken, "tail").unwrap_err(),
             FormatError::RecordAuthFailed
         );
-        // A truncated file (commit removed) must not be extended either.
+        // A body with no header must not be extended either.
         assert_eq!(
             append_document(b"pw", &records_of(&bytes)[1].to_bytes(), "tail").unwrap_err(),
-            FormatError::BadMagic
+            FormatError::TruncatedHeader
         );
     }
 
@@ -1202,7 +1202,8 @@ mod tests {
     #[test]
     fn unknown_format_version_is_rejected() {
         let mut bytes = write_document(b"pw", "body").unwrap();
-        bytes[4..6].copy_from_slice(&99u16.to_le_bytes());
+        // format_version sits right after the 6 magic bytes.
+        bytes[6..8].copy_from_slice(&99u16.to_le_bytes());
         assert_eq!(
             read_document(b"pw", &bytes).unwrap_err(),
             FormatError::UnsupportedVersion(99)
