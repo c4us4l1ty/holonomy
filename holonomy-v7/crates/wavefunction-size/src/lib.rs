@@ -158,7 +158,9 @@ pub fn commit_len(record_count: usize) -> usize {
 /// `recipient_slots` X-Wing slots: header, all segment records, and one commit.
 pub fn compacted_file_len(payload: usize, recipient_slots: usize) -> usize {
     let records = record_count_for_payload(payload);
-    header_len(recipient_slots) + payload + records * (RECORD_FRAME_LEN + AEAD_TAG_LEN)
+    header_len(recipient_slots)
+        + payload
+        + records * (RECORD_FRAME_LEN + AEAD_TAG_LEN)
         + commit_len(records)
 }
 
