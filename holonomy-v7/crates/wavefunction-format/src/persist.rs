@@ -35,7 +35,8 @@ pub enum PersistError {
     Replaced {
         path: PathBuf,
         expected: FileState,
-        found: FileState,
+        /// The state actually observed; `None` when the file was deleted.
+        found: Option<FileState>,
     },
     /// The bytes to save could not be written completely.
     ShortWrite {
@@ -201,7 +202,7 @@ fn temp_path(path: &Path) -> Result<PathBuf, PersistError> {
     getrandom::getrandom(&mut random).map_err(|source| PersistError::Io {
         path: path.to_path_buf(),
         step: Step::CreateTemp,
-        source: std::io::Error::new(ErrorKind::Other, source),
+        source: std::io::Error::other(source.to_string()),
     })?;
     let mut name = std::ffi::OsString::from(".");
     match path.file_name() {
@@ -323,10 +324,7 @@ mod tests {
         let error = save_document(&path, b"my new version", Some(observed)).unwrap_err();
         match error {
             PersistError::Replaced { found, .. } => {
-                assert_eq!(
-                    found.unwrap().len,
-                    b"theirs, much longer than mine".len() as u64
-                );
+                assert_eq!(found.map(|state| state.len), Some(29));
             }
             other => panic!("expected Replaced, got {other:?}"),
         }
