@@ -2113,15 +2113,8 @@ mod tests {
             1,
             &header.hash(),
         );
-        let stale = seal_record(
-            &old_key,
-            next_seq,
-            0,
-            record_type::TEXT_SEGMENT,
-            &aad,
-            b"x",
-        )
-        .unwrap();
+        let stale =
+            seal_record(&old_key, next_seq, 0, record_type::TEXT_SEGMENT, &aad, b"x").unwrap();
 
         let mut doctored = rekeyed[..header_len].to_vec();
         for record in &records {
