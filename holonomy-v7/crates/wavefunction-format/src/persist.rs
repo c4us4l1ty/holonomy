@@ -433,10 +433,7 @@ mod tests {
         let on_disk = fs::read(&path).unwrap();
         assert_eq!(on_disk, v1);
         assert_eq!(
-            recover_document(b"pw", &on_disk)
-                .unwrap()
-                .document
-                .text,
+            recover_document(b"pw", &on_disk).unwrap().document.text,
             "committed"
         );
 
@@ -444,10 +441,7 @@ mod tests {
         save_document(&path, &v2, None).unwrap();
         let on_disk = fs::read(&path).unwrap();
         assert_eq!(
-            recover_document(b"pw", &on_disk)
-                .unwrap()
-                .document
-                .text,
+            recover_document(b"pw", &on_disk).unwrap().document.text,
             "committed more"
         );
     }
