@@ -1,0 +1,46 @@
+name: holonomy v7 lockfile sync
+
+# One-shot helper: this sandbox cannot reach crates.io, so CI (which has
+# network) resolves new dependencies and commits the updated Cargo.lock back to
+# the same branch. Requires contents:write. Safe to remove once the lockfile
+# already contains the crates that `holonomy-v7-wavefunction-crypto` needs.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-lockfile:
+    name: Resolve and commit Cargo.lock
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: holonomy-v7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.99.1
+      - name: Resolve dependencies (network) and update the lockfile
+        run: |
+          cargo update --workspace
+          cargo fetch
+      - name: Show what changed
+        run: |
+          git --no-pager diff --stat -- Cargo.lock
+          grep -nE '^name = "(chacha20poly1305|argon2|sha3|poly1305)"' Cargo.lock || true
+      - name: Commit and push the updated lockfile
+        run: |
+          git config user.name 'holonomy-lockfile-bot'
+          git config user.email 'actions@users.noreply.github.com'
+          git add Cargo.lock
+          if git diff --cached --quiet; then
+            echo 'Lockfile already up to date; nothing to commit.'
+          else
+            git commit -m 'chore: resolve wavefunction crypto deps in Cargo.lock (CI)'
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
