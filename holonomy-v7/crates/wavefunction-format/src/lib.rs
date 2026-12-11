@@ -641,11 +641,7 @@ pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatEr
 /// [`size::MAX_RECORD_PLAINTEXT`] bytes, and each entry costs 9. Beyond this a
 /// file cannot commit its own contents, so this is where writers must stop and
 /// compact instead of appending forever.
-pub const MAX_COMMITTED_RECORDS: usize =
-    (size::MAX_RECORD_PLAINTEXT - 2 - COMMIT_HASH_LEN) / 9;
-/// Records of headroom, so a file always has room to write one more commit that
-/// covers everything already present.
-pub const COMMIT_HEADROOM: usize = 1;
+pub const MAX_COMMITTED_RECORDS: usize = (size::MAX_RECORD_PLAINTEXT - 2 - COMMIT_HASH_LEN) / 9;
 
 /// Canonical commit payload: `count(u16)` then `seq(u64) type(u8)` per record.
 fn commit_payload(entries: &[(u64, u8)]) -> Vec<u8> {
