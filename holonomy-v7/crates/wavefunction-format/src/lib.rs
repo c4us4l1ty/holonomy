@@ -1778,8 +1778,15 @@ mod tests {
                 &header.hash(),
             );
             let next_seq = records.last().unwrap().seq + 1;
-            seal_record(&record_key, next_seq, 0, record_type::TEXT_SEGMENT, &aad, b" partial")
-                .unwrap()
+            seal_record(
+                &record_key,
+                next_seq,
+                0,
+                record_type::TEXT_SEGMENT,
+                &aad,
+                b" partial",
+            )
+            .unwrap()
         };
         let mut crashed = second[..header_len].to_vec();
         for record in &records {
@@ -1824,7 +1831,10 @@ mod tests {
         // The uncommitted segment is not surfaced as text.
         assert_eq!(recovery.document.text, "one");
         assert_eq!(recovery.document.commits, 1);
-        assert_eq!(recovery.discarded, records[2].byte_len() + partial.len() / 2);
+        assert_eq!(
+            recovery.discarded,
+            records[2].byte_len() + partial.len() / 2
+        );
     }
 
     #[test]
