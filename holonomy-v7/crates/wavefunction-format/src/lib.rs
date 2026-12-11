@@ -1359,7 +1359,10 @@ impl Session {
 
     /// Advance the record-key epoch without re-running Argon2id (design §3).
     pub fn rekey(&mut self) -> Result<Vec<u8>, FormatError> {
-        let next_epoch = self.epoch.checked_add(1).ok_or(FormatError::EpochExhausted)?;
+        let next_epoch = self
+            .epoch
+            .checked_add(1)
+            .ok_or(FormatError::EpochExhausted)?;
         let header = &self.header;
         let header_hash = header.hash();
         let old_key = self.file_key.derive_record_key(self.epoch)?;
@@ -2471,7 +2474,10 @@ mod tests {
         assert_eq!(read_document(b"pw", &grown).unwrap().text, "one two three");
         assert_eq!(session.commits(), 3);
         // History is preserved: each append keeps the previous commit record.
-        assert_eq!(session.commit_hash(), read_document(b"pw", &grown).unwrap().commit_hash);
+        assert_eq!(
+            session.commit_hash(),
+            read_document(b"pw", &grown).unwrap().commit_hash
+        );
     }
 
     #[test]
