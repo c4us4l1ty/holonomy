@@ -883,10 +883,7 @@ mod tests {
             assert_source_matches_reference(&source, text);
         }
 
-        let long_line = format!(
-            "{}🙂\r\n",
-            "x".repeat(CHUNKED_SOURCE_LEAF_BYTES * 3 + 7)
-        );
+        let long_line = format!("{}🙂\r\n", "x".repeat(CHUNKED_SOURCE_LEAF_BYTES * 3 + 7));
         let source = ChunkedSource::from_text(&long_line).unwrap();
         let line_end = long_line.len() - 2;
         assert_eq!(source.line_count(), 2);
@@ -965,9 +962,8 @@ mod tests {
                     for replacement in replacements {
                         let mut edited = source.clone();
                         edited.replace_range(start..end, replacement).unwrap();
-                        let mut expected = String::with_capacity(
-                            text.len() - (end - start) + replacement.len(),
-                        );
+                        let mut expected =
+                            String::with_capacity(text.len() - (end - start) + replacement.len());
                         expected.push_str(&text[..start]);
                         expected.push_str(replacement);
                         expected.push_str(&text[end..]);
@@ -1039,7 +1035,9 @@ mod tests {
             );
         }
         assert_eq!(
-            source.visible_line_ranges(0, expected_lines.len(), 0).unwrap(),
+            source
+                .visible_line_ranges(0, expected_lines.len(), 0)
+                .unwrap(),
             expected_lines,
             "visible lines for {text:?}"
         );
@@ -1098,7 +1096,10 @@ mod tests {
             let window = source
                 .copy_window(byte, CHUNKED_SOURCE_QUERY_BYTES)
                 .unwrap();
-            assert!(!window.is_empty(), "non-empty source window made no progress");
+            assert!(
+                !window.is_empty(),
+                "non-empty source window made no progress"
+            );
             byte += window.len();
             output.push_str(&window);
         }
@@ -1135,12 +1136,7 @@ mod tests {
             }
             let next_units = units + character.len_utf16();
             if offset < next_units {
-                return byte
-                    + if round_up {
-                        character.len_utf8()
-                    } else {
-                        0
-                    };
+                return byte + if round_up { character.len_utf8() } else { 0 };
             }
             units = next_units;
         }
