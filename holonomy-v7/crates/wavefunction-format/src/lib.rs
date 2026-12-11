@@ -1284,7 +1284,9 @@ impl Session {
         check_kdf_profile(&header)?;
         let master = crypto::argon2id_derive(passphrase, &header.salt)?;
         let file_key = unwrap_file_key(&master, &header.file_key_wrap)?;
-        Ok(Self::from_parts(header, header_len, file_key, master, bytes)?)
+        Ok(Self::from_parts(
+            header, header_len, file_key, master, bytes,
+        )?)
     }
 
     fn from_parts(
@@ -1603,8 +1605,7 @@ impl Session {
             lineage.len() as u32,
             &header_hash,
         );
-        let compaction =
-            seal_record(&record_key, 1, 0, record_type::COMPACTION, &l_aad, &lineage)?;
+        let compaction = seal_record(&record_key, 1, 0, record_type::COMPACTION, &l_aad, &lineage)?;
         out.extend_from_slice(&compaction.to_bytes());
         covered.push((1, record_type::COMPACTION));
 
