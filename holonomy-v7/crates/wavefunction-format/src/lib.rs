@@ -218,6 +218,332 @@ impl Header {
     }
 }
 
+/// Record type bytes from the §6 registry.
+pub mod record_type {
+    /// Manifest / body-start descriptor.
+    pub const MANIFEST: u8 = 0x01;
+    /// Bounded Markdown text segment.
+    pub const TEXT_SEGMENT: u8 = 0x02;
+    /// Commit record.
+    pub const COMMIT: u8 = 0x10;
+    /// Compaction marker.
+    pub const COMPACTION: u8 = 0x11;
+    /// Whether `t` is a known type for this format version.
+    pub fn is_known(t: u8) -> bool {
+        matches!(t, MANIFEST | TEXT_SEGMENT | COMMIT | COMPACTION)
+    }
+}
+
+/// Build the fixed 84-byte AEAD associated data for one record (design §5).
+///
+/// Layout: `file_id(32) format_version(2) seq(8) type(1) epoch(4)
+/// plain_len(4) header_hash(32) aad_reserved(1, =0)`.
+pub fn build_aad(
+    file_id: &[u8; size::FILE_ID_LEN],
+    format_version: u16,
+    seq: u64,
+    record_type: u8,
+    epoch: u32,
+    plain_len: u32,
+    header_hash: &[u8; 32],
+) -> [u8; size::AAD_LEN] {
+    let mut aad = [0u8; size::AAD_LEN];
+    let mut o = 0;
+    aad[o..o + size::FILE_ID_LEN].copy_from_slice(file_id);
+    o += size::FILE_ID_LEN;
+    aad[o..o + 2].copy_from_slice(&format_version.to_le_bytes());
+    o += 2;
+    aad[o..o + 8].copy_from_slice(&seq.to_le_bytes());
+    o += 8;
+    aad[o] = record_type;
+    o += 1;
+    aad[o..o + 4].copy_from_slice(&epoch.to_le_bytes());
+    o += 4;
+    aad[o..o + 4].copy_from_slice(&plain_len.to_le_bytes());
+    o += 4;
+    aad[o..o + 32].copy_from_slice(header_hash);
+    o += 32;
+    aad[o] = 0; // aad_reserved
+    debug_assert_eq!(o + 1, size::AAD_LEN);
+    aad
+}
+
+/// One encrypted record on disk: `seq(8) epoch(4) type(1) plain_len(4)
+/// nonce(24) ciphertext(plain_len+16)`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Record {
+    pub seq: u64,
+    pub epoch: u32,
+    pub record_type: u8,
+    pub plain_len: u32,
+    pub nonce: [u8; size::AEAD_NONCE_LEN],
+    pub ciphertext: Vec<u8>,
+}
+
+impl Record {
+    /// Total on-disk length of this record.
+    pub fn byte_len(&self) -> usize {
+        size::RECORD_FRAME_LEN + self.ciphertext.len()
+    }
+
+    /// Serialise to bytes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.byte_len());
+        out.extend_from_slice(&self.seq.to_le_bytes());
+        out.extend_from_slice(&self.epoch.to_le_bytes());
+        out.push(self.record_type);
+        out.extend_from_slice(&self.plain_len.to_le_bytes());
+        out.extend_from_slice(&self.nonce);
+        out.extend_from_slice(&self.ciphertext);
+        out
+    }
+
+    /// Parse one record from `bytes`, returning `(record, consumed)`.
+    pub fn parse(bytes: &[u8]) -> Result<(Self, usize), FormatError> {
+        if bytes.len() < size::RECORD_FRAME_LEN {
+            return Err(FormatError::BadLength);
+        }
+        let seq = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
+        let epoch = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        let record_type = bytes[12];
+        if !record_type::is_known(record_type) {
+            return Err(FormatError::BadAad);
+        }
+        let plain_len = u32::from_le_bytes(bytes[13..17].try_into().unwrap());
+        if plain_len as usize > size::MAX_RECORD_PLAINTEXT {
+            return Err(FormatError::BadLength);
+        }
+        let mut nonce = [0u8; size::AEAD_NONCE_LEN];
+        nonce.copy_from_slice(&bytes[17..17 + size::AEAD_NONCE_LEN]);
+        let ct_start = 17 + size::AEAD_NONCE_LEN;
+        let ct_len = plain_len as usize + size::AEAD_TAG_LEN;
+        if bytes.len() < ct_start + ct_len {
+            return Err(FormatError::BadLength);
+        }
+        let ciphertext = bytes[ct_start..ct_start + ct_len].to_vec();
+        Ok((
+            Self {
+                seq,
+                epoch,
+                record_type,
+                plain_len,
+                nonce,
+                ciphertext,
+            },
+            ct_start + ct_len,
+        ))
+    }
+}
+
+/// Encrypt one record's plaintext with the given record key and AAD.
+pub fn seal_record(
+    record_key: &crypto::RecordKey,
+    seq: u64,
+    epoch: u32,
+    record_type: u8,
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Record, FormatError> {
+    if plaintext.len() > size::MAX_RECORD_PLAINTEXT {
+        return Err(FormatError::BadLength);
+    }
+    let nonce = crypto::random_nonce()?;
+    let ciphertext = crypto::aead_seal(record_key.as_bytes(), &nonce, aad, plaintext)?;
+    Ok(Record {
+        seq,
+        epoch,
+        record_type,
+        plain_len: plaintext.len() as u32,
+        nonce,
+        ciphertext,
+    })
+}
+
+/// Decrypt one record with the given record key and AAD.
+pub fn open_record(
+    record_key: &crypto::RecordKey,
+    record: &Record,
+    aad: &[u8],
+) -> Result<Vec<u8>, FormatError> {
+    crypto::aead_open(record_key.as_bytes(), &record.nonce, aad, &record.ciphertext)
+        .map_err(|_| FormatError::RecordAuthFailed)
+}
+
+/// A parsed `.wavefunction` document: header plus decrypted text segments.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Document {
+    pub header: Header,
+    pub text: String,
+}
+
+const FILE_KEY_AAD: &[u8] = b"wavefunction/v1/file-key-wrap";
+
+fn random_bytes<const N: usize>() -> Result<[u8; N], FormatError> {
+    let mut out = [0u8; N];
+    getrandom::getrandom(&mut out)
+        .map_err(|_| FormatError::Crypto(crypto::CryptoError::KdfFailed))?;
+    Ok(out)
+}
+
+/// Wrap the file key under the passphrase-derived master key and store it in the
+/// header's passphrase slot: `nonce(24) wrapped(32) tag(16)`.
+fn wrap_file_key(
+    master: &[u8; crypto::MASTER_KEY_LEN],
+    file_key: &crypto::FileKey,
+) -> Result<[u8; size::PASSPHRASE_SLOT_LEN], FormatError> {
+    let nonce = crypto::random_nonce()?;
+    let wrapped = crypto::aead_seal(master, &nonce, FILE_KEY_AAD, file_key.as_bytes())?;
+    let mut slot = [0u8; size::PASSPHRASE_SLOT_LEN];
+    slot[..size::AEAD_NONCE_LEN].copy_from_slice(&nonce);
+    slot[size::AEAD_NONCE_LEN..].copy_from_slice(&wrapped);
+    Ok(slot)
+}
+
+fn unwrap_file_key(
+    master: &[u8; crypto::MASTER_KEY_LEN],
+    slot: &[u8; size::PASSPHRASE_SLOT_LEN],
+) -> Result<crypto::FileKey, FormatError> {
+    let nonce = &slot[..size::AEAD_NONCE_LEN];
+    let wrapped = &slot[size::AEAD_NONCE_LEN..];
+    let key_bytes = crypto::aead_open(master, nonce, FILE_KEY_AAD, wrapped)
+        .map_err(|_| FormatError::RecordAuthFailed)?;
+    crypto::FileKey::from_bytes(&key_bytes).map_err(FormatError::Crypto)
+}
+
+/// Encrypt a UTF-8 document into `.wavefunction` bytes.
+///
+/// Builds a fresh header (random `file_id` and salt), wraps a random file key
+/// under `passphrase` via Argon2id, then writes one `TEXT_SEGMENT` record and a
+/// `COMMIT` record. The text must fit one bounded record (≤ 64 KiB).
+pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatError> {
+    if text.len() > size::MAX_RECORD_PLAINTEXT {
+        return Err(FormatError::BadLength);
+    }
+    let salt = random_bytes::<{ size::SALT_LEN }>()?;
+    let master = crypto::argon2id_derive(passphrase, &salt)?;
+    let file_key = crypto::FileKey::from_bytes(&random_bytes::<32>()?)?;
+    let file_key_wrap = wrap_file_key(&master, &file_key)?;
+
+    let header = Header {
+        format_version: FORMAT_VERSION,
+        kdf_profile: KDF_PROFILE_ARGON2ID_V1,
+        salt,
+        file_id: random_bytes::<{ size::FILE_ID_LEN }>()?,
+        kdf_m: crypto::ARGON2_M_KIB,
+        kdf_t: crypto::ARGON2_T,
+        kdf_p: crypto::ARGON2_P,
+        file_key_wrap,
+    };
+    let header_hash = header.hash();
+    let record_key = file_key.derive_record_key(0)?;
+
+    let mut out = header.to_bytes();
+
+    // Manifest record: empty plaintext marker establishing the body kind.
+    let m_aad = build_aad(&header.file_id, FORMAT_VERSION, 0, record_type::MANIFEST, 0, 0, &header_hash);
+    let manifest = seal_record(&record_key, 0, 0, record_type::MANIFEST, &m_aad, b"")?;
+    out.extend_from_slice(&manifest.to_bytes());
+
+    // Text segment record.
+    let t_aad = build_aad(
+        &header.file_id,
+        FORMAT_VERSION,
+        1,
+        record_type::TEXT_SEGMENT,
+        0,
+        text.len() as u32,
+        &header_hash,
+    );
+    let text_record = seal_record(&record_key, 1, 0, record_type::TEXT_SEGMENT, &t_aad, text.as_bytes())?;
+    out.extend_from_slice(&text_record.to_bytes());
+
+    // Commit record binds the covered seqs and both hashes (design §7); its
+    // plaintext is the canonical list the reader verifies against.
+    let commit_plain = commit_payload(&[(0, record_type::MANIFEST), (1, record_type::TEXT_SEGMENT)]);
+    let c_aad = build_aad(
+        &header.file_id,
+        FORMAT_VERSION,
+        2,
+        record_type::COMMIT,
+        0,
+        commit_plain.len() as u32,
+        &header_hash,
+    );
+    let commit = seal_record(&record_key, 2, 0, record_type::COMMIT, &c_aad, &commit_plain)?;
+    out.extend_from_slice(&commit.to_bytes());
+
+    Ok(out)
+}
+
+/// Canonical commit payload: `count(u16)` then `seq(u64) type(u8)` per record.
+fn commit_payload(entries: &[(u64, u8)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + entries.len() * 9);
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (seq, ty) in entries {
+        out.extend_from_slice(&seq.to_le_bytes());
+        out.push(*ty);
+    }
+    out
+}
+
+/// Decrypt and authenticate a `.wavefunction` document.
+///
+/// Parses the header, unwraps the file key with `passphrase`, verifies every
+/// record's AEAD (including the fixed AAD that binds `file_id`, `seq`, `type`,
+/// `epoch`, `plain_len`, and header hash), concatenates text segments, and
+/// checks the commit's covered sequence.
+pub fn read_document(passphrase: &[u8], bytes: &[u8]) -> Result<Document, FormatError> {
+    let (header, header_len) = Header::parse(bytes)?;
+    let master = crypto::argon2id_derive(passphrase, &header.salt)?;
+    let file_key = unwrap_file_key(&master, &header.file_key_wrap)?;
+    let record_key = file_key.derive_record_key(0)?;
+    let header_hash = header.hash();
+
+    let mut cursor = header_len;
+    let mut text = String::new();
+    let mut covered: Vec<(u64, u8)> = Vec::new();
+    let mut commit_seen = false;
+
+    while cursor < bytes.len() {
+        let (record, consumed) = Record::parse(&bytes[cursor..])?;
+        cursor += consumed;
+        let aad = build_aad(
+            &header.file_id,
+            header.format_version,
+            record.seq,
+            record.record_type,
+            record.epoch,
+            record.plain_len,
+            &header_hash,
+        );
+        let plain = open_record(&record_key, &record, &aad)?;
+        match record.record_type {
+            record_type::TEXT_SEGMENT => {
+                let segment = std::str::from_utf8(&plain).map_err(|_| FormatError::NotUtf8)?;
+                text.push_str(segment);
+                covered.push((record.seq, record.record_type));
+            }
+            record_type::MANIFEST => {
+                covered.push((record.seq, record.record_type));
+            }
+            record_type::COMMIT => {
+                // The commit payload must equal the canonical covered list.
+                let expected = commit_payload(&covered);
+                if plain != expected {
+                    return Err(FormatError::RecordAuthFailed);
+                }
+                commit_seen = true;
+            }
+            _ => {}
+        }
+    }
+
+    if !commit_seen {
+        return Err(FormatError::BadLength);
+    }
+    Ok(Document { header, text })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,9 +554,9 @@ mod tests {
             kdf_profile: KDF_PROFILE_ARGON2ID_V1,
             salt: [0x11; size::SALT_LEN],
             file_id: [0x22; size::FILE_ID_LEN],
-            kdf_m: size::ARGON2_M_KIB,
-            kdf_t: size::ARGON2_T,
-            kdf_p: size::ARGON2_P,
+            kdf_m: crypto::ARGON2_M_KIB,
+            kdf_t: crypto::ARGON2_T,
+            kdf_p: crypto::ARGON2_P,
             file_key_wrap: [0x33; size::PASSPHRASE_SLOT_LEN],
         }
     }
@@ -282,5 +608,143 @@ mod tests {
         let mut c = sample_header();
         c.file_id[0] ^= 0xff;
         assert_ne!(a.hash(), c.hash());
+    }
+
+    #[test]
+    fn aad_layout_is_84_bytes_and_offset_correct() {
+        let file_id = [0xAA; size::FILE_ID_LEN];
+        let header_hash = [0xBB; 32];
+        let aad = build_aad(&file_id, FORMAT_VERSION, 0x0102_0304_0506_0708, 0x02, 7, 100, &header_hash);
+        assert_eq!(aad.len(), 84);
+        // file_id at 0
+        assert_eq!(&aad[0..32], &[0xAA; 32]);
+        // format_version at 32..34 (LE)
+        assert_eq!(&aad[32..34], &FORMAT_VERSION.to_le_bytes());
+        // seq at 34..42 (LE)
+        assert_eq!(&aad[34..42], &0x0102_0304_0506_0708u64.to_le_bytes());
+        // type at 42
+        assert_eq!(aad[42], 0x02);
+        // epoch at 43..47
+        assert_eq!(&aad[43..47], &7u32.to_le_bytes());
+        // plain_len at 47..51
+        assert_eq!(&aad[47..51], &100u32.to_le_bytes());
+        // header_hash at 51..83
+        assert_eq!(&aad[51..83], &[0xBB; 32]);
+        // reserved at 83
+        assert_eq!(aad[83], 0);
+    }
+
+    fn test_record_key() -> crypto::RecordKey {
+        let fk = crypto::FileKey::from_bytes(&[0x5a; 32]).unwrap();
+        fk.derive_record_key(0).unwrap()
+    }
+
+    #[test]
+    fn record_round_trips_and_decrypts() {
+        let key = test_record_key();
+        let header = sample_header();
+        let aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            0,
+            record_type::TEXT_SEGMENT,
+            0,
+            11,
+            &header.hash(),
+        );
+        let record = seal_record(&key, 0, 0, record_type::TEXT_SEGMENT, &aad, b"hello world").unwrap();
+        assert_eq!(record.byte_len(), size::RECORD_FRAME_LEN + 11 + size::AEAD_TAG_LEN);
+
+        let bytes = record.to_bytes();
+        let (parsed, consumed) = Record::parse(&bytes).unwrap();
+        assert_eq!(consumed, bytes.len());
+        assert_eq!(parsed, record);
+
+        let opened = open_record(&key, &parsed, &aad).unwrap();
+        assert_eq!(opened, b"hello world");
+    }
+
+    #[test]
+    fn record_rejects_tampered_ciphertext() {
+        let key = test_record_key();
+        let aad = [0u8; size::AAD_LEN];
+        let mut record = seal_record(&key, 0, 0, record_type::TEXT_SEGMENT, &aad, b"data").unwrap();
+        record.ciphertext[0] ^= 0x01;
+        assert_eq!(
+            open_record(&key, &record, &aad).unwrap_err(),
+            FormatError::RecordAuthFailed
+        );
+    }
+
+    #[test]
+    fn record_rejects_wrong_aad() {
+        let key = test_record_key();
+        let aad = [0u8; size::AAD_LEN];
+        let record = seal_record(&key, 0, 0, record_type::TEXT_SEGMENT, &aad, b"data").unwrap();
+        let mut other = aad;
+        other[83] = 1;
+        assert_eq!(
+            open_record(&key, &record, &other).unwrap_err(),
+            FormatError::RecordAuthFailed
+        );
+    }
+
+    #[test]
+    fn record_parse_rejects_unknown_type_and_oversize() {
+        let key = test_record_key();
+        let aad = [0u8; size::AAD_LEN];
+        let mut record = seal_record(&key, 0, 0, record_type::TEXT_SEGMENT, &aad, b"x").unwrap();
+        // Unknown type byte.
+        record.record_type = 0x7f;
+        assert_eq!(
+            Record::parse(&record.to_bytes()).unwrap_err(),
+            FormatError::BadAad
+        );
+        // Oversize declared plain_len.
+        record.record_type = record_type::TEXT_SEGMENT;
+        let mut bytes = record.to_bytes();
+        bytes[13..17].copy_from_slice(&(size::MAX_RECORD_PLAINTEXT as u32 + 1).to_le_bytes());
+        assert_eq!(Record::parse(&bytes).unwrap_err(), FormatError::BadLength);
+    }
+
+    #[test]
+    fn document_round_trips_through_aead() {
+        let bytes = write_document(b"correct horse", "Hello, protected world.").unwrap();
+        let doc = read_document(b"correct horse", &bytes).unwrap();
+        assert_eq!(doc.text, "Hello, protected world.");
+        // Header is stored in the clear but carries no plaintext body.
+        assert_eq!(&bytes[..6], MAGIC);
+    }
+
+    #[test]
+    fn wrong_passphrase_is_rejected() {
+        let bytes = write_document(b"right passphrase", "secret body").unwrap();
+        // Unwrapping the file key fails authentication under a wrong passphrase.
+        assert_eq!(
+            read_document(b"wrong passphrase", &bytes).unwrap_err(),
+            FormatError::RecordAuthFailed
+        );
+    }
+
+    #[test]
+    fn tampered_ciphertext_is_rejected_end_to_end() {
+        let mut bytes = write_document(b"pw", "the quick brown fox").unwrap();
+        // Flip a byte in the final record's ciphertext region (near the end).
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        assert_eq!(
+            read_document(b"pw", &bytes).unwrap_err(),
+            FormatError::RecordAuthFailed
+        );
+    }
+
+    #[test]
+    fn aad_binds_header_hash_and_file_id() {
+        // Two records with identical field bytes but different header hashes
+        // must produce different AAD, hence fail cross-file swaps.
+        let file_id = [1u8; size::FILE_ID_LEN];
+        let a = build_aad(&file_id, FORMAT_VERSION, 0, 0x02, 0, 1, &[0x00; 32]);
+        let b = build_aad(&file_id, FORMAT_VERSION, 0, 0x02, 0, 1, &[0x01; 32]);
+        assert_ne!(a, b);
     }
 }
