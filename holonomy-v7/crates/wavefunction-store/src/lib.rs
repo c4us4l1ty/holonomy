@@ -204,7 +204,9 @@ impl Store {
                 });
             }
             Ok(_) => {}
-            Err(error) => return Err(StoreError::Format(error)),
+            // Go through `From` so a newer-version file surfaces as
+            // `NewerVersion` rather than a generic format error.
+            Err(error) => return Err(error.into()),
         }
         let session = format::Session::unlock(passphrase, &bytes)?;
         let saved_text = session.text().to_string();
