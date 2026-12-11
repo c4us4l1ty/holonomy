@@ -49,6 +49,14 @@ pub enum StoreError {
     },
     /// A save was attempted on a document that was never opened or created.
     NoDocument,
+    /// The file is larger than this build will open. Bounds memory before any
+    /// read, so a very large (or hostile) file cannot exhaust the process.
+    TooLarge {
+        /// The file's size on disk.
+        size: u64,
+        /// The largest file this build accepts.
+        limit: u64,
+    },
 }
 
 impl std::fmt::Display for StoreError {
@@ -67,6 +75,10 @@ impl std::fmt::Display for StoreError {
                 write!(f, "the file changed on disk since it was opened")
             }
             StoreError::NoDocument => write!(f, "no document is open"),
+            StoreError::TooLarge { size, limit } => write!(
+                f,
+                "file is {size} bytes, larger than the {limit}-byte open limit"
+            ),
         }
     }
 }
@@ -266,7 +278,26 @@ impl Store {
     }
 }
 
+/// Largest file this build will open.
+///
+/// A long document is many ≤64 KiB records; 64 MiB is far past any realistic
+/// note while still keeping one open's memory bounded. Raise it deliberately
+/// rather than by accident.
+pub const MAX_OPEN_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Read a document, refusing anything over [`MAX_OPEN_BYTES`] **before**
+/// allocating, so a huge or hostile file cannot exhaust memory.
 fn read(path: &Path) -> Result<Vec<u8>, StoreError> {
+    let metadata = std::fs::metadata(path).map_err(|source| StoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if metadata.len() > MAX_OPEN_BYTES {
+        return Err(StoreError::TooLarge {
+            size: metadata.len(),
+            limit: MAX_OPEN_BYTES,
+        });
+    }
     std::fs::read(path).map_err(|source| StoreError::Io {
         path: path.to_path_buf(),
         source,
@@ -427,6 +458,26 @@ mod tests {
         assert_eq!(recovered.text(), "committed more");
         // The file is only repaired once the caller actually saves.
         assert_eq!(fs::read(&path).unwrap().len(), damaged.len());
+    }
+
+    #[test]
+    fn open_refuses_an_oversized_file_before_reading_it() {
+        let scratch = Scratch::new("huge");
+        let path = scratch.path("enormous.wavefunction");
+        // A sparse file: claims a huge length without allocating the bytes, so
+        // this proves the size check happens before any read.
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(MAX_OPEN_BYTES + 1).unwrap();
+        drop(file);
+
+        match Store::open(&path, b"pw") {
+            Err(StoreError::TooLarge { size, limit }) => {
+                assert_eq!(size, MAX_OPEN_BYTES + 1);
+                assert_eq!(limit, MAX_OPEN_BYTES);
+            }
+            Ok(_) => panic!("expected TooLarge, got an open document"),
+            Err(other) => panic!("expected TooLarge, got {other}"),
+        }
     }
 
     #[test]
