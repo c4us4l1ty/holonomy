@@ -2044,6 +2044,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "holonomy-v7-wavefunction-size"
+version = "0.1.0"
+
+[[package]]
 name = "holonomy-v7-text-window"
 version = "0.1.0"
 dependencies = [

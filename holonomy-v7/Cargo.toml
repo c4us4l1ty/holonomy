@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/text-window", "crates/gpui-core-check", "vendor/xim-ctext"]
+members = [
+    "crates/text-window",
+    "crates/gpui-core-check",
+    "crates/wavefunction-size",
+    "vendor/xim-ctext",
+]
 default-members = ["crates/text-window"]
 exclude = ["vendor/zed/crates"]
 

@@ -53,7 +53,7 @@ jobs:
         run: python3 scripts/check_offline.py
       - name: Check formatting
         run: |
-          if cargo fmt -p holonomy-v7-text-window -p holonomy-v7-gpui-core-check -- --check > /tmp/rustfmt.out 2>&1; then
+          if cargo fmt -p holonomy-v7-text-window -p holonomy-v7-gpui-core-check -p holonomy-v7-wavefunction-size -- --check > /tmp/rustfmt.out 2>&1; then
             cat /tmp/rustfmt.out
           else
             cat /tmp/rustfmt.out
@@ -134,6 +134,20 @@ jobs:
             echo
             echo '```jsonl'
             cat target/performance-baseline/chunked-source-allocation.jsonl
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Measure .wavefunction size budget (non-cryptographic framing accounting)
+        run: |
+          mkdir -p target/performance-baseline
+          cargo run --locked --quiet -p holonomy-v7-wavefunction-size --bin wavefunction-size-report \
+            | tee target/performance-baseline/wavefunction-size.jsonl
+          {
+            echo '### `.wavefunction` size budget (design §10 / §13 measurement, non-cryptographic)'
+            echo
+            echo 'Byte accounting for the format in `PROTECTED-DOCUMENT-DESIGN.md`. No cryptography is exercised: this checks that the chosen primitive sizes and record framing fit the §10 storage budgets (1 KiB note ≤ 64 KiB; larger files ≤ 5% + 64 KiB overhead; ≤ 64 KiB append per save). A real implementation must reproduce these sizes; a divergence is the signal that this accounting is wrong.'
+            echo
+            echo '```jsonl'
+            cat target/performance-baseline/wavefunction-size.jsonl
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Build Linux GPUI shell executable
