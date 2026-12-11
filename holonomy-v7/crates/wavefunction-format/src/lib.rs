@@ -52,6 +52,8 @@ pub enum FormatError {
     BadSequence,
     /// The header's Argon2id parameters are outside the accepted profile.
     UnsupportedKdfProfile,
+    /// A rekey was requested and would push the epoch past `u32::MAX`.
+    EpochExhausted,
     /// Underlying crypto error.
     Crypto(crypto::CryptoError),
 }
@@ -76,6 +78,7 @@ impl std::fmt::Display for FormatError {
             FormatError::UnsupportedKdfProfile => {
                 write!(f, "header carries an unsupported Argon2id profile")
             }
+            FormatError::EpochExhausted => write!(f, "record-key epoch counter is exhausted"),
             FormatError::Crypto(e) => write!(f, "crypto error: {e}"),
         }
     }
@@ -244,11 +247,13 @@ pub mod record_type {
     pub const TEXT_SEGMENT: u8 = 0x02;
     /// Commit record.
     pub const COMMIT: u8 = 0x10;
+    /// Marks the start of a new record-key epoch (design §3).
+    pub const REKEY: u8 = 0x12;
     /// Compaction marker.
     pub const COMPACTION: u8 = 0x11;
     /// Whether `t` is a known type for this format version.
     pub fn is_known(t: u8) -> bool {
-        matches!(t, MANIFEST | TEXT_SEGMENT | COMMIT | COMPACTION)
+        matches!(t, MANIFEST | TEXT_SEGMENT | COMMIT | COMPACTION | REKEY)
     }
 }
 
@@ -433,6 +438,8 @@ pub struct Document {
     /// If this file was produced by compaction, the chain head of the file it
     /// replaced (design §9). `None` for a file written fresh.
     pub compaction_parent: Option<[u8; COMMIT_HASH_LEN]>,
+    /// The record-key epoch the file ends in (design §3).
+    pub epoch: u32,
 }
 
 const FILE_KEY_AAD: &[u8] = b"wavefunction/v1/file-key-wrap";
@@ -616,6 +623,8 @@ struct Scanned {
     commits: usize,
     /// A source chain head recorded by a `COMPACTION` record, if any.
     compaction_parent: Option<[u8; COMMIT_HASH_LEN]>,
+    /// The record-key epoch in force at the end of the file.
+    epoch: u32,
     text: String,
 }
 
@@ -678,6 +687,7 @@ type Checkpoint = (
     u64,
     usize,
     Option<[u8; COMMIT_HASH_LEN]>,
+    u32,
 );
 
 /// Result of a recovering scan: the verified prefix plus what was discarded.
@@ -712,6 +722,11 @@ fn scan_with_recovery(passphrase: &[u8], bytes: &[u8]) -> Result<Recovered, Form
     let mut cursor = header_len;
     let mut text = String::new();
     let mut covered: Vec<(u64, u8)> = Vec::new();
+    // The record-key epoch in force, and the keys derived so far. A record's
+    // cleartext `epoch` must match, so a record sealed under a stale key cannot
+    // be replayed into a later epoch (design §3).
+    let mut current_epoch = 0u32;
+    let mut record_key = file_key.derive_record_key(current_epoch)?;
     let mut previous_commit_hash = [0u8; COMMIT_HASH_LEN];
     let mut commit_seq = 0u64;
     let mut commits = 0usize;
@@ -742,6 +757,12 @@ fn scan_with_recovery(passphrase: &[u8], bytes: &[u8]) -> Result<Recovered, Form
             record.plain_len,
             &header_hash,
         );
+        // The cleartext epoch is AAD-bound, but a record from an older epoch is
+        // also rejected here so two epochs can never be mixed silently.
+        if record.epoch != current_epoch {
+            fault = Some(FormatError::BadSequence);
+            break 'records;
+        }
         // Failure to authenticate, or a sequence/structure fault, ends
         // recovery: nothing after the last commit is trusted.
         let Ok(plain) = open_record(&record_key, &record, &aad) else {
@@ -787,6 +808,29 @@ fn scan_with_recovery(passphrase: &[u8], bytes: &[u8]) -> Result<Recovered, Form
                 covered.push((record.seq, record.record_type));
                 ends_with_commit = false;
             }
+            // A rekey marker switches the record-key epoch from here on. Its
+            // plaintext is the epoch it starts, so the switch is authenticated.
+            record_type::REKEY if record.seq > 0 => {
+                if plain.len() != 4 {
+                    fault = Some(FormatError::BadLength);
+                    break 'records;
+                }
+                let mut epoch_bytes = [0u8; 4];
+                epoch_bytes.copy_from_slice(&plain);
+                let new_epoch = u32::from_le_bytes(epoch_bytes);
+                if new_epoch != current_epoch.wrapping_add(1) {
+                    fault = Some(FormatError::BadSequence);
+                    break 'records;
+                }
+                current_epoch = new_epoch;
+                let Ok(next_key) = file_key.derive_record_key(current_epoch) else {
+                    fault = Some(FormatError::BadSequence);
+                    break 'records;
+                };
+                record_key = next_key;
+                covered.push((record.seq, record.record_type));
+                ends_with_commit = false;
+            }
             record_type::COMMIT if record.seq > 0 => {
                 // Payload = cumulative content list + the predecessor's link.
                 let expected = chained_commit_payload(&covered, &previous_commit_hash);
@@ -808,6 +852,7 @@ fn scan_with_recovery(passphrase: &[u8], bytes: &[u8]) -> Result<Recovered, Form
                     commit_seq,
                     commits,
                     compaction_parent,
+                    current_epoch,
                 ));
             }
             // Unknown types are rejected by `Record::parse`; any known type in
@@ -833,6 +878,7 @@ fn scan_with_recovery(passphrase: &[u8], bytes: &[u8]) -> Result<Recovered, Form
                 commit_seq,
                 commits,
                 compaction_parent,
+                epoch: current_epoch,
                 text,
             },
             discarded,
@@ -850,6 +896,7 @@ fn scan_with_recovery(passphrase: &[u8], bytes: &[u8]) -> Result<Recovered, Form
         commit_seq,
         commits,
         compaction_parent,
+        epoch,
     )) = checkpoint
     {
         return Ok(Recovered {
@@ -862,6 +909,7 @@ fn scan_with_recovery(passphrase: &[u8], bytes: &[u8]) -> Result<Recovered, Form
                 commit_seq,
                 commits,
                 compaction_parent,
+                epoch,
                 text,
             },
             discarded: bytes.len() - verified_end,
@@ -893,6 +941,7 @@ pub fn read_document(passphrase: &[u8], bytes: &[u8]) -> Result<Document, Format
         commit_hash: scanned.commit_hash,
         commits: scanned.commits,
         compaction_parent: scanned.compaction_parent,
+        epoch: scanned.epoch,
     })
 }
 
@@ -928,6 +977,7 @@ pub fn recover_document(passphrase: &[u8], bytes: &[u8]) -> Result<Recovery, For
             commit_hash: scanned.commit_hash,
             commits: scanned.commits,
             compaction_parent: scanned.compaction_parent,
+            epoch: scanned.epoch,
         },
         discarded: recovered.discarded,
     })
@@ -958,10 +1008,12 @@ pub fn append_document(
     let mut covered = scanned.covered;
     let previous_commit_hash = scanned.commit_hash;
     let mut seq = scanned.next_seq;
+    // New records continue in the epoch the file already uses.
+    let epoch = scanned.epoch;
 
     let master = crypto::argon2id_derive(passphrase, &header.salt)?;
     let file_key = unwrap_file_key(&master, &header.file_key_wrap)?;
-    let record_key = file_key.derive_record_key(0)?;
+    let record_key = file_key.derive_record_key(epoch)?;
 
     for segment in split_segments(more) {
         let aad = build_aad(
@@ -969,14 +1021,14 @@ pub fn append_document(
             FORMAT_VERSION,
             seq,
             record_type::TEXT_SEGMENT,
-            0,
+            epoch,
             segment.len() as u32,
             &header_hash,
         );
         let record = seal_record(
             &record_key,
             seq,
-            0,
+            epoch,
             record_type::TEXT_SEGMENT,
             &aad,
             segment.as_bytes(),
@@ -992,14 +1044,93 @@ pub fn append_document(
         FORMAT_VERSION,
         seq,
         record_type::COMMIT,
-        0,
+        epoch,
         commit_plain.len() as u32,
         &header_hash,
     );
     let commit = seal_record(
         &record_key,
         seq,
-        0,
+        epoch,
+        record_type::COMMIT,
+        &c_aad,
+        &commit_plain,
+    )?;
+    out.extend_from_slice(&commit.to_bytes());
+    Ok(out)
+}
+
+/// Advance the file to a new record-key epoch (design §3).
+///
+/// Appends a `REKEY` marker sealed under the *old* epoch, whose authenticated
+/// plaintext is the new epoch number, then a new `COMMIT`. Every record already
+/// in the file keeps its old epoch and stays readable; only records written
+/// afterwards use `record_key(new_epoch)`. The file key itself is unchanged —
+/// a new file key is what compaction (§9) is for.
+///
+/// Rotating is not periodic: the design fixes a new epoch on explicit rekey or
+/// compaction only, because periodic rotation would force unbounded
+/// re-encryption of an append-only file.
+pub fn rekey_document(passphrase: &[u8], bytes: &[u8]) -> Result<Vec<u8>, FormatError> {
+    let scanned = scan_document(passphrase, bytes)?;
+    let header = &scanned.header;
+    let header_hash = header.hash();
+
+    let previous_epoch = scanned.epoch;
+    let new_epoch = previous_epoch
+        .checked_add(1)
+        .ok_or(FormatError::EpochExhausted)?;
+
+    let master = crypto::argon2id_derive(passphrase, &header.salt)?;
+    let file_key = unwrap_file_key(&master, &header.file_key_wrap)?;
+
+    let mut out = bytes.to_vec();
+    let mut covered = scanned.covered;
+    let previous_commit_hash = scanned.commit_hash;
+    let seq = scanned.next_seq;
+
+    // The marker is sealed under the outgoing epoch, so it can only be produced
+    // by someone who could already write in that epoch.
+    let old_key = file_key.derive_record_key(previous_epoch)?;
+    let marker_plain = new_epoch.to_le_bytes();
+    let r_aad = build_aad(
+        &header.file_id,
+        FORMAT_VERSION,
+        seq,
+        record_type::REKEY,
+        previous_epoch,
+        marker_plain.len() as u32,
+        &header_hash,
+    );
+    let marker = seal_record(
+        &old_key,
+        seq,
+        previous_epoch,
+        record_type::REKEY,
+        &r_aad,
+        &marker_plain,
+    )?;
+    out.extend_from_slice(&marker.to_bytes());
+    covered.push((seq, record_type::REKEY));
+
+    // The closing commit switches to the new epoch, which proves the switch took
+    // effect and binds it into the chain.
+    let commit_seq = seq + 1;
+    let new_key = file_key.derive_record_key(new_epoch)?;
+    let commit_plain = chained_commit_payload(&covered, &previous_commit_hash);
+    let c_aad = build_aad(
+        &header.file_id,
+        FORMAT_VERSION,
+        commit_seq,
+        record_type::COMMIT,
+        new_epoch,
+        commit_plain.len() as u32,
+        &header_hash,
+    );
+    let commit = seal_record(
+        &new_key,
+        commit_seq,
+        new_epoch,
         record_type::COMMIT,
         &c_aad,
         &commit_plain,
@@ -1876,6 +2007,148 @@ mod tests {
             recover_document(b"nope", &bytes).unwrap_err(),
             FormatError::RecordAuthFailed
         );
+    }
+
+    #[test]
+    fn rekey_switches_epoch_and_keeps_old_records_readable() {
+        let bytes = write_document(b"pw", "before").unwrap();
+        let rekeyed = rekey_document(b"pw", &bytes).unwrap();
+        let doc = read_document(b"pw", &rekeyed).unwrap();
+        // Text from the old epoch is still readable, and the file reports the
+        // new epoch.
+        assert_eq!(doc.text, "before");
+        assert_eq!(doc.epoch, 1);
+        // Records written after the rekey use the new key.
+        let grown = append_document(b"pw", &rekeyed, " after").unwrap();
+        let doc = read_document(b"pw", &grown).unwrap();
+        assert_eq!(doc.text, "before after");
+        assert_eq!(doc.epoch, 1);
+        // The old commit record survives; nothing before the rekey was rewritten.
+        assert_eq!(&grown[..rekeyed.len()], &rekeyed[..]);
+        assert_eq!(doc.commits, 3);
+    }
+
+    #[test]
+    fn rekey_records_carry_the_new_epoch() {
+        let bytes = write_document(b"pw", "body").unwrap();
+        let rekeyed = rekey_document(b"pw", &bytes).unwrap();
+        let records = records_of(&rekeyed);
+        let rekey = records
+            .iter()
+            .find(|record| record.record_type == record_type::REKEY)
+            .unwrap();
+        assert_eq!(rekey.epoch, 0, "marker is sealed under the old epoch");
+        let commit = records.last().unwrap();
+        assert_eq!(commit.record_type, record_type::COMMIT);
+        assert_eq!(commit.epoch, 1, "commit is sealed under the new epoch");
+    }
+
+    #[test]
+    fn a_rekey_marker_with_the_wrong_epoch_is_rejected() {
+        let bytes = write_document(b"pw", "body").unwrap();
+        let rekeyed = rekey_document(b"pw", &bytes).unwrap();
+        let (header, header_len) = Header::parse(&rekeyed).unwrap();
+        let master = crypto::argon2id_derive(b"pw", &header.salt).unwrap();
+        let file_key = unwrap_file_key(&master, &header.file_key_wrap).unwrap();
+        let records = records_of(&rekeyed);
+        let rekey = records
+            .iter()
+            .find(|record| record.record_type == record_type::REKEY)
+            .unwrap();
+
+        // Forge a marker claiming epoch 7 instead of 1, sealed with the current
+        // key, so the AEAD is valid and only the epoch rule can catch it.
+        let key = file_key.derive_record_key(0).unwrap();
+        let aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            rekey.seq,
+            record_type::REKEY,
+            rekey.epoch,
+            4,
+            &header.hash(),
+        );
+        let forged = seal_record(
+            &key,
+            rekey.seq,
+            0,
+            record_type::REKEY,
+            &aad,
+            &7u32.to_le_bytes(),
+        )
+        .unwrap();
+
+        let mut doctored = rekeyed[..header_len].to_vec();
+        for record in &records {
+            if record.seq == rekey.seq {
+                doctored.extend_from_slice(&forged.to_bytes());
+            } else {
+                doctored.extend_from_slice(&record.to_bytes());
+            }
+        }
+        assert_eq!(
+            read_document(b"pw", &doctored).unwrap_err(),
+            FormatError::BadSequence
+        );
+    }
+
+    #[test]
+    fn records_from_a_stale_epoch_are_rejected() {
+        // A record sealed under epoch 0, placed after a rekey to epoch 1, must
+        // not be accepted even though its AEAD is valid.
+        let rekeyed = rekey_document(b"pw", &write_document(b"pw", "one").unwrap()).unwrap();
+        let (header, header_len) = Header::parse(&rekeyed).unwrap();
+        let master = crypto::argon2id_derive(b"pw", &header.salt).unwrap();
+        let file_key = unwrap_file_key(&master, &header.file_key_wrap).unwrap();
+        let old_key = file_key.derive_record_key(0).unwrap();
+
+        let records = records_of(&rekeyed);
+        let next_seq = records.last().unwrap().seq + 1;
+        let aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            next_seq,
+            record_type::TEXT_SEGMENT,
+            0,
+            1,
+            &header.hash(),
+        );
+        let stale =
+            seal_record(&old_key, next_seq, 0, record_type::TEXT_SEGMENT, &aad, b"x").unwrap();
+
+        let mut doctored = rekeyed[..header_len].to_vec();
+        for record in &records {
+            doctored.extend_from_slice(&record.to_bytes());
+        }
+        doctored.extend_from_slice(&stale.to_bytes());
+        assert_eq!(
+            read_document(b"pw", &doctored).unwrap_err(),
+            FormatError::BadSequence
+        );
+    }
+
+    #[test]
+    fn repeated_rekeys_advance_monotonically() {
+        let mut bytes = write_document(b"pw", "text").unwrap();
+        for expected in 1..=3 {
+            bytes = rekey_document(b"pw", &bytes).unwrap();
+            assert_eq!(read_document(b"pw", &bytes).unwrap().epoch, expected);
+        }
+        // Text still reads, and appending after the last rekey still works.
+        bytes = append_document(b"pw", &bytes, " more").unwrap();
+        let doc = read_document(b"pw", &bytes).unwrap();
+        assert_eq!(doc.text, "text more");
+        assert_eq!(doc.epoch, 3);
+    }
+
+    #[test]
+    fn rekey_is_covered_by_recovery() {
+        let bytes = write_document(b"pw", "kept").unwrap();
+        let rekeyed = rekey_document(b"pw", &bytes).unwrap();
+        let recovery = recover_document(b"pw", &rekeyed).unwrap();
+        assert_eq!(recovery.discarded, 0);
+        assert_eq!(recovery.document.epoch, 1);
+        assert_eq!(recovery.document.text, "kept");
     }
 
     #[test]
