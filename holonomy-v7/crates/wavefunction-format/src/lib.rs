@@ -6,16 +6,25 @@
 //! XChaCha20-Poly1305 AEAD and the HKDF record-key schedule, and
 //! [`holonomy_v7_wavefunction_size`] for the exact byte layout.
 //!
+//! **Implemented.** Header, record framing, chunked writing, append-only saves,
+//! the chained witness history, compaction, and the recovery scan of §7. §8's
+//! save transaction lives in [`persist`]: temp file, `fsync`, rename, directory
+//! `fsync`, with a conflict check against a previously observed [`FileState`].
+//!
 //! **Not implemented.** There is no X-Wing KEM slot (design §2.1 defers it), so
-//! the header carries only the passphrase slot path — but even that is not yet
-//! wired to Argon2id in a full open/save flow. There is **no durability
-//! contract** (`fsync` discipline), no recovery scanner, and no external
-//! monotonic anchor. This is a format prototype, not protected storage; it makes
-//! **no** confidentiality, durability, or release claim.
+//! the header carries only the passphrase slot. There is no `epoch` rekey path
+//! (record keys never rotate mid-file) and no external monotonic anchor. The
+//! `fsync` discipline establishes software-level atomicity on the filesystems CI
+//! exercised; it does **not** establish power-loss durability, which is
+//! unmeasured per filesystem (PRD FILE-4). This is a format prototype, not
+//! protected storage: it makes **no** confidentiality, durability, or release
+//! claim.
 
 use holonomy_v7_wavefunction_crypto as crypto;
 use holonomy_v7_wavefunction_size as size;
 use sha2::{Digest, Sha256};
+
+pub mod persist;
 
 /// Magic bytes identifying a `.wavefunction` file (design §5).
 pub const MAGIC: &[u8; 6] = size::FILE_MAGIC;
