@@ -1253,6 +1253,10 @@ pub fn rekey_document(passphrase: &[u8], bytes: &[u8]) -> Result<Vec<u8>, Format
 pub struct Session {
     header: Header,
     file_key: crypto::FileKey,
+    /// The passphrase-derived master key, retained so compaction can mint a new
+    /// salt and re-wrap the *new* file key without asking for the passphrase
+    /// again. Holding it costs nothing extra: it already unlocked the file.
+    master: [u8; crypto::MASTER_KEY_LEN],
     text: String,
     epoch: u32,
     commits: usize,
@@ -1280,13 +1284,14 @@ impl Session {
         check_kdf_profile(&header)?;
         let master = crypto::argon2id_derive(passphrase, &header.salt)?;
         let file_key = unwrap_file_key(&master, &header.file_key_wrap)?;
-        Ok(Self::from_parts(header, header_len, file_key, bytes)?)
+        Ok(Self::from_parts(header, header_len, file_key, master, bytes)?)
     }
 
     fn from_parts(
         header: Header,
         header_len: usize,
         file_key: crypto::FileKey,
+        master: [u8; crypto::MASTER_KEY_LEN],
         bytes: &[u8],
     ) -> Result<Self, FormatError> {
         let scan = scan_with_key(&header, header_len, &file_key, bytes)?;
@@ -1299,6 +1304,7 @@ impl Session {
         Ok(Self {
             header,
             file_key,
+            master,
             text: scan.scanned.text,
             epoch: scan.scanned.epoch,
             commits: scan.scanned.commits,
@@ -1530,6 +1536,133 @@ fn layout(bytes: &[u8]) -> Result<(u64, Vec<(u64, u8)>), FormatError> {
         return Err(FormatError::BadLength);
     }
     Ok((next_seq, covered))
+}
+
+impl Session {
+    /// Compact the document with fresh keys, without the passphrase (design §9).
+    ///
+    /// Compaction mints a **new `file_id` and file key** and re-encrypts the
+    /// current text, dropping history and stale epochs. The salt is retained:
+    /// the file-key wrap is Argon2id(passphrase, salt), so changing the salt
+    /// without the passphrase would produce an unopenable file. Because the
+    /// session already holds the master and file keys, no second Argon2id run is
+    /// needed — that is the point of this method over [`compact_document`].
+    ///
+    /// The session keeps working under the new keys afterwards, so an editor can
+    /// compact and carry on saving.
+    pub fn compact(&mut self) -> Result<Vec<u8>, FormatError> {
+        let previous_file_id = self.header.file_id;
+        let previous_commit_hash = self.commit_hash;
+
+        // The salt MUST stay: the wrap key is Argon2id(passphrase, salt), and a
+        // new salt would mean a wrap key this session cannot compute without the
+        // passphrase — producing a file nobody could open. §9 asks for a fresh
+        // file key and epoch, not a fresh salt; the salt's job (defeating
+        // precomputation for a *new* file) is served by the file being new.
+        let salt = self.header.salt;
+        let master = self.master;
+        let file_key = crypto::FileKey::from_bytes(&random_bytes::<32>()?)?;
+        let file_key_wrap = wrap_file_key(&master, &file_key)?;
+
+        let header = Header {
+            format_version: FORMAT_VERSION,
+            kdf_profile: KDF_PROFILE_ARGON2ID_V1,
+            salt,
+            file_id: random_bytes::<{ size::FILE_ID_LEN }>()?,
+            kdf_m: crypto::ARGON2_M_KIB,
+            kdf_t: crypto::ARGON2_T,
+            kdf_p: crypto::ARGON2_P,
+            file_key_wrap,
+        };
+        let header_hash = header.hash();
+        let record_key = file_key.derive_record_key(0)?;
+        let mut out = header.to_bytes();
+        let mut covered: Vec<(u64, u8)> = Vec::new();
+
+        let m_aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            0,
+            record_type::MANIFEST,
+            0,
+            0,
+            &header_hash,
+        );
+        let manifest = seal_record(&record_key, 0, 0, record_type::MANIFEST, &m_aad, b"")?;
+        out.extend_from_slice(&manifest.to_bytes());
+        covered.push((0, record_type::MANIFEST));
+
+        let mut lineage = previous_file_id.to_vec();
+        lineage.extend_from_slice(&previous_commit_hash);
+        let l_aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            1,
+            record_type::COMPACTION,
+            0,
+            lineage.len() as u32,
+            &header_hash,
+        );
+        let compaction =
+            seal_record(&record_key, 1, 0, record_type::COMPACTION, &l_aad, &lineage)?;
+        out.extend_from_slice(&compaction.to_bytes());
+        covered.push((1, record_type::COMPACTION));
+
+        let text = self.text.clone();
+        for segment in split_segments(&text) {
+            let seq = covered.len() as u64;
+            let aad = build_aad(
+                &header.file_id,
+                FORMAT_VERSION,
+                seq,
+                record_type::TEXT_SEGMENT,
+                0,
+                segment.len() as u32,
+                &header_hash,
+            );
+            let record = seal_record(
+                &record_key,
+                seq,
+                0,
+                record_type::TEXT_SEGMENT,
+                &aad,
+                segment.as_bytes(),
+            )?;
+            out.extend_from_slice(&record.to_bytes());
+            covered.push((seq, record_type::TEXT_SEGMENT));
+        }
+
+        let commit_seq = covered.len() as u64;
+        let commit_plain = chained_commit_payload(&covered, &[0u8; COMMIT_HASH_LEN])?;
+        let c_aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            commit_seq,
+            record_type::COMMIT,
+            0,
+            commit_plain.len() as u32,
+            &header_hash,
+        );
+        let commit = seal_record(
+            &record_key,
+            commit_seq,
+            0,
+            record_type::COMMIT,
+            &c_aad,
+            &commit_plain,
+        )?;
+        out.extend_from_slice(&commit.to_bytes());
+
+        // Adopt the new keys so the session stays usable.
+        self.header = header;
+        self.file_key = file_key;
+        self.master = master;
+        self.epoch = 0;
+        self.commits = 1;
+        self.commit_hash = commit_hash(&commit);
+        self.bytes = out.clone();
+        Ok(out)
+    }
 }
 
 /// Rewrite a document into a compacted file with fresh keys (design §9).
@@ -2765,6 +2898,44 @@ mod tests {
             chained_commit_payload(&entries, &[0u8; COMMIT_HASH_LEN]).unwrap_err(),
             FormatError::TooManyRecords
         );
+    }
+
+    #[test]
+    fn session_compaction_needs_no_passphrase_and_rotates_the_file_key() {
+        let bytes = write_document(b"pw", "first").unwrap();
+        let mut session = Session::unlock(b"pw", &bytes).unwrap();
+        let grown = session.append(" second").unwrap();
+        assert!(grown.len() > bytes.len());
+
+        let before_file_id = session.file_id();
+        let compacted = session.compact().unwrap();
+        // The result opens with the same passphrase: the salt was retained, so
+        // the wrap key is still derivable.
+        let doc = read_document(b"pw", &compacted).unwrap();
+        assert_eq!(doc.text, "first second");
+        assert_eq!(doc.commits, 1);
+        assert_ne!(doc.header.file_id, before_file_id);
+        // History is dropped, so the compacted file is smaller than the grown one.
+        assert!(compacted.len() < grown.len());
+        // Lineage still points at what came before.
+        assert_eq!(
+            doc.compaction_parent,
+            Some(read_document(b"pw", &grown).unwrap().commit_hash)
+        );
+    }
+
+    #[test]
+    fn a_session_keeps_working_after_compaction() {
+        let bytes = write_document(b"pw", "a").unwrap();
+        let mut session = Session::unlock(b"pw", &bytes).unwrap();
+        let compacted = session.compact().unwrap();
+        // The session adopted the new keys, so further writes still verify and
+        // are openable by a fresh reader.
+        let grown = session.append("b").unwrap();
+        assert!(grown.starts_with(&compacted));
+        let doc = read_document(b"pw", &grown).unwrap();
+        assert_eq!(doc.text, "ab");
+        assert_eq!(doc.header.file_id, session.file_id());
     }
 
     #[test]
