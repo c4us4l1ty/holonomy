@@ -906,14 +906,7 @@ pub fn compact_document(passphrase: &[u8], bytes: &[u8]) -> Result<Vec<u8>, Form
         lineage.len() as u32,
         &header_hash,
     );
-    let compaction = seal_record(
-        &record_key,
-        1,
-        0,
-        record_type::COMPACTION,
-        &l_aad,
-        &lineage,
-    )?;
+    let compaction = seal_record(&record_key, 1, 0, record_type::COMPACTION, &l_aad, &lineage)?;
     out.extend_from_slice(&compaction.to_bytes());
     covered.push((1, record_type::COMPACTION));
 
