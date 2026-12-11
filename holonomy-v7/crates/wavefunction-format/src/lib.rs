@@ -648,6 +648,51 @@ fn check_kdf_profile(header: &Header) -> Result<(), FormatError> {
 /// therefore rejected rather than surfaced as text; discarding such a tail is
 /// the recovery scanner's job (PRD FILE-6) and is not implemented yet.
 fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError> {
+    let scan = scan_with_recovery(passphrase, bytes)?;
+    if let Some(fault) = scan.fault {
+        return Err(fault);
+    }
+    if scan.discarded > 0 {
+        // Strict reads never accept a file with an uncommitted tail.
+        return Err(FormatError::BadLength);
+    }
+    Ok(scan.scanned)
+}
+
+/// State captured at a verified commit, so recovery can fall back to it.
+/// `(verified_end, text, covered, commit_hash, commit_seq, commits, compaction)`
+type Checkpoint = (
+    usize,
+    String,
+    Vec<(u64, u8)>,
+    [u8; COMMIT_HASH_LEN],
+    u64,
+    usize,
+    Option<[u8; COMMIT_HASH_LEN]>,
+);
+
+/// Result of a recovering scan: the verified prefix plus what was discarded.
+struct Recovered {
+    scanned: Scanned,
+    /// Bytes of the file that follow the last verified commit.
+    discarded: usize,
+    /// Why the scan stopped early, if it did. Strict reads surface this instead
+    /// of a generic length error so callers keep the precise diagnosis.
+    fault: Option<FormatError>,
+}
+
+/// Verify as much of `bytes` as forms a complete commit chain.
+///
+/// This is the FILE-6 / §7 recovery path: a crash or short write can leave
+/// records after the last commit, and those are discarded rather than surfaced
+/// as text. Recovery stops at the **first** record that does not authenticate,
+/// does not fit the expected sequence, or is not covered by a commit, and never
+/// looks past it — a partial write is a tail problem, not a reason to scan for
+/// later valid data.
+///
+/// Structural faults *before* the first commit (bad magic, header, or a broken
+/// first record) are still hard errors: there is nothing to recover to.
+fn scan_with_recovery(passphrase: &[u8], bytes: &[u8]) -> Result<Recovered, FormatError> {
     let (header, header_len) = Header::parse(bytes)?;
     check_kdf_profile(&header)?;
     let master = crypto::argon2id_derive(passphrase, &header.salt)?;
@@ -664,9 +709,20 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
     let mut next_seq = 0u64;
     let mut ends_with_commit = false;
     let mut compaction_parent: Option<[u8; COMMIT_HASH_LEN]> = None;
+    // Last fully verified commit: recovery falls back to exactly this state.
+    let mut checkpoint: Option<Checkpoint> = None;
 
-    while cursor < bytes.len() {
-        let (record, consumed) = Record::parse(&bytes[cursor..])?;
+    let mut fault: Option<FormatError> = None;
+
+    'records: while cursor < bytes.len() {
+        // A record that does not even parse is a truncated or corrupt tail.
+        let (record, consumed) = match Record::parse(&bytes[cursor..]) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                fault = Some(error);
+                break 'records;
+            }
+        };
         cursor += consumed;
         let aad = build_aad(
             &header.file_id,
@@ -677,23 +733,32 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
             record.plain_len,
             &header_hash,
         );
-        let plain = open_record(&record_key, &record, &aad)?;
-
+        // Failure to authenticate, or a sequence/structure fault, ends
+        // recovery: nothing after the last commit is trusted.
+        let Ok(plain) = open_record(&record_key, &record, &aad) else {
+            fault = Some(FormatError::RecordAuthFailed);
+            break 'records;
+        };
         if record.seq != next_seq {
-            return Err(FormatError::BadSequence);
+            fault = Some(FormatError::BadSequence);
+            break 'records;
         }
         next_seq += 1;
 
         match record.record_type {
             record_type::MANIFEST if record.seq == 0 => {
                 if !plain.is_empty() {
-                    return Err(FormatError::BadLength);
+                    fault = Some(FormatError::BadLength);
+                    break 'records;
                 }
                 covered.push((record.seq, record.record_type));
                 ends_with_commit = false;
             }
             record_type::TEXT_SEGMENT if record.seq > 0 => {
-                let segment = std::str::from_utf8(&plain).map_err(|_| FormatError::NotUtf8)?;
+                let Ok(segment) = std::str::from_utf8(&plain) else {
+                    fault = Some(FormatError::NotUtf8);
+                    break 'records;
+                };
                 text.push_str(segment);
                 covered.push((record.seq, record.record_type));
                 ends_with_commit = false;
@@ -704,7 +769,8 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
             record_type::COMPACTION if record.seq == 1 && compaction_parent.is_none() => {
                 const COMPACTION_PLAINTEXT_LEN: usize = size::FILE_ID_LEN + COMMIT_HASH_LEN;
                 if plain.len() != COMPACTION_PLAINTEXT_LEN {
-                    return Err(FormatError::BadLength);
+                    fault = Some(FormatError::BadLength);
+                    break 'records;
                 }
                 let mut parent = [0u8; COMMIT_HASH_LEN];
                 parent.copy_from_slice(&plain[size::FILE_ID_LEN..]);
@@ -716,33 +782,86 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
                 // Payload = cumulative content list + the predecessor's link.
                 let expected = chained_commit_payload(&covered, &previous_commit_hash);
                 if plain != expected {
-                    return Err(FormatError::RecordAuthFailed);
+                    fault = Some(FormatError::RecordAuthFailed);
+                    break 'records;
                 }
                 previous_commit_hash = commit_hash(&record);
                 commit_seq = record.seq;
                 commits += 1;
                 ends_with_commit = true;
+                // Everything up to and including this commit verified, so this
+                // is the state recovery may fall back to.
+                checkpoint = Some((
+                    cursor,
+                    text.clone(),
+                    covered.clone(),
+                    previous_commit_hash,
+                    commit_seq,
+                    commits,
+                    compaction_parent,
+                ));
             }
             // Unknown types are rejected by `Record::parse`; any known type in
             // the wrong position (e.g. a second manifest) is a sequence fault.
-            _ => return Err(FormatError::BadSequence),
+            _ => {
+                fault = Some(FormatError::BadSequence);
+                break 'records;
+            }
         }
     }
 
-    if commits == 0 || !ends_with_commit {
-        return Err(FormatError::BadLength);
+    if commits > 0 && ends_with_commit {
+        let verified_end = cursor;
+        // `fault` only matters when it stopped us before the end of the file.
+        let discarded = bytes.len().saturating_sub(verified_end);
+        return Ok(Recovered {
+            scanned: Scanned {
+                header,
+                header_len,
+                covered,
+                next_seq,
+                commit_hash: previous_commit_hash,
+                commit_seq,
+                commits,
+                compaction_parent,
+                text,
+            },
+            discarded,
+            fault,
+        });
     }
-    Ok(Scanned {
-        header,
-        header_len,
+
+    // No verified commit at the end. If an earlier commit did verify, the tail
+    // after it is a partial write and recovery may discard it.
+    if let Some((
+        verified_end,
+        text,
         covered,
-        next_seq,
-        commit_hash: previous_commit_hash,
+        commit_hash_at,
         commit_seq,
         commits,
         compaction_parent,
-        text,
-    })
+    )) = checkpoint
+    {
+        return Ok(Recovered {
+            scanned: Scanned {
+                header,
+                header_len,
+                covered,
+                next_seq,
+                commit_hash: commit_hash_at,
+                commit_seq,
+                commits,
+                compaction_parent,
+                text,
+            },
+            discarded: bytes.len() - verified_end,
+            fault,
+        });
+    }
+
+    // Nothing verified: surface the underlying fault, not a generic one.
+    Err(fault.unwrap_or(FormatError::BadLength))
 }
 
 /// Decrypt and authenticate a `.wavefunction` document.
@@ -765,6 +884,43 @@ pub fn read_document(passphrase: &[u8], bytes: &[u8]) -> Result<Document, Format
         commit_hash: scanned.commit_hash,
         commits: scanned.commits,
         compaction_parent: scanned.compaction_parent,
+    })
+}
+
+/// Outcome of [`recover_document`]: the last verified state, plus how much of
+/// the input was discarded as an uncommitted tail.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Recovery {
+    pub document: Document,
+    /// Bytes after the last verified commit that were discarded.
+    pub discarded: usize,
+}
+
+/// Recover the last committed state of a file (design §7, PRD FILE-6).
+///
+/// Unlike [`read_document`], a crash or short write that left records after the
+/// last commit does not fail the whole file: those bytes are discarded and
+/// reported in [`Recovery::discarded`], so the caller can show "recovered up to
+/// the last save" instead of an unreadable file. `discarded == 0` means the
+/// file was intact.
+///
+/// Recovery is deliberately conservative — it never skips past damage to find
+/// later valid data, because a gap is not something to paper over. It also
+/// repairs nothing: rewriting the file without the tail is the caller's
+/// decision, and this function returns no bytes.
+pub fn recover_document(passphrase: &[u8], bytes: &[u8]) -> Result<Recovery, FormatError> {
+    let recovered = scan_with_recovery(passphrase, bytes)?;
+    let scanned = recovered.scanned;
+    Ok(Recovery {
+        document: Document {
+            header: scanned.header,
+            text: scanned.text,
+            commit_seq: scanned.commit_seq,
+            commit_hash: scanned.commit_hash,
+            commits: scanned.commits,
+            compaction_parent: scanned.compaction_parent,
+        },
+        discarded: recovered.discarded,
     })
 }
 
@@ -1593,6 +1749,115 @@ mod tests {
         assert_eq!(
             read_document(b"pw", &doctored).unwrap_err(),
             FormatError::BadSequence
+        );
+    }
+
+    #[test]
+    fn recovery_discards_a_partially_written_tail() {
+        let first = write_document(b"pw", "saved").unwrap();
+        let second = append_document(b"pw", &first, " committed").unwrap();
+        let records = records_of(&second);
+        // Simulate a crash midway through a save: the next text segment was
+        // written but the commit that would cover it never landed.
+        let (_, header_len) = Header::parse(&second).unwrap();
+        let tail_record = {
+            let key = {
+                let (header, _) = Header::parse(&second).unwrap();
+                let master = crypto::argon2id_derive(b"pw", &header.salt).unwrap();
+                let file_key = unwrap_file_key(&master, &header.file_key_wrap).unwrap();
+                (header, file_key.derive_record_key(0).unwrap())
+            };
+            let (header, record_key) = key;
+            let aad = build_aad(
+                &header.file_id,
+                FORMAT_VERSION,
+                records.last().unwrap().seq + 1,
+                record_type::TEXT_SEGMENT,
+                0,
+                b" partial".len() as u32,
+                &header.hash(),
+            );
+            let next_seq = records.last().unwrap().seq + 1;
+            seal_record(&record_key, next_seq, 0, record_type::TEXT_SEGMENT, &aad, b" partial")
+                .unwrap()
+        };
+        let mut crashed = second[..header_len].to_vec();
+        for record in &records {
+            crashed.extend_from_slice(&record.to_bytes());
+        }
+        crashed.extend_from_slice(&tail_record.to_bytes());
+
+        // The strict read refuses the file outright...
+        assert_eq!(
+            read_document(b"pw", &crashed).unwrap_err(),
+            FormatError::BadLength
+        );
+        // ...while recovery yields the committed state and reports the tail.
+        let recovery = recover_document(b"pw", &crashed).unwrap();
+        assert_eq!(recovery.document.text, "saved committed");
+        assert_eq!(recovery.document.commits, 2);
+        assert_eq!(recovery.discarded, tail_record.byte_len());
+        assert_eq!(
+            recovery.document.commit_hash,
+            commit_hash(records.last().unwrap())
+        );
+    }
+
+    #[test]
+    fn recovery_also_handles_a_truncated_mid_record_tail() {
+        // Two saves, then half of the last commit record: the second save did
+        // not complete, so recovery must fall back to after the first commit.
+        let first = write_document(b"pw", "one").unwrap();
+        let second = append_document(b"pw", &first, "two").unwrap();
+        let records = records_of(&second);
+        let (_, header_len) = Header::parse(&second).unwrap();
+        let mut crashed = second[..header_len].to_vec();
+        // Everything up to but not including the final commit.
+        for record in &records[..records.len() - 1] {
+            crashed.extend_from_slice(&record.to_bytes());
+        }
+        let partial = records.last().unwrap().to_bytes();
+        crashed.extend_from_slice(&partial[..partial.len() / 2]);
+
+        assert!(read_document(b"pw", &crashed).is_err());
+        let recovery = recover_document(b"pw", &crashed).unwrap();
+        // The uncommitted segment is not surfaced as text.
+        assert_eq!(recovery.document.text, "one");
+        assert_eq!(recovery.document.commits, 1);
+        assert_eq!(recovery.discarded, records[2].byte_len() + partial.len() / 2);
+    }
+
+    #[test]
+    fn recovery_reports_zero_for_an_intact_file() {
+        let bytes = append_document(b"pw", &write_document(b"pw", "a").unwrap(), "b").unwrap();
+        let recovery = recover_document(b"pw", &bytes).unwrap();
+        assert_eq!(recovery.discarded, 0);
+        assert_eq!(recovery.document.text, "ab");
+        assert_eq!(recovery.document.commits, 2);
+    }
+
+    #[test]
+    fn recovery_fails_when_no_commit_verified() {
+        // Header-only and corrupt-first-record files have nothing to fall back
+        // to, so recovery must not invent a document.
+        let bytes = write_document(b"pw", "body").unwrap();
+        let (_, header_len) = Header::parse(&bytes).unwrap();
+        assert!(recover_document(b"pw", &bytes[..header_len]).is_err());
+        let mut broken = bytes.clone();
+        // Corrupt the first record's AEAD: nothing verifies, so no fallback.
+        broken[header_len + size::RECORD_FRAME_LEN + 1] ^= 0xFF;
+        assert!(matches!(
+            recover_document(b"pw", &broken).unwrap_err(),
+            FormatError::RecordAuthFailed
+        ));
+        // A non-.wavefunction input is still a hard error.
+        assert_eq!(
+            recover_document(b"pw", b"not a document").unwrap_err(),
+            FormatError::TruncatedHeader
+        );
+        assert_eq!(
+            recover_document(b"nope", &bytes).unwrap_err(),
+            FormatError::RecordAuthFailed
         );
     }
 
