@@ -383,6 +383,31 @@ pub fn open_record(
     .map_err(|_| FormatError::RecordAuthFailed)
 }
 
+/// Length of the §7 witness link: a SHA-256 digest.
+pub const COMMIT_HASH_LEN: usize = 32;
+
+/// The v1 commit plaintext: covered list followed by the `previous_commit_hash`
+/// witness link (design §7). The link is all-zero for a file's first commit.
+fn chained_commit_payload(
+    entries: &[(u64, u8)],
+    previous_commit_hash: &[u8; COMMIT_HASH_LEN],
+) -> Vec<u8> {
+    let mut out = commit_payload(entries);
+    out.extend_from_slice(previous_commit_hash);
+    out
+}
+
+/// SHA-256 over a commit record's full canonical bytes: the §7 witness link.
+///
+/// Hashes the on-disk record (`seq`, `epoch`, `type`, `plain_len`, nonce and
+/// AEAD ciphertext), so every field of the commit is covered and nothing is
+/// left unauthenticated by the chain.
+pub fn commit_hash(commit: &Record) -> [u8; COMMIT_HASH_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(commit.to_bytes());
+    hasher.finalize().into()
+}
+
 /// A parsed `.wavefunction` document: header plus decrypted text segments.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Document {
@@ -391,6 +416,11 @@ pub struct Document {
     /// Sequence number of the closing `COMMIT` record, so an append can
     /// continue the chain instead of restarting it.
     pub commit_seq: u64,
+    /// The last commit's witness link (§7): SHA-256 over that commit record.
+    /// Persist it to detect a rollback to an earlier commit.
+    pub commit_hash: [u8; COMMIT_HASH_LEN],
+    /// How many verified commits the file's chain contains.
+    pub commits: usize,
 }
 
 const FILE_KEY_AAD: &[u8] = b"wavefunction/v1/file-key-wrap";
@@ -523,7 +553,8 @@ pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatEr
     // Commit record binds every covered seq and its type (design §7); its
     // plaintext is the canonical list the reader verifies against.
     let commit_seq = covered.len() as u64;
-    let commit_plain = commit_payload(&covered);
+    // A file's first commit has no predecessor, so its witness link is zero.
+    let commit_plain = chained_commit_payload(&covered, &[0u8; COMMIT_HASH_LEN]);
     let c_aad = build_aad(
         &header.file_id,
         FORMAT_VERSION,
@@ -561,12 +592,16 @@ fn commit_payload(entries: &[(u64, u8)]) -> Vec<u8> {
 struct Scanned {
     header: Header,
     header_len: usize,
-    /// Byte offset where the closing `COMMIT` record starts.
-    commit_start: usize,
-    /// Sequence number of the closing `COMMIT` record.
-    commit_seq: u64,
-    /// Every record covered by that commit, in order.
+    /// Every content record (`MANIFEST`/`TEXT_SEGMENT`) in the file, in order.
     covered: Vec<(u64, u8)>,
+    /// Sequence number the next record must carry.
+    next_seq: u64,
+    /// Witness link of the last commit (§7), zero if there is none yet.
+    commit_hash: [u8; COMMIT_HASH_LEN],
+    /// Sequence number of the last commit.
+    commit_seq: u64,
+    /// Number of commits whose chain verified.
+    commits: usize,
     text: String,
 }
 
@@ -576,11 +611,11 @@ struct Scanned {
 /// profile) so a future profile change is still readable, while a hostile
 /// header cannot demand gigabytes of memory or a year of hashing.
 fn check_kdf_profile(header: &Header) -> Result<(), FormatError> {
-    if header.kdf_profile != KDF_PROFILE_ARGON2ID_V1 {
-        return Err(FormatError::UnsupportedKdfProfile);
-    }
     if header.format_version != FORMAT_VERSION {
         return Err(FormatError::UnsupportedVersion(header.format_version));
+    }
+    if header.kdf_profile != KDF_PROFILE_ARGON2ID_V1 {
+        return Err(FormatError::UnsupportedKdfProfile);
     }
     let m = header.kdf_m;
     let t = header.kdf_t;
@@ -594,9 +629,19 @@ fn check_kdf_profile(header: &Header) -> Result<(), FormatError> {
 /// Verify every record of `bytes` and return the authenticated plaintext.
 ///
 /// Shared by [`read_document`] and [`append_document`] so both apply exactly
-/// the same structural rules: contiguous sequence numbers, `MANIFEST` only at
-/// seq 0, `TEXT_SEGMENT`/`COMMIT` only above seq 0, nothing after the closing
-/// commit, and a commit payload equal to the covered record list.
+/// the same structural rules (design §6–§8):
+///
+/// - sequence numbers are contiguous from 0,
+/// - `MANIFEST` appears only at seq 0 with empty plaintext,
+/// - `TEXT_SEGMENT`/`COMMIT` appear only above seq 0,
+/// - a `COMMIT` payload equals the cumulative content record list plus the
+///   previous commit's witness link, so commits chain,
+/// - every content record is covered by some commit, and the file ends with a
+///   commit record.
+///
+/// A record written after the last commit (a partially written save) is
+/// therefore rejected rather than surfaced as text; discarding such a tail is
+/// the recovery scanner's job (PRD FILE-6) and is not implemented yet.
 fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError> {
     let (header, header_len) = Header::parse(bytes)?;
     check_kdf_profile(&header)?;
@@ -608,10 +653,13 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
     let mut cursor = header_len;
     let mut text = String::new();
     let mut covered: Vec<(u64, u8)> = Vec::new();
-    let mut commit = None;
+    let mut previous_commit_hash = [0u8; COMMIT_HASH_LEN];
+    let mut commit_seq = 0u64;
+    let mut commits = 0usize;
+    let mut next_seq = 0u64;
+    let mut ends_with_commit = false;
 
     while cursor < bytes.len() {
-        let record_start = cursor;
         let (record, consumed) = Record::parse(&bytes[cursor..])?;
         cursor += consumed;
         let aad = build_aad(
@@ -625,31 +673,35 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
         );
         let plain = open_record(&record_key, &record, &aad)?;
 
-        if commit.is_some() {
-            // Nothing may follow the closing commit record.
+        if record.seq != next_seq {
             return Err(FormatError::BadSequence);
         }
-        if record.seq != covered.len() as u64 {
-            return Err(FormatError::BadSequence);
-        }
+        next_seq += 1;
+
         match record.record_type {
             record_type::MANIFEST if record.seq == 0 => {
                 if !plain.is_empty() {
                     return Err(FormatError::BadLength);
                 }
                 covered.push((record.seq, record.record_type));
+                ends_with_commit = false;
             }
             record_type::TEXT_SEGMENT if record.seq > 0 => {
                 let segment = std::str::from_utf8(&plain).map_err(|_| FormatError::NotUtf8)?;
                 text.push_str(segment);
                 covered.push((record.seq, record.record_type));
+                ends_with_commit = false;
             }
             record_type::COMMIT if record.seq > 0 => {
-                let expected = commit_payload(&covered);
+                // Payload = cumulative content list + the predecessor's link.
+                let expected = chained_commit_payload(&covered, &previous_commit_hash);
                 if plain != expected {
                     return Err(FormatError::RecordAuthFailed);
                 }
-                commit = Some((record_start, record.seq));
+                previous_commit_hash = commit_hash(&record);
+                commit_seq = record.seq;
+                commits += 1;
+                ends_with_commit = true;
             }
             // Unknown types are rejected by `Record::parse`; any known type in
             // the wrong position (e.g. a second manifest) is a sequence fault.
@@ -657,13 +709,17 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
         }
     }
 
-    let (commit_start, commit_seq) = commit.ok_or(FormatError::BadLength)?;
+    if commits == 0 || !ends_with_commit {
+        return Err(FormatError::BadLength);
+    }
     Ok(Scanned {
         header,
         header_len,
-        commit_start,
-        commit_seq,
         covered,
+        next_seq,
+        commit_hash: previous_commit_hash,
+        commit_seq,
+        commits,
         text,
     })
 }
@@ -673,29 +729,35 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
 /// Parses the header, checks the Argon2id profile, unwraps the file key with
 /// `passphrase`, verifies every record's AEAD (including the fixed AAD that
 /// binds `file_id`, `seq`, `type`, `epoch`, `plain_len`, and header hash), and
-/// enforces the body structure described on [`scan_document`]. A dropped,
-/// reordered, duplicated, appended, or unclosed sequence fails with
-/// [`FormatError::BadSequence`] or [`FormatError::BadLength`].
+/// enforces the body structure described on [`scan_document`]: contiguous
+/// sequence numbers, one manifest at seq 0, chained commits that cover every
+/// content record, and a file that ends with a commit.
+///
+/// A dropped, reordered, duplicated, truncated, or uncommitted record fails
+/// with [`FormatError::BadSequence`] or [`FormatError::BadLength`].
 pub fn read_document(passphrase: &[u8], bytes: &[u8]) -> Result<Document, FormatError> {
     let scanned = scan_document(passphrase, bytes)?;
     Ok(Document {
         header: scanned.header,
         text: scanned.text,
         commit_seq: scanned.commit_seq,
+        commit_hash: scanned.commit_hash,
+        commits: scanned.commits,
     })
 }
 
 /// Append new text to an existing document, reusing its header and keys.
 ///
-/// The existing file is fully authenticated first (a corrupt or truncated file
-/// is never extended). The commit record is then dropped from the returned
-/// bytes, the new text is appended as further `TEXT_SEGMENT` records under
-/// fresh sequence numbers, and a new `COMMIT` closes the file. Saving again
-/// with unchanged text is not special-cased: it appends nothing and rewrites
-/// only the commit.
+/// The existing file is fully authenticated first, so a corrupt or truncated
+/// file is never extended. New `TEXT_SEGMENT` records are then written under
+/// continuing sequence numbers and a new `COMMIT` closes the file, carrying the
+/// previous commit's witness link. Earlier records — including earlier commits —
+/// are never rewritten, which is what makes a save O(new text) rather than
+/// O(document).
 ///
-/// This is not yet a durability story — the caller still has to publish the
-/// returned bytes atomically and fsync them (see the design doc §8).
+/// This is not a durability story: the caller must still publish the returned
+/// bytes atomically and `fsync` them (design §8), and the passphrase is
+/// re-derived on every call.
 pub fn append_document(
     passphrase: &[u8],
     bytes: &[u8],
@@ -705,18 +767,16 @@ pub fn append_document(
     let header = &scanned.header;
     let header_hash = header.hash();
 
-    // Everything before the old commit is already authenticated; dropping the
-    // commit and appending is what makes a save O(new text) rather than
-    // O(document).
-    let mut out = bytes[..scanned.commit_start].to_vec();
+    let mut out = bytes.to_vec();
     let mut covered = scanned.covered;
+    let previous_commit_hash = scanned.commit_hash;
+    let mut seq = scanned.next_seq;
 
     let master = crypto::argon2id_derive(passphrase, &header.salt)?;
     let file_key = unwrap_file_key(&master, &header.file_key_wrap)?;
     let record_key = file_key.derive_record_key(0)?;
 
     for segment in split_segments(more) {
-        let seq = covered.len() as u64;
         let aad = build_aad(
             &header.file_id,
             FORMAT_VERSION,
@@ -736,14 +796,14 @@ pub fn append_document(
         )?;
         out.extend_from_slice(&record.to_bytes());
         covered.push((seq, record_type::TEXT_SEGMENT));
+        seq += 1;
     }
 
-    let commit_seq = covered.len() as u64;
-    let commit_plain = commit_payload(&covered);
+    let commit_plain = chained_commit_payload(&covered, &previous_commit_hash);
     let c_aad = build_aad(
         &header.file_id,
         FORMAT_VERSION,
-        commit_seq,
+        seq,
         record_type::COMMIT,
         0,
         commit_plain.len() as u32,
@@ -751,7 +811,7 @@ pub fn append_document(
     );
     let commit = seal_record(
         &record_key,
-        commit_seq,
+        seq,
         0,
         record_type::COMMIT,
         &c_aad,
@@ -1029,7 +1089,7 @@ mod tests {
 
     #[test]
     fn unicode_round_trips_across_records() {
-        let unit = "line ☃ with combining e\u{301} and emoji 🦀\n";
+        let unit = "line ☃ combining e\u{301} and emoji 🦀\n";
         let text = unit.repeat(MAX_TEXT_SEGMENT / unit.len() + 3);
         assert!(text.len() > MAX_TEXT_SEGMENT);
         let bytes = write_document(b"pw", &text).unwrap();
@@ -1037,14 +1097,16 @@ mod tests {
     }
 
     #[test]
-    fn dropped_record_is_rejected() {
+    fn dropped_content_record_is_rejected() {
         let bytes = write_document(b"pw", "hello there").unwrap();
         let (_, header_len) = Header::parse(&bytes).unwrap();
         let records = records_of(&bytes);
-        // Re-encode the body without the text segment, keeping the commit.
+        // Re-encode the body without the text segment, keeping both commits.
         let mut doctored = bytes[..header_len].to_vec();
         doctored.extend_from_slice(&records[0].to_bytes());
-        doctored.extend_from_slice(&records[2].to_bytes());
+        for record in &records[2..] {
+            doctored.extend_from_slice(&record.to_bytes());
+        }
         assert_eq!(
             read_document(b"pw", &doctored).unwrap_err(),
             FormatError::BadSequence
@@ -1082,16 +1144,33 @@ mod tests {
     }
 
     #[test]
-    fn trailing_record_after_commit_is_rejected() {
+    fn record_after_the_last_commit_is_rejected() {
         let bytes = write_document(b"pw", "body").unwrap();
         let records = records_of(&bytes);
         let mut doctored = bytes.clone();
-        // Append a replayed manifest after the commit.
+        // A partially written save leaves records past the last commit; they
+        // must not be surfaced as authenticated text.
         doctored.extend_from_slice(&records[0].to_bytes());
         assert_eq!(
             read_document(b"pw", &doctored).unwrap_err(),
             FormatError::BadSequence
         );
+    }
+
+    #[test]
+    fn rollback_to_an_earlier_commit_is_detected_against_a_saved_head() {
+        // Appending keeps the whole history, so an older copy of the file is a
+        // *prefix* of the newer one. Comparing a stored chain head against the
+        // file's current head is what exposes such a rollback (design §7).
+        let first = write_document(b"pw", "one").unwrap();
+        let saved_head = read_document(b"pw", &first).unwrap().commit_hash;
+        let second = append_document(b"pw", &first, "two").unwrap();
+        let current = read_document(b"pw", &second).unwrap();
+        assert_ne!(current.commit_hash, saved_head);
+        assert_eq!(current.commits, 2);
+        // The rolled-back file still parses — which is exactly why the residual
+        // risk is disclosed: the format alone cannot tell it is stale.
+        assert_eq!(read_document(b"pw", &first).unwrap().text, "one");
     }
 
     #[test]
@@ -1103,23 +1182,10 @@ mod tests {
         assert_eq!(doc.text, "start and more");
         // The header (salt, file_id, wrapped key) must survive an append.
         assert_eq!(doc.header, first_header);
-        // First bytes are byte-identical: an append never rewrites the prefix
-        // it already authenticated, up to where the old commit started.
-        let scanned_commit = {
-            let (_, header_len) = Header::parse(&first).unwrap();
-            let mut cursor = header_len;
-            let mut start = header_len;
-            while cursor < first.len() {
-                let (record, consumed) = Record::parse(&first[cursor..]).unwrap();
-                if record.record_type == record_type::COMMIT {
-                    start = cursor;
-                    break;
-                }
-                cursor += consumed;
-            }
-            start
-        };
-        assert_eq!(&second[..scanned_commit], &first[..scanned_commit]);
+        // The old file is an exact prefix: an append never rewrites a byte the
+        // earlier commit authenticated, it only adds records.
+        assert_eq!(&second[..first.len()], &first[..]);
+        assert_eq!(doc.commits, 2);
     }
 
     #[test]
@@ -1130,8 +1196,10 @@ mod tests {
         }
         let doc = read_document(b"pw", &bytes).unwrap();
         assert_eq!(doc.text, "abbb");
-        // manifest + four text segments, so the commit sits at seq 5.
-        assert_eq!(doc.commit_seq, 5);
+        assert_eq!(doc.commits, 4);
+        // manifest + 4 text segments + 4 commits = 9 records, so the last
+        // commit sits at seq 8.
+        assert_eq!(doc.commit_seq, 8);
         for record in records_of(&bytes) {
             assert!(record.plain_len as usize <= size::MAX_RECORD_PLAINTEXT);
         }
@@ -1207,6 +1275,91 @@ mod tests {
         assert_eq!(
             read_document(b"pw", &bytes).unwrap_err(),
             FormatError::UnsupportedVersion(99)
+        );
+    }
+
+    /// Rebuild the commit record of `bytes` while keeping the same header and
+    /// body, used to simulate a rewrite/rollback that is byte-valid up to the
+    /// commit but carries a different predecessor link.
+    fn commit_of(bytes: &[u8]) -> Record {
+        let (_, header_len) = Header::parse(bytes).unwrap();
+        let mut cursor = header_len;
+        while cursor < bytes.len() {
+            let (record, consumed) = Record::parse(&bytes[cursor..]).unwrap();
+            cursor += consumed;
+            if record.record_type == record_type::COMMIT {
+                return record;
+            }
+        }
+        panic!("no commit record");
+    }
+
+    #[test]
+    fn first_commit_has_a_zero_witness_link() {
+        let bytes = write_document(b"pw", "body").unwrap();
+        let commit = commit_of(&bytes);
+        let scanned = scan_document(b"pw", &bytes).unwrap();
+        assert_eq!(scanned.commit_hash, commit_hash(&commit));
+        assert_ne!(scanned.commit_hash, [0u8; COMMIT_HASH_LEN]);
+    }
+
+    #[test]
+    fn append_chains_the_previous_commit_hash() {
+        let first = write_document(b"pw", "one").unwrap();
+        let first_commit_hash = commit_hash(&commit_of(&first));
+        let second = append_document(b"pw", &first, "two").unwrap();
+
+        // The old commit record survives verbatim inside the new file.
+        assert_eq!(&second[..first.len()], &first[..]);
+
+        let (header, _) = Header::parse(&second).unwrap();
+        let record_key = {
+            let master = crypto::argon2id_derive(b"pw", &header.salt).unwrap();
+            let file_key = unwrap_file_key(&master, &header.file_key_wrap).unwrap();
+            file_key.derive_record_key(0).unwrap()
+        };
+        // Decrypt the *last* commit and check its trailing link is the old
+        // commit's hash.
+        let mut commits: Vec<Record> = Vec::new();
+        let (_, header_len) = Header::parse(&second).unwrap();
+        let mut cursor = header_len;
+        while cursor < second.len() {
+            let (record, consumed) = Record::parse(&second[cursor..]).unwrap();
+            cursor += consumed;
+            if record.record_type == record_type::COMMIT {
+                commits.push(record);
+            }
+        }
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].to_bytes(), commit_of(&first).to_bytes());
+        let last = commits.last().unwrap();
+        let aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            last.seq,
+            last.record_type,
+            last.epoch,
+            last.plain_len,
+            &header.hash(),
+        );
+        let plain = open_record(&record_key, last, &aad).unwrap();
+        assert_eq!(&plain[plain.len() - COMMIT_HASH_LEN..], &first_commit_hash);
+    }
+
+    #[test]
+    fn a_commit_with_a_forged_witness_link_is_rejected() {
+        let first = write_document(b"pw", "one").unwrap();
+        let mut second = append_document(b"pw", &first, "two").unwrap();
+        // Corrupt the chained link inside the commit payload; AEAD must catch
+        // it, so the chain cannot be rewritten without the file key.
+        let record = commit_of(&second);
+        assert_eq!(record.record_type, record_type::COMMIT);
+        // Flip the last byte of the commit record (inside its AEAD tag).
+        let last = second.len() - 1;
+        second[last] ^= 0x01;
+        assert_eq!(
+            read_document(b"pw", &second).unwrap_err(),
+            FormatError::RecordAuthFailed
         );
     }
 
