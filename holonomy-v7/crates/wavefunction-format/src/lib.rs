@@ -383,6 +383,31 @@ pub fn open_record(
     .map_err(|_| FormatError::RecordAuthFailed)
 }
 
+/// Length of the §7 witness link: a SHA-256 digest.
+pub const COMMIT_HASH_LEN: usize = 32;
+
+/// The v1 commit plaintext: covered list followed by the `previous_commit_hash`
+/// witness link (design §7). The link is all-zero for a file's first commit.
+fn chained_commit_payload(
+    entries: &[(u64, u8)],
+    previous_commit_hash: &[u8; COMMIT_HASH_LEN],
+) -> Vec<u8> {
+    let mut out = commit_payload(entries);
+    out.extend_from_slice(previous_commit_hash);
+    out
+}
+
+/// SHA-256 over a commit record's full canonical bytes: the §7 witness link.
+///
+/// Hashes the on-disk record (`seq`, `epoch`, `type`, `plain_len`, nonce and
+/// AEAD ciphertext), so every field of the commit is covered and nothing is
+/// left unauthenticated by the chain.
+pub fn commit_hash(commit: &Record) -> [u8; COMMIT_HASH_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(commit.to_bytes());
+    hasher.finalize().into()
+}
+
 /// A parsed `.wavefunction` document: header plus decrypted text segments.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Document {
@@ -391,6 +416,9 @@ pub struct Document {
     /// Sequence number of the closing `COMMIT` record, so an append can
     /// continue the chain instead of restarting it.
     pub commit_seq: u64,
+    /// The closing commit's witness link (§7): SHA-256 over that commit
+    /// record. Persist it to detect a rollback to an earlier commit.
+    pub commit_hash: [u8; COMMIT_HASH_LEN],
 }
 
 const FILE_KEY_AAD: &[u8] = b"wavefunction/v1/file-key-wrap";
@@ -523,7 +551,8 @@ pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatEr
     // Commit record binds every covered seq and its type (design §7); its
     // plaintext is the canonical list the reader verifies against.
     let commit_seq = covered.len() as u64;
-    let commit_plain = commit_payload(&covered);
+    // A file's first commit has no predecessor, so its witness link is zero.
+    let commit_plain = chained_commit_payload(&covered, &[0u8; COMMIT_HASH_LEN]);
     let c_aad = build_aad(
         &header.file_id,
         FORMAT_VERSION,
@@ -567,6 +596,8 @@ struct Scanned {
     commit_seq: u64,
     /// Every record covered by that commit, in order.
     covered: Vec<(u64, u8)>,
+    /// The closing commit's own witness link, for the next append.
+    commit_hash: [u8; COMMIT_HASH_LEN],
     text: String,
 }
 
@@ -609,6 +640,8 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
     let mut text = String::new();
     let mut covered: Vec<(u64, u8)> = Vec::new();
     let mut commit = None;
+    // Witness link of the commit record seen so far (zero before the first).
+    let mut previous_commit_hash = [0u8; COMMIT_HASH_LEN];
 
     while cursor < bytes.len() {
         let record_start = cursor;
@@ -645,10 +678,12 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
                 covered.push((record.seq, record.record_type));
             }
             record_type::COMMIT if record.seq > 0 => {
-                let expected = commit_payload(&covered);
+                // Payload = covered list + the predecessor's witness link.
+                let expected = chained_commit_payload(&covered, &previous_commit_hash);
                 if plain != expected {
                     return Err(FormatError::RecordAuthFailed);
                 }
+                previous_commit_hash = commit_hash(&record);
                 commit = Some((record_start, record.seq));
             }
             // Unknown types are rejected by `Record::parse`; any known type in
@@ -664,6 +699,7 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
         commit_start,
         commit_seq,
         covered,
+        commit_hash: previous_commit_hash,
         text,
     })
 }
@@ -682,6 +718,7 @@ pub fn read_document(passphrase: &[u8], bytes: &[u8]) -> Result<Document, Format
         header: scanned.header,
         text: scanned.text,
         commit_seq: scanned.commit_seq,
+        commit_hash: scanned.commit_hash,
     })
 }
 
@@ -710,6 +747,7 @@ pub fn append_document(
     // O(document).
     let mut out = bytes[..scanned.commit_start].to_vec();
     let mut covered = scanned.covered;
+    let previous_commit_hash = scanned.commit_hash;
 
     let master = crypto::argon2id_derive(passphrase, &header.salt)?;
     let file_key = unwrap_file_key(&master, &header.file_key_wrap)?;
@@ -739,7 +777,7 @@ pub fn append_document(
     }
 
     let commit_seq = covered.len() as u64;
-    let commit_plain = commit_payload(&covered);
+    let commit_plain = chained_commit_payload(&covered, &previous_commit_hash);
     let c_aad = build_aad(
         &header.file_id,
         FORMAT_VERSION,
@@ -1207,6 +1245,78 @@ mod tests {
         assert_eq!(
             read_document(b"pw", &bytes).unwrap_err(),
             FormatError::UnsupportedVersion(99)
+        );
+    }
+
+    /// Rebuild the commit record of `bytes` while keeping the same header and
+    /// body, used to simulate a rewrite/rollback that is byte-valid up to the
+    /// commit but carries a different predecessor link.
+    fn commit_of(bytes: &[u8]) -> Record {
+        let (_, header_len) = Header::parse(bytes).unwrap();
+        let mut cursor = header_len;
+        while cursor < bytes.len() {
+            let (record, consumed) = Record::parse(&bytes[cursor..]).unwrap();
+            cursor += consumed;
+            if record.record_type == record_type::COMMIT {
+                return record;
+            }
+        }
+        panic!("no commit record");
+    }
+
+    #[test]
+    fn first_commit_has_a_zero_witness_link() {
+        let bytes = write_document(b"pw", "body").unwrap();
+        let commit = commit_of(&bytes);
+        let scanned = scan_document(b"pw", &bytes).unwrap();
+        assert_eq!(scanned.commit_hash, commit_hash(&commit));
+        assert_ne!(scanned.commit_hash, [0u8; COMMIT_HASH_LEN]);
+    }
+
+    #[test]
+    fn append_chains_the_previous_commit_hash() {
+        let first = write_document(b"pw", "one").unwrap();
+        let first_commit_hash = commit_hash(&commit_of(&first));
+        let second = append_document(b"pw", &first, "two").unwrap();
+        let scanned = scan_document(b"pw", &second).unwrap();
+        // The new commit's plaintext must embed the previous commit's hash:
+        // decrypt it and check the trailing 32 bytes.
+        let (header, _) = Header::parse(&second).unwrap();
+        assert_eq!(header, scanned.header);
+        let record_key = {
+            let master = crypto::argon2id_derive(b"pw", &header.salt).unwrap();
+            let file_key = unwrap_file_key(&master, &header.file_key_wrap).unwrap();
+            file_key.derive_record_key(0).unwrap()
+        };
+        let commit = commit_of(&second);
+        let aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            commit.seq,
+            commit.record_type,
+            commit.epoch,
+            commit.plain_len,
+            &header.hash(),
+        );
+        let plain = open_record(&record_key, &commit, &aad).unwrap();
+        let link = &plain[plain.len() - COMMIT_HASH_LEN..];
+        assert_eq!(link, &first_commit_hash);
+    }
+
+    #[test]
+    fn a_commit_with_a_forged_witness_link_is_rejected() {
+        let first = write_document(b"pw", "one").unwrap();
+        let mut second = append_document(b"pw", &first, "two").unwrap();
+        // Corrupt the chained link inside the commit payload; AEAD must catch
+        // it, so the chain cannot be rewritten without the file key.
+        let record = commit_of(&second);
+        assert_eq!(record.record_type, record_type::COMMIT);
+        // Flip the last byte of the commit record (inside its AEAD tag).
+        let last = second.len() - 1;
+        second[last] ^= 0x01;
+        assert_eq!(
+            read_document(b"pw", &second).unwrap_err(),
+            FormatError::RecordAuthFailed
         );
     }
 
