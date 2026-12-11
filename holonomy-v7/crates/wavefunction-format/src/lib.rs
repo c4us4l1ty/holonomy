@@ -46,6 +46,8 @@ pub enum FormatError {
     RecordAuthFailed,
     /// The header is truncated or malformed.
     TruncatedHeader,
+    /// The header's reserved `flags` field is not zero (§5).
+    UnsupportedFlags,
     /// The ciphertext payload is not a valid UTF-8 document after decryption.
     NotUtf8,
     /// A committed record is missing, reordered, or duplicated.
@@ -73,6 +75,7 @@ impl std::fmt::Display for FormatError {
             FormatError::BadAad => write!(f, "invalid AEAD associated data"),
             FormatError::RecordAuthFailed => write!(f, "record authentication failed"),
             FormatError::TruncatedHeader => write!(f, "truncated or malformed header"),
+            FormatError::UnsupportedFlags => write!(f, "header carries unsupported flags"),
             FormatError::NotUtf8 => write!(f, "decrypted document is not valid UTF-8"),
             FormatError::BadSequence => write!(f, "record sequence is incomplete or reordered"),
             FormatError::UnsupportedKdfProfile => {
@@ -181,6 +184,12 @@ impl Header {
         ]);
         let mut salt = [0u8; size::SALT_LEN];
         salt.copy_from_slice(&bytes[header_offsets::SALT..header_offsets::SALT + size::SALT_LEN]);
+        // `flags` is reserved and MUST be zero (§5); a non-zero value means a
+        // writer this build does not understand, so refuse rather than carry an
+        // authenticated field nothing validates.
+        if bytes[header_offsets::FLAGS..header_offsets::FLAGS + 4] != [0u8; 4] {
+            return Err(FormatError::UnsupportedFlags);
+        }
         let header_len = u32::from_le_bytes(
             bytes[header_offsets::HEADER_LEN..header_offsets::HEADER_LEN + 4]
                 .try_into()
@@ -406,9 +415,31 @@ fn chained_commit_payload(
     entries: &[(u64, u8)],
     previous_commit_hash: &[u8; COMMIT_HASH_LEN],
 ) -> Vec<u8> {
+    debug_assert!(
+        entries.len() <= MAX_COMMITTED_RECORDS,
+        "commit entry count exceeds the u16 count field"
+    );
     let mut out = commit_payload(entries);
     out.extend_from_slice(previous_commit_hash);
     out
+}
+
+/// Whether `payload`'s declared entry count is both the one `covered` implies
+/// and arithmetically consistent with the payload's own length.
+///
+/// The exact bytes are compared separately; this is the cheap pre-check that
+/// makes the comparison bounded by what the record actually contains.
+fn commit_count_matches(payload: &[u8], covered: usize) -> bool {
+    const COUNT_LEN: usize = 2;
+    const ENTRY_LEN: usize = 9;
+    if payload.len() < COUNT_LEN + COMMIT_HASH_LEN {
+        return false;
+    }
+    let declared = u16::from_le_bytes([payload[0], payload[1]]) as usize;
+    if declared != covered || declared > MAX_COMMITTED_RECORDS {
+        return false;
+    }
+    payload.len() == COUNT_LEN + declared * ENTRY_LEN + COMMIT_HASH_LEN
 }
 
 /// SHA-256 over a commit record's full canonical bytes: the §7 witness link.
@@ -595,6 +626,11 @@ pub fn write_document(passphrase: &[u8], text: &str) -> Result<Vec<u8>, FormatEr
 
     Ok(out)
 }
+
+/// Most records a single commit payload can name: `count` is a `u16`, so a
+/// file may never hold more than this many content records. Bound here so the
+/// reader and writer can never disagree about what a valid payload looks like.
+pub const MAX_COMMITTED_RECORDS: usize = u16::MAX as usize;
 
 /// Canonical commit payload: `count(u16)` then `seq(u64) type(u8)` per record.
 fn commit_payload(entries: &[(u64, u8)]) -> Vec<u8> {
@@ -844,6 +880,15 @@ fn scan_with_key(
             }
             record_type::COMMIT if record.seq > 0 => {
                 // Payload = cumulative content list + the predecessor's link.
+                // Check the declared count against the payload's own length
+                // *before* building the expected bytes: a count of 65535 in a
+                // tiny payload would otherwise make one 105-byte record allocate
+                // and compare ~655 KB, which is an amplification any local writer
+                // could use to stall a reader.
+                if !commit_count_matches(&plain, covered.len()) {
+                    fault = Some(FormatError::RecordAuthFailed);
+                    break 'records;
+                }
                 let expected = chained_commit_payload(&covered, &previous_commit_hash);
                 if plain != expected {
                     fault = Some(FormatError::RecordAuthFailed);
@@ -2540,6 +2585,105 @@ mod tests {
         assert!(text.contains("Session"));
         assert!(text.contains("text_len"));
         assert!(!text.contains("file_key"));
+    }
+
+    #[test]
+    fn a_commit_claiming_more_records_than_it_carries_is_rejected() {
+        // A commit whose count field says 65535 but whose payload is one entry
+        // long must not be expanded into a ~655 KB comparison.
+        let bytes = write_document(b"pw", "body").unwrap();
+        let (header, header_len) = Header::parse(&bytes).unwrap();
+        let master = crypto::argon2id_derive(b"pw", &header.salt).unwrap();
+        let file_key = unwrap_file_key(&master, &header.file_key_wrap).unwrap();
+        let key = file_key.derive_record_key(0).unwrap();
+
+        let records = records_of(&bytes);
+        let commit = records.last().unwrap();
+        // A well-formed-looking payload: claimed count 0xFFFF, 9 bytes of entry,
+        // then the zero witness link.
+        let mut forged_plain = Vec::new();
+        forged_plain.extend_from_slice(&u16::MAX.to_le_bytes());
+        forged_plain.extend_from_slice(&0u64.to_le_bytes());
+        forged_plain.push(record_type::TEXT_SEGMENT);
+        forged_plain.extend_from_slice(&[0u8; COMMIT_HASH_LEN]);
+        let aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            commit.seq,
+            record_type::COMMIT,
+            commit.epoch,
+            forged_plain.len() as u32,
+            &header.hash(),
+        );
+        let forged = seal_record(
+            &key,
+            commit.seq,
+            0,
+            record_type::COMMIT,
+            &aad,
+            &forged_plain,
+        )
+        .unwrap();
+
+        let mut doctored = bytes[..header_len].to_vec();
+        for record in &records[..records.len() - 1] {
+            doctored.extend_from_slice(&record.to_bytes());
+        }
+        doctored.extend_from_slice(&forged.to_bytes());
+        assert_eq!(
+            read_document(b"pw", &doctored).unwrap_err(),
+            FormatError::RecordAuthFailed
+        );
+    }
+
+    #[test]
+    fn commit_count_matches_rejects_impossible_counts() {
+        // Consistent: two entries.
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&2u16.to_le_bytes());
+        payload.extend_from_slice(&[0u8; 9 * 2]);
+        payload.extend_from_slice(&[0u8; COMMIT_HASH_LEN]);
+        assert!(commit_count_matches(&payload, 2));
+        // Count disagrees with what the chain has covered.
+        assert!(!commit_count_matches(&payload, 1));
+        // Count disagrees with the payload's own length.
+        assert!(!commit_count_matches(&payload[..payload.len() - 1], 2));
+        // Declared count that could never fit in any bounded record.
+        let mut huge = Vec::new();
+        huge.extend_from_slice(&u16::MAX.to_le_bytes());
+        huge.extend_from_slice(&[0u8; 9 + COMMIT_HASH_LEN]);
+        assert!(!commit_count_matches(&huge, u16::MAX as usize));
+        // Too short to even hold a count and a link.
+        assert!(!commit_count_matches(&[0u8; 4], 0));
+    }
+
+    #[test]
+    fn a_header_with_nonzero_flags_is_rejected() {
+        let mut bytes = write_document(b"pw", "body").unwrap();
+        // `flags` is reserved and must be zero; a set bit means a writer this
+        // build does not understand.
+        bytes[header_offsets::FLAGS] = 0b1;
+        assert_eq!(
+            Header::parse(&bytes).unwrap_err(),
+            FormatError::UnsupportedFlags
+        );
+        assert_eq!(
+            read_document(b"pw", &bytes).unwrap_err(),
+            FormatError::UnsupportedFlags
+        );
+    }
+
+    #[test]
+    fn committed_record_limit_is_the_u16_count_bound() {
+        // Guard the invariant the count field implies, so a future change to the
+        // count width cannot silently reintroduce truncation.
+        assert_eq!(MAX_COMMITTED_RECORDS, 65_535);
+        let entries: Vec<(u64, u8)> = (0..MAX_COMMITTED_RECORDS)
+            .map(|index| (index as u64, record_type::TEXT_SEGMENT))
+            .collect();
+        let payload = commit_payload(&entries);
+        // Exactly the maximum, and the count round-trips rather than truncating.
+        assert!(commit_count_matches(&payload, MAX_COMMITTED_RECORDS));
     }
 
     #[test]
