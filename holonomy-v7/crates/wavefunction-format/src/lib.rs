@@ -689,16 +689,12 @@ mod tests {
             11,
             &header.hash(),
         );
-        let record = seal_record(
-            &key,
-            0,
-            0,
-            record_type::TEXT_SEGMENT,
-            &aad,
-            b"hello world",
-        )
-        .unwrap();
-        assert_eq!(record.byte_len(), size::RECORD_FRAME_LEN + 11 + size::AEAD_TAG_LEN);
+        let record =
+            seal_record(&key, 0, 0, record_type::TEXT_SEGMENT, &aad, b"hello world").unwrap();
+        assert_eq!(
+            record.byte_len(),
+            size::RECORD_FRAME_LEN + 11 + size::AEAD_TAG_LEN
+        );
 
         let bytes = record.to_bytes();
         let (parsed, consumed) = Record::parse(&bytes).unwrap();
