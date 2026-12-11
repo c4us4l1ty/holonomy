@@ -37,7 +37,18 @@ pub enum FormatError {
     /// The file does not begin with the magic bytes.
     BadMagic,
     /// The format version is not understood by this build.
-    UnsupportedVersion(u16),
+    ///
+    /// `newer` distinguishes "written by a later build" (1) from "older than
+    /// this build supports" (0). The distinction matters: a newer file must be
+    /// left untouched, while an older one may be migratable (design §9).
+    UnsupportedVersion {
+        /// The version found in the header.
+        version: u16,
+        /// The newest version this build understands.
+        supported: u16,
+        /// Whether the file is newer than this build.
+        newer: bool,
+    },
     /// A length field exceeds its bound or the remaining input.
     BadLength,
     /// A §5 AAD field is out of range.
@@ -73,7 +84,15 @@ impl std::fmt::Display for FormatError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             FormatError::BadMagic => write!(f, "not a .wavefunction file"),
-            FormatError::UnsupportedVersion(v) => write!(f, "unsupported format version {v}"),
+            FormatError::UnsupportedVersion {
+                version,
+                supported,
+                newer,
+            } => write!(
+                f,
+                "format version {version} is {} than this build's {supported}",
+                if *newer { "newer" } else { "older" }
+            ),
             FormatError::BadLength => write!(f, "invalid length field"),
             FormatError::BadAad => write!(f, "invalid AEAD associated data"),
             FormatError::RecordAuthFailed => write!(f, "record authentication failed"),
@@ -111,6 +130,18 @@ mod header_offsets {
     pub const KDF_T: usize = 70;
     pub const KDF_P: usize = 74;
     pub const FILE_KEY_WRAP: usize = 78;
+}
+
+/// Classify a version mismatch so callers can act on it (design §9).
+///
+/// A *newer* file must never be rewritten by an older build; an *older* one may
+/// eventually be migrated, which is a different decision.
+fn unsupported_version(version: u16) -> FormatError {
+    FormatError::UnsupportedVersion {
+        version,
+        supported: FORMAT_VERSION,
+        newer: version > FORMAT_VERSION,
+    }
 }
 
 /// KDF profile id for the RFC 9106 second-recommended Argon2id profile (§4).
@@ -182,7 +213,7 @@ impl Header {
             bytes[header_offsets::FORMAT_VERSION + 1],
         ]);
         if format_version != FORMAT_VERSION {
-            return Err(FormatError::UnsupportedVersion(format_version));
+            return Err(unsupported_version(format_version));
         }
         let kdf_profile = u16::from_le_bytes([
             bytes[header_offsets::KDF_PROFILE],
@@ -682,7 +713,7 @@ struct Scanned {
 /// header cannot demand gigabytes of memory or a year of hashing.
 fn check_kdf_profile(header: &Header) -> Result<(), FormatError> {
     if header.format_version != FORMAT_VERSION {
-        return Err(FormatError::UnsupportedVersion(header.format_version));
+        return Err(unsupported_version(header.format_version));
     }
     if header.kdf_profile != KDF_PROFILE_ARGON2ID_V1 {
         return Err(FormatError::UnsupportedKdfProfile);
@@ -1659,7 +1690,11 @@ mod tests {
         bytes[header_offsets::FORMAT_VERSION] = 99;
         assert_eq!(
             Header::parse(&bytes).unwrap_err(),
-            FormatError::UnsupportedVersion(99)
+            FormatError::UnsupportedVersion {
+                version: 99,
+                supported: FORMAT_VERSION,
+                newer: true,
+            }
         );
     }
 
@@ -2069,7 +2104,11 @@ mod tests {
         bytes[6..8].copy_from_slice(&99u16.to_le_bytes());
         assert_eq!(
             read_document(b"pw", &bytes).unwrap_err(),
-            FormatError::UnsupportedVersion(99)
+            FormatError::UnsupportedVersion {
+                version: 99,
+                supported: FORMAT_VERSION,
+                newer: true,
+            }
         );
     }
 

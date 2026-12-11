@@ -49,6 +49,15 @@ pub enum StoreError {
     },
     /// A save was attempted on a document that was never opened or created.
     NoDocument,
+    /// The file was written by a newer build. Distinguishes "too new to open
+    /// safely" from "corrupt", so the UI can say "update the app" and, above
+    /// all, never rewrite the file (design §9, PRD upgrade invariance).
+    NewerVersion {
+        /// The version found in the header.
+        version: u16,
+        /// The newest version this build understands.
+        supported: u16,
+    },
     /// The file is larger than this build will open. Bounds memory before any
     /// read, so a very large (or hostile) file cannot exhaust the process.
     TooLarge {
@@ -75,6 +84,11 @@ impl std::fmt::Display for StoreError {
                 write!(f, "the file changed on disk since it was opened")
             }
             StoreError::NoDocument => write!(f, "no document is open"),
+            StoreError::NewerVersion { version, supported } => write!(
+                f,
+                "file is format version {version}; this build understands up to {supported}",
+            )
+            .and_then(|()| write!(f, ". Update the app; the file was not modified.")),
             StoreError::TooLarge { size, limit } => write!(
                 f,
                 "file is {size} bytes, larger than the {limit}-byte open limit"
@@ -110,7 +124,16 @@ impl From<PersistError> for StoreError {
 
 impl From<format::FormatError> for StoreError {
     fn from(error: format::FormatError) -> Self {
-        StoreError::Format(error)
+        match error {
+            // A newer file is the one case where the caller must be told, in its
+            // own terms, that the fix is to update rather than to repair.
+            format::FormatError::UnsupportedVersion {
+                version,
+                supported,
+                newer: true,
+            } => StoreError::NewerVersion { version, supported },
+            other => StoreError::Format(other),
+        }
     }
 }
 
@@ -161,6 +184,11 @@ impl Store {
     }
 
     /// Open and authenticate an existing document.
+    ///
+    /// **Opening never writes.** The file's bytes, length, and mtime are
+    /// untouched, so an open/close cycle is hash-invariant (Block 5's
+    /// non-destructive rule). A file written by a newer build returns
+    /// [`StoreError::NewerVersion`] and is likewise left exactly as it was.
     ///
     /// A file with an uncommitted tail is **not** opened: it returns
     /// [`StoreError::NeedsRecovery`] so the caller asks before discarding bytes.
