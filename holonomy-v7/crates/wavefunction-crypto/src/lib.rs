@@ -120,7 +120,8 @@ pub fn hkdf_sha256(
     out: &mut [u8],
 ) -> Result<(), CryptoError> {
     let hkdf = Hkdf::<Sha256>::new(salt, ikm);
-    hkdf.expand(info, out).map_err(|_| CryptoError::ExpandFailed)
+    hkdf.expand(info, out)
+        .map_err(|_| CryptoError::ExpandFailed)
 }
 
 #[cfg(test)]
