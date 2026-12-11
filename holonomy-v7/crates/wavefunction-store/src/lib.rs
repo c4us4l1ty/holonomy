@@ -85,12 +85,12 @@ impl std::error::Error for StoreError {
 impl From<PersistError> for StoreError {
     fn from(error: PersistError) -> Self {
         match error {
-            PersistError::Replaced { expected, found, .. } => {
-                StoreError::Conflict {
-                    expected: Some(expected),
-                    found,
-                }
-            }
+            PersistError::Replaced {
+                expected, found, ..
+            } => StoreError::Conflict {
+                expected: Some(expected),
+                found,
+            },
             other => StoreError::Publish(other),
         }
     }
