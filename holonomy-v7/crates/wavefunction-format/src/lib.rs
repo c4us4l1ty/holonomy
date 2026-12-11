@@ -1289,12 +1289,11 @@ impl Session {
         let header = &self.header;
         let header_hash = header.hash();
         let record_key = self.file_key.derive_record_key(self.epoch)?;
-        // Drop the closing commit and re-commit a list that covers it too, so
-        // the chain keeps chaining (a dropped commit would look like a fork).
-        let (commit_start, mut covered) = layout(&self.bytes)?;
+        // Keep every record already in the file (including its commits, which the
+        // chain links through) and continue the numbering.
+        let (mut seq, mut covered) = layout(&self.bytes)?;
         let previous_commit_hash = self.commit_hash;
-        let mut seq = (covered.len() + 1) as u64;
-        let mut out = self.bytes[..commit_start].to_vec();
+        let mut out = self.bytes.clone();
 
         for segment in split_segments(more) {
             let aad = build_aad(
@@ -1366,12 +1365,8 @@ impl Session {
         let header = &self.header;
         let header_hash = header.hash();
         let old_key = self.file_key.derive_record_key(self.epoch)?;
-        let (commit_start, covered) = layout(&self.bytes)?;
-        let mut covered = covered;
-        // The previous commit record is replaced by the marker, so the new
-        // commit must still name its sequence number.
-        let seq = (covered.len() + 1) as u64;
-        let mut out = self.bytes[..commit_start].to_vec();
+        let (seq, mut covered) = layout(&self.bytes)?;
+        let mut out = self.bytes.clone();
 
         let marker_plain = next_epoch.to_le_bytes();
         let r_aad = build_aad(
@@ -1419,27 +1414,32 @@ impl Session {
     }
 }
 
-/// The byte offset where `bytes`'s closing commit record starts, plus every
-/// content record before it.
+/// The next free sequence number in `bytes`, plus every content record in it.
 ///
-/// A session only calls this on bytes it has already verified, so this is a
-/// cheap structural walk rather than a second authentication pass.
-fn layout(bytes: &[u8]) -> Result<(usize, Vec<(u64, u8)>), FormatError> {
+/// Sequence numbers count *all* records (commits included), while a commit's
+/// payload covers only the content records. Both are needed to extend a file, so
+/// they are returned together. A session only calls this on bytes it has already
+/// verified, so this is a structural walk, not a second authentication pass.
+fn layout(bytes: &[u8]) -> Result<(u64, Vec<(u64, u8)>), FormatError> {
     let (_, header_len) = Header::parse(bytes)?;
     let mut covered = Vec::new();
     let mut cursor = header_len;
-    let mut commit_start = None;
+    let mut next_seq = 0u64;
+    let mut seen_commit = false;
     while cursor < bytes.len() {
         let (record, consumed) = Record::parse(&bytes[cursor..])?;
+        cursor += consumed;
+        next_seq += 1;
         if record.record_type == record_type::COMMIT {
-            commit_start = Some(cursor);
+            seen_commit = true;
         } else {
             covered.push((record.seq, record.record_type));
         }
-        cursor += consumed;
     }
-    let commit_start = commit_start.ok_or(FormatError::BadLength)?;
-    Ok((commit_start, covered))
+    if !seen_commit {
+        return Err(FormatError::BadLength);
+    }
+    Ok((next_seq, covered))
 }
 
 /// Rewrite a document into a compacted file with fresh keys (design §9).
@@ -2470,7 +2470,7 @@ mod tests {
 
         // Further appends keep working from the retained key.
         let grown = session.append(" three").unwrap();
-        assert_eq!(session.text(), "one three");
+        assert_eq!(session.text(), "one two three");
         assert_eq!(read_document(b"pw", &grown).unwrap().text, "one two three");
         assert_eq!(session.commits(), 3);
         // History is preserved: each append keeps the previous commit record.
