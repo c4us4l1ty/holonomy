@@ -875,4 +875,276 @@ mod tests {
         assert!(visible.iter().all(Range::is_empty));
         assert_eq!(newline_dense.copy_window(0, 8).unwrap(), "\n".repeat(8));
     }
+
+    #[test]
+    fn empty_trailing_newline_and_long_line_cases_keep_line_ranges_exact() {
+        for text in ["", "\n", "\r", "\r\n", "a\n", "a\r\n", "a\rb"] {
+            let source = ChunkedSource::from_text(text).unwrap();
+            assert_source_matches_reference(&source, text);
+        }
+
+        let long_line = format!(
+            "{}🙂\r\n",
+            "x".repeat(CHUNKED_SOURCE_LEAF_BYTES * 3 + 7)
+        );
+        let source = ChunkedSource::from_text(&long_line).unwrap();
+        let line_end = long_line.len() - 2;
+        assert_eq!(source.line_count(), 2);
+        assert_eq!(source.line_range(0).unwrap(), 0..line_end);
+        assert_eq!(
+            source.line_range(1).unwrap(),
+            long_line.len()..long_line.len()
+        );
+        let middle = CHUNKED_SOURCE_LEAF_BYTES * 2;
+        let window = source.copy_window(middle, 16).unwrap();
+        assert_eq!(window, long_line[middle..middle + 16]);
+        assert!(window.len() <= CHUNKED_SOURCE_QUERY_BYTES);
+        assert_eq!(source.copy_window(long_line.len() - 6, 4).unwrap(), "🙂");
+    }
+
+    #[test]
+    fn compaction_preserves_utf8_and_crlf_across_new_leaf_boundaries() {
+        let carriage_return: Arc<str> = Arc::from("\r");
+        let line_feed_and_emoji: Arc<str> = Arc::from("\n🙂");
+        let mut pieces = Vec::with_capacity(MAX_CHUNKED_SOURCE_PIECES);
+        for _ in 0..MAX_CHUNKED_SOURCE_PIECES / 2 {
+            pieces.push(Piece::from_storage(carriage_return.clone(), 0..1));
+            pieces.push(Piece::from_storage(
+                line_feed_and_emoji.clone(),
+                0..line_feed_and_emoji.len(),
+            ));
+        }
+        let mut source = ChunkedSource::from_pieces(pieces);
+        assert_eq!(source.piece_count(), MAX_CHUNKED_SOURCE_PIECES);
+        assert_eq!(source.line_count(), MAX_CHUNKED_SOURCE_PIECES / 2 + 1);
+
+        source.replace_range(0..0, "e\u{301}").unwrap();
+
+        assert!(source.piece_count() < MAX_CHUNKED_SOURCE_PIECES);
+        assert!(source.max_backing_leaf_bytes() <= CHUNKED_SOURCE_LEAF_BYTES);
+        assert_eq!(source.retained_backing_bytes(), source.len_bytes());
+        assert_eq!(source.line_count(), MAX_CHUNKED_SOURCE_PIECES / 2 + 1);
+        assert_eq!(source.copy_window(0, 9).unwrap(), "e\u{301}\r\n🙂");
+        assert_eq!(source.line_range(0).unwrap(), 0..3);
+        assert_eq!(source.line_range(1).unwrap(), 5..9);
+        assert_eq!(
+            source.line_range(source.line_count() - 1).unwrap(),
+            (source.len_bytes() - 4)..source.len_bytes()
+        );
+    }
+
+    #[test]
+    fn exhaustive_short_utf8_inputs_match_flat_mapping_search_and_line_oracles() {
+        let tokens = ["a", "\r", "\n", "🙂", "e\u{301}"];
+        let mut inputs = Vec::new();
+        let mut prefix = String::new();
+        append_short_strings(&mut prefix, 3, &tokens, &mut inputs);
+        assert_eq!(inputs.len(), 156);
+
+        for text in inputs {
+            let source = ChunkedSource::from_text(&text).unwrap();
+            assert_source_matches_reference(&source, &text);
+        }
+    }
+
+    #[test]
+    fn exhaustive_short_edits_match_flat_text_and_line_oracles() {
+        let tokens = ["a", "\r", "\n", "🙂", "e\u{301}"];
+        let replacements = ["", "z", "🙂", "\r\n"];
+        let mut inputs = Vec::new();
+        let mut prefix = String::new();
+        append_short_strings(&mut prefix, 2, &tokens, &mut inputs);
+
+        for text in inputs {
+            let source = ChunkedSource::from_text(&text).unwrap();
+            let boundaries: Vec<_> = (0..=text.len())
+                .filter(|byte| text.is_char_boundary(*byte))
+                .collect();
+            for (start_index, &start) in boundaries.iter().enumerate() {
+                for &end in &boundaries[start_index..] {
+                    for replacement in replacements {
+                        let mut edited = source.clone();
+                        edited.replace_range(start..end, replacement).unwrap();
+                        let mut expected = String::with_capacity(
+                            text.len() - (end - start) + replacement.len(),
+                        );
+                        expected.push_str(&text[..start]);
+                        expected.push_str(replacement);
+                        expected.push_str(&text[end..]);
+                        assert_source_matches_reference(&edited, &expected);
+                    }
+                }
+            }
+        }
+    }
+
+    fn append_short_strings(
+        prefix: &mut String,
+        remaining: usize,
+        tokens: &[&str],
+        output: &mut Vec<String>,
+    ) {
+        output.push(prefix.clone());
+        if remaining == 0 {
+            return;
+        }
+        for token in tokens {
+            let previous_len = prefix.len();
+            prefix.push_str(token);
+            append_short_strings(prefix, remaining - 1, tokens, output);
+            prefix.truncate(previous_len);
+        }
+    }
+
+    fn assert_source_matches_reference(source: &ChunkedSource, text: &str) {
+        assert_eq!(source.len_bytes(), text.len(), "byte length for {text:?}");
+        assert_eq!(
+            source.len_utf16(),
+            text.encode_utf16().count(),
+            "UTF-16 length for {text:?}"
+        );
+        assert_eq!(
+            materialize_with_bounded_windows(source),
+            text,
+            "text for {text:?}"
+        );
+
+        for byte in 0..=text.len() {
+            if text.is_char_boundary(byte) {
+                assert_eq!(
+                    source.byte_offset_to_utf16(byte).unwrap(),
+                    text[..byte].encode_utf16().count(),
+                    "byte-to-UTF-16 mapping for {text:?} at {byte}"
+                );
+            } else {
+                assert_eq!(
+                    source.byte_offset_to_utf16(byte).unwrap_err(),
+                    ChunkedSourceError::NotCharBoundary,
+                    "interior UTF-8 byte for {text:?} at {byte}"
+                );
+            }
+        }
+
+        let expected_lines = reference_line_ranges(text);
+        assert_eq!(
+            source.line_count(),
+            expected_lines.len(),
+            "line count for {text:?}"
+        );
+        for (line, expected) in expected_lines.iter().enumerate() {
+            assert_eq!(
+                source.line_range(line).unwrap(),
+                expected.clone(),
+                "line {line} for {text:?}"
+            );
+        }
+        assert_eq!(
+            source.visible_line_ranges(0, expected_lines.len(), 0).unwrap(),
+            expected_lines,
+            "visible lines for {text:?}"
+        );
+        assert_eq!(
+            source.line_range(expected_lines.len()).unwrap_err(),
+            ChunkedSourceError::RangeOutOfBounds,
+            "out-of-range line for {text:?}"
+        );
+
+        let utf16_len = text.encode_utf16().count();
+        for start in 0..=utf16_len {
+            for end in start..=utf16_len {
+                let expected = reference_utf16_to_byte(text, start, false)
+                    ..reference_utf16_to_byte(text, end, true);
+                assert_eq!(
+                    source.utf16_range_to_bytes(start..end).unwrap(),
+                    expected,
+                    "UTF-16 range for {text:?}: {start}..{end}"
+                );
+            }
+        }
+
+        for start in 0..=text.len() {
+            if !text.is_char_boundary(start) {
+                continue;
+            }
+            for max_bytes in [0, 1, 2, 3, 4, 8] {
+                let mut end = start.saturating_add(max_bytes).min(text.len());
+                while end > start && !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                assert_eq!(
+                    source.copy_window(start, max_bytes).unwrap(),
+                    text[start..end],
+                    "window for {text:?} at {start} with {max_bytes} bytes"
+                );
+            }
+            for query in ["a", "\r", "\n", "\r\n", "🙂", "e\u{301}", "missing"] {
+                let expected = text[start..].find(query).map(|relative_start| {
+                    let match_start = start + relative_start;
+                    match_start..match_start + query.len()
+                });
+                assert_eq!(
+                    source.find_next_exact(query, start).unwrap(),
+                    expected,
+                    "search for {query:?} in {text:?} from {start}"
+                );
+            }
+        }
+    }
+
+    fn materialize_with_bounded_windows(source: &ChunkedSource) -> String {
+        let mut output = String::new();
+        let mut byte = 0;
+        while byte < source.len_bytes() {
+            let window = source
+                .copy_window(byte, CHUNKED_SOURCE_QUERY_BYTES)
+                .unwrap();
+            assert!(!window.is_empty(), "non-empty source window made no progress");
+            byte += window.len();
+            output.push_str(&window);
+        }
+        output
+    }
+
+    fn reference_line_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+        let bytes = text.as_bytes();
+        let mut ranges = Vec::new();
+        let mut line_start = 0;
+        let mut byte = 0;
+        while byte < bytes.len() {
+            if bytes[byte] == b'\r' || bytes[byte] == b'\n' {
+                ranges.push(line_start..byte);
+                if bytes[byte] == b'\r' && bytes.get(byte + 1) == Some(&b'\n') {
+                    byte += 2;
+                } else {
+                    byte += 1;
+                }
+                line_start = byte;
+            } else {
+                byte += 1;
+            }
+        }
+        ranges.push(line_start..bytes.len());
+        ranges
+    }
+
+    fn reference_utf16_to_byte(text: &str, offset: usize, round_up: bool) -> usize {
+        let mut units = 0;
+        for (byte, character) in text.char_indices() {
+            if offset == units {
+                return byte;
+            }
+            let next_units = units + character.len_utf16();
+            if offset < next_units {
+                return byte
+                    + if round_up {
+                        character.len_utf8()
+                    } else {
+                        0
+                    };
+            }
+            units = next_units;
+        }
+        assert_eq!(offset, units, "reference offset outside UTF-16 text");
+        text.len()
+    }
 }
