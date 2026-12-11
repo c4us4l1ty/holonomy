@@ -884,10 +884,7 @@ mod tests {
     fn empty_document_has_manifest_and_commit_only() {
         let bytes = write_document(b"pw", "").unwrap();
         let types: Vec<u8> = records_of(&bytes).iter().map(|r| r.record_type).collect();
-        assert_eq!(
-            types,
-            vec![record_type::MANIFEST, record_type::COMMIT]
-        );
+        assert_eq!(types, vec![record_type::MANIFEST, record_type::COMMIT]);
         assert_eq!(read_document(b"pw", &bytes).unwrap().text, "");
     }
 
