@@ -1,0 +1,442 @@
+//! Open, save, and recover `.wavefunction` documents through a filesystem path.
+//!
+//! This is the layer an editor actually calls. It joins the format crate's
+//! [`Session`] (unlock once, then write without re-running Argon2id) to the
+//! format crate's `persist` module (temp file, `fsync`, atomic rename,
+//! directory `fsync`, external-modification check).
+//!
+//! **Scope.** Open an existing file, create a new one, append text, save, force a
+//! rekey, and recover after an interrupted write. Nothing here decides *what* to
+//! save or when — that is the editor's draft logic — and nothing here writes
+//! plaintext to disk.
+//!
+//! **What is not claimed.** `fsync` gives software-level atomicity on the
+//! filesystem CI exercises; it does **not** establish power-loss durability,
+//! which is unmeasured per filesystem and device (design §8 item 7, PRD FILE-4).
+//! There is no file locking, so two processes saving the same path still race
+//! between the stat and the rename; the conflict check narrows that window but
+//! cannot close it. No confidentiality, durability, or release claim is made.
+
+use std::path::{Path, PathBuf};
+
+use holonomy_v7_wavefunction_format as format;
+use holonomy_v7_wavefunction_format::persist::{self, FileState, PersistError};
+
+/// Why an open, save, or recovery failed.
+#[derive(Debug)]
+pub enum StoreError {
+    /// The file could not be read or written.
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    /// The §8 save transaction refused to publish.
+    Publish(PersistError),
+    /// The document could not be parsed or authenticated.
+    Format(format::FormatError),
+    /// The document was recoverable only up to an earlier commit; the caller must
+    /// decide whether to accept the truncation before saving.
+    NeedsRecovery {
+        /// How many bytes after the last verified commit would be discarded.
+        discarded: usize,
+    },
+    /// The file changed on disk since it was opened (design §8 item 6).
+    Conflict {
+        /// The file as this store last saw it.
+        expected: Option<FileState>,
+        /// The file as it is now.
+        found: Option<FileState>,
+    },
+    /// A save was attempted on a document that was never opened or created.
+    NoDocument,
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StoreError::Io { path, source } => {
+                write!(f, "could not access {}: {source}", path.display())
+            }
+            StoreError::Publish(error) => write!(f, "{error}"),
+            StoreError::Format(error) => write!(f, "{error}"),
+            StoreError::NeedsRecovery { discarded } => write!(
+                f,
+                "{discarded} bytes after the last save cannot be authenticated"
+            ),
+            StoreError::Conflict { .. } => {
+                write!(f, "the file changed on disk since it was opened")
+            }
+            StoreError::NoDocument => write!(f, "no document is open"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            StoreError::Io { source, .. } => Some(source),
+            StoreError::Publish(error) => Some(error),
+            StoreError::Format(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<PersistError> for StoreError {
+    fn from(error: PersistError) -> Self {
+        match error {
+            PersistError::Replaced {
+                expected, found, ..
+            } => StoreError::Conflict {
+                expected: Some(expected),
+                found,
+            },
+            other => StoreError::Publish(other),
+        }
+    }
+}
+
+impl From<format::FormatError> for StoreError {
+    fn from(error: format::FormatError) -> Self {
+        StoreError::Format(error)
+    }
+}
+
+/// An open document bound to a path.
+///
+/// The unlocked [`Session`] holds the file key, so only the *first* open pays the
+/// Argon2id cost; each subsequent [`Store::save_appended`] is bounded by the new
+/// text, not by the document or the KDF.
+pub struct Store {
+    path: PathBuf,
+    session: format::Session,
+    /// The file as this store last observed it, for conflict detection.
+    state: Option<FileState>,
+    /// Text is dirty when the draft differs from the last saved text.
+    saved_text: String,
+}
+
+impl Store {
+    /// Create a new document at `path` with `text`, then save it.
+    ///
+    /// Fails if the path already exists: creating a document must never clobber
+    /// one, and the caller can [`Store::open`] instead.
+    pub fn create(
+        path: impl Into<PathBuf>,
+        passphrase: &[u8],
+        text: &str,
+    ) -> Result<Self, StoreError> {
+        let path = path.into();
+        // Refuse to clobber: `expected: None` at this layer means "the file must
+        // not exist", so creating over an existing document is a conflict.
+        let existing = persist::file_state(&path)?;
+        if existing.is_some() {
+            return Err(StoreError::Conflict {
+                expected: None,
+                found: existing,
+            });
+        }
+        let bytes = format::write_document(passphrase, text)?;
+        persist::publish_atomically(&path, &bytes, None)?;
+        let session = format::Session::unlock(passphrase, &bytes)?;
+        let state = persist::file_state(&path)?;
+        Ok(Self {
+            path,
+            session,
+            state,
+            saved_text: text.to_string(),
+        })
+    }
+
+    /// Open and authenticate an existing document.
+    ///
+    /// A file with an uncommitted tail is **not** opened: it returns
+    /// [`StoreError::NeedsRecovery`] so the caller asks before discarding bytes.
+    pub fn open(path: impl Into<PathBuf>, passphrase: &[u8]) -> Result<Self, StoreError> {
+        let path = path.into();
+        let bytes = read(&path)?;
+        // Report a recoverable tail as a decision the caller must make, rather
+        // than silently dropping it on the next save.
+        match format::recover_document(passphrase, &bytes) {
+            Ok(recovery) if recovery.discarded > 0 => {
+                return Err(StoreError::NeedsRecovery {
+                    discarded: recovery.discarded,
+                });
+            }
+            Ok(_) => {}
+            Err(error) => return Err(StoreError::Format(error)),
+        }
+        let session = format::Session::unlock(passphrase, &bytes)?;
+        let saved_text = session.text().to_string();
+        let state = persist::file_state(&path)?;
+        Ok(Self {
+            path,
+            session,
+            state,
+            saved_text,
+        })
+    }
+
+    /// Open a document, explicitly accepting loss of an uncommitted tail.
+    ///
+    /// Returns the number of bytes that will be dropped the next time this store
+    /// saves. The file on disk is untouched until then.
+    pub fn open_recovering(
+        path: impl Into<PathBuf>,
+        passphrase: &[u8],
+    ) -> Result<(Self, usize), StoreError> {
+        let path = path.into();
+        let bytes = read(&path)?;
+        let recovery = format::recover_document(passphrase, &bytes)?;
+        let discarded = recovery.discarded;
+        // Rebuild a clean file from the recovered state so the session's saved
+        // bytes match what the path will hold after the next save.
+        let clean = format::write_document(passphrase, &recovery.document.text)?;
+        let session = format::Session::unlock(passphrase, &clean)?;
+        let state = persist::file_state(&path)?;
+        Ok((
+            Self {
+                path,
+                session,
+                state,
+                saved_text: recovery.document.text,
+            },
+            discarded,
+        ))
+    }
+
+    /// The document's path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The last saved text.
+    pub fn text(&self) -> &str {
+        self.session.text()
+    }
+
+    /// Whether the draft differs from what is on disk.
+    pub fn is_dirty(&self) -> bool {
+        self.session.text() != self.saved_text
+    }
+
+    /// Append `more` to the document and publish it.
+    ///
+    /// Refuses to publish when the file changed since this store last saw it, so
+    /// a concurrent editor cannot be silently overwritten. On success the store
+    /// records the new on-disk state and text as saved.
+    pub fn save_appended(&mut self, more: &str) -> Result<(), StoreError> {
+        let bytes = self.session.append(more)?;
+        persist::publish_atomically(&self.path, &bytes, self.state)?;
+        self.state = persist::file_state(&self.path)?;
+        self.saved_text = self.session.text().to_string();
+        Ok(())
+    }
+
+    /// Advance the record-key epoch and publish (design §3).
+    pub fn save_rekeyed(&mut self) -> Result<(), StoreError> {
+        let bytes = self.session.rekey()?;
+        persist::publish_atomically(&self.path, &bytes, self.state)?;
+        self.state = persist::file_state(&self.path)?;
+        self.saved_text = self.session.text().to_string();
+        Ok(())
+    }
+
+    /// Re-read the file and confirm it still matches what this store wrote.
+    ///
+    /// This is the check that catches an external writer between saves without
+    /// paying for Argon2id again.
+    pub fn verify_unchanged(&mut self) -> Result<(), StoreError> {
+        let found = persist::file_state(&self.path)?;
+        if found != self.state {
+            return Err(StoreError::Conflict {
+                expected: self.state,
+                found,
+            });
+        }
+        let bytes = read(&self.path)?;
+        self.session.reload(&bytes)?;
+        Ok(())
+    }
+
+    /// The document's last commit witness link, for rollback checks against a
+    /// head the app persisted elsewhere (design §7).
+    pub fn commit_hash(&self) -> [u8; 32] {
+        self.session.commit_hash()
+    }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, StoreError> {
+    std::fs::read(path).map_err(|source| StoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    struct Scratch {
+        root: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let mut suffix = [0u8; 6];
+            // Deterministic-enough uniqueness without pulling a rand crate in.
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            for (slot, byte) in suffix.iter_mut().enumerate() {
+                *byte = (nanos >> (slot * 8)) as u8;
+            }
+            let hex: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
+            let mut dir = std::env::temp_dir();
+            dir.push(format!("holonomy-store-{name}-{hex}"));
+            fs::create_dir_all(&dir).unwrap();
+            Self { root: dir }
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.root.join(name)
+        }
+
+        fn entries(&self) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(&self.root)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn create_then_open_round_trips_through_the_filesystem() {
+        let scratch = Scratch::new("roundtrip");
+        let path = scratch.path("note.wavefunction");
+        let store = Store::create(&path, b"pw", "hello disk").unwrap();
+        assert_eq!(store.text(), "hello disk");
+        assert!(!store.is_dirty());
+        assert_eq!(scratch.entries(), vec!["note.wavefunction"]);
+
+        let opened = Store::open(&path, b"pw").unwrap();
+        assert_eq!(opened.text(), "hello disk");
+        assert_eq!(opened.commit_hash(), store.commit_hash());
+    }
+
+    #[test]
+    fn create_refuses_to_clobber_and_open_rejects_wrong_passphrase() {
+        let scratch = Scratch::new("guard");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "keep me").unwrap();
+        // The second create fails, but the on-disk document is untouched.
+        assert!(matches!(
+            Store::create(&path, b"pw", "replacement"),
+            Err(StoreError::Conflict { expected: None, .. })
+        ));
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "keep me");
+        assert!(matches!(
+            Store::open(&path, b"wrong"),
+            Err(StoreError::Format(_))
+        ));
+    }
+
+    #[test]
+    fn save_appended_publishes_and_tracks_dirty_state() {
+        let scratch = Scratch::new("append");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "first").unwrap();
+        store.save_appended(" second").unwrap();
+        assert_eq!(store.text(), "first second");
+        assert!(!store.is_dirty());
+        // A fresh open sees the appended text, so the save really reached disk.
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "first second");
+        // Nothing was left behind by the atomic publish.
+        assert_eq!(scratch.entries(), vec!["note.wavefunction"]);
+    }
+
+    #[test]
+    fn verify_unchanged_detects_an_external_writer() {
+        let scratch = Scratch::new("conflict");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "mine").unwrap();
+        store.verify_unchanged().unwrap();
+
+        // Someone rewrites the file behind our back.
+        let other = scratch.path("other.wavefunction");
+        Store::create(&other, b"pw", "theirs, longer").unwrap();
+        fs::copy(&other, &path).unwrap();
+
+        assert!(matches!(
+            store.verify_unchanged(),
+            Err(StoreError::Conflict { .. })
+        ));
+    }
+
+    #[test]
+    fn save_refuses_to_overwrite_an_external_write() {
+        let scratch = Scratch::new("noclobber");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "mine").unwrap();
+
+        let other = scratch.path("other.wavefunction");
+        Store::create(&other, b"pw", "their longer text").unwrap();
+        fs::copy(&other, &path).unwrap();
+        let external = fs::read(&path).unwrap();
+
+        let error = store.save_appended(" my addition").unwrap_err();
+        assert!(matches!(
+            error,
+            StoreError::Conflict { .. } | StoreError::Publish(_)
+        ));
+        // The external document survives untouched.
+        assert_eq!(fs::read(&path).unwrap(), external);
+    }
+
+    #[test]
+    fn open_reports_an_uncommitted_tail_instead_of_dropping_it() {
+        let scratch = Scratch::new("tail");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "committed").unwrap();
+        store.save_appended(" more").unwrap();
+        let good = fs::read(&path).unwrap();
+
+        // Append garbage: exactly what a crash mid-write leaves behind.
+        let mut damaged = good.clone();
+        damaged.extend_from_slice(b"\x00\x00\x00\x00not-a-record");
+        fs::write(&path, &damaged).unwrap();
+
+        assert!(matches!(
+            Store::open(&path, b"pw"),
+            Err(StoreError::NeedsRecovery { discarded }) if discarded > 0
+        ));
+
+        // Accepting recovery reports the loss and yields the committed text.
+        let (recovered, discarded) = Store::open_recovering(&path, b"pw").unwrap();
+        assert!(discarded > 0);
+        assert_eq!(recovered.text(), "committed more");
+        // The file is only repaired once the caller actually saves.
+        assert_eq!(fs::read(&path).unwrap().len(), damaged.len());
+    }
+
+    #[test]
+    fn a_store_survives_reopening_and_rekeys() {
+        let scratch = Scratch::new("rekey");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "text").unwrap();
+        store.save_rekeyed().unwrap();
+        store.save_appended(" more").unwrap();
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "text more");
+        assert_eq!(scratch.entries(), vec!["note.wavefunction"]);
+    }
+}

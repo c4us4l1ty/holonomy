@@ -53,7 +53,7 @@ jobs:
         run: python3 scripts/check_offline.py
       - name: Check formatting
         run: |
-          if cargo fmt -p holonomy-v7-text-window -p holonomy-v7-gpui-core-check -p holonomy-v7-wavefunction-size -p holonomy-v7-wavefunction-kat -p holonomy-v7-wavefunction-crypto -p holonomy-v7-wavefunction-format -- --check > /tmp/rustfmt.out 2>&1; then
+          if cargo fmt -p holonomy-v7-text-window -p holonomy-v7-gpui-core-check -p holonomy-v7-wavefunction-size -p holonomy-v7-wavefunction-kat -p holonomy-v7-wavefunction-crypto -p holonomy-v7-wavefunction-format -p holonomy-v7-wavefunction-store -- --check > /tmp/rustfmt.out 2>&1; then
             cat /tmp/rustfmt.out
           else
             cat /tmp/rustfmt.out

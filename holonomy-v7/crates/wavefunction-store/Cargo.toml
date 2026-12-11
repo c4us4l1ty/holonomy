@@ -1,0 +1,13 @@
+[package]
+name = "holonomy-v7-wavefunction-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+holonomy-v7-wavefunction-format = { path = "../wavefunction-format" }
+
+[lib]
+path = "src/lib.rs"

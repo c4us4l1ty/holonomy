@@ -716,6 +716,17 @@ fn scan_with_recovery(passphrase: &[u8], bytes: &[u8]) -> Result<Recovered, Form
     check_kdf_profile(&header)?;
     let master = crypto::argon2id_derive(passphrase, &header.salt)?;
     let file_key = unwrap_file_key(&master, &header.file_key_wrap)?;
+    scan_with_key(&header, header_len, &file_key, bytes)
+}
+
+/// The body of [`scan_with_recovery`], split out so an unlocked [`Session`] can
+/// re-verify an on-disk file without paying for Argon2id a second time.
+fn scan_with_key(
+    header: &Header,
+    header_len: usize,
+    file_key: &crypto::FileKey,
+    bytes: &[u8],
+) -> Result<Recovered, FormatError> {
     let record_key = file_key.derive_record_key(0)?;
     let header_hash = header.hash();
 
@@ -870,7 +881,7 @@ fn scan_with_recovery(passphrase: &[u8], bytes: &[u8]) -> Result<Recovered, Form
         let discarded = bytes.len().saturating_sub(verified_end);
         return Ok(Recovered {
             scanned: Scanned {
-                header,
+                header: header.clone(),
                 header_len,
                 covered,
                 next_seq,
@@ -901,7 +912,7 @@ fn scan_with_recovery(passphrase: &[u8], bytes: &[u8]) -> Result<Recovered, Form
     {
         return Ok(Recovered {
             scanned: Scanned {
-                header,
+                header: header.clone(),
                 header_len,
                 covered,
                 next_seq,
@@ -1137,6 +1148,298 @@ pub fn rekey_document(passphrase: &[u8], bytes: &[u8]) -> Result<Vec<u8>, Format
     )?;
     out.extend_from_slice(&commit.to_bytes());
     Ok(out)
+}
+
+/// An unlocked document: its header and file key held in memory so repeated
+/// saves do not re-run Argon2id.
+///
+/// Unlocking costs one Argon2id derivation (§4, deliberately expensive). After
+/// that, [`Session::append`], [`Session::rekey`], and [`Session::verify`] reuse
+/// the unwrapped file key, which is what makes an editor's per-save cost depend
+/// on the edit rather than on the KDF.
+///
+/// The file key is the one secret in the process that decrypts everything, so
+/// this type is deliberately not `Clone` and does not print itself.
+pub struct Session {
+    header: Header,
+    file_key: crypto::FileKey,
+    text: String,
+    epoch: u32,
+    commits: usize,
+    commit_hash: [u8; COMMIT_HASH_LEN],
+    /// Canonical bytes of the last state this session verified or wrote, used to
+    /// re-check an on-disk file without re-deriving the key.
+    bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("text_len", &self.text.len())
+            .field("epoch", &self.epoch)
+            .field("commits", &self.commits)
+            .field("file_id", &self.header.file_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// Unlock `bytes` with `passphrase`, paying the Argon2id cost once.
+    pub fn unlock(passphrase: &[u8], bytes: &[u8]) -> Result<Self, FormatError> {
+        let (header, header_len) = Header::parse(bytes)?;
+        check_kdf_profile(&header)?;
+        let master = crypto::argon2id_derive(passphrase, &header.salt)?;
+        let file_key = unwrap_file_key(&master, &header.file_key_wrap)?;
+        Ok(Self::from_parts(header, header_len, file_key, bytes)?)
+    }
+
+    fn from_parts(
+        header: Header,
+        header_len: usize,
+        file_key: crypto::FileKey,
+        bytes: &[u8],
+    ) -> Result<Self, FormatError> {
+        let scan = scan_with_key(&header, header_len, &file_key, bytes)?;
+        if let Some(fault) = scan.fault {
+            return Err(fault);
+        }
+        if scan.discarded > 0 {
+            return Err(FormatError::BadLength);
+        }
+        Ok(Self {
+            header,
+            file_key,
+            text: scan.scanned.text,
+            epoch: scan.scanned.epoch,
+            commits: scan.scanned.commits,
+            commit_hash: scan.scanned.commit_hash,
+            bytes: bytes.to_vec(),
+        })
+    }
+
+    /// The document's current text.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The record-key epoch the document ends in.
+    pub fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
+    /// How many verified commits the file holds.
+    pub fn commits(&self) -> usize {
+        self.commits
+    }
+
+    /// The last commit's witness link, for rollback checks against a saved head.
+    pub fn commit_hash(&self) -> [u8; COMMIT_HASH_LEN] {
+        self.commit_hash
+    }
+
+    /// The file's `file_id`.
+    pub fn file_id(&self) -> [u8; size::FILE_ID_LEN] {
+        self.header.file_id
+    }
+
+    /// The most recent bytes this session produced (its saved state).
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Re-verify an on-disk file against the held key, updating the session.
+    ///
+    /// Returns [`FormatError::BadSequence`] when `bytes` no longer starts with
+    /// this session's saved state, which is what an external writer looks like
+    /// without re-running the KDF to compare headers.
+    pub fn reload(&mut self, bytes: &[u8]) -> Result<(), FormatError> {
+        if !bytes.starts_with(&self.bytes) {
+            return Err(FormatError::BadSequence);
+        }
+        let (header, header_len) = Header::parse(bytes)?;
+        if header != self.header {
+            return Err(FormatError::BadSequence);
+        }
+        let scan = scan_with_key(&header, header_len, &self.file_key, bytes)?;
+        if let Some(fault) = scan.fault {
+            return Err(fault);
+        }
+        if scan.discarded > 0 {
+            return Err(FormatError::BadLength);
+        }
+        let next = scan.scanned;
+        self.text = next.text;
+        self.epoch = next.epoch;
+        self.commits = next.commits;
+        self.commit_hash = next.commit_hash;
+        self.bytes = bytes.to_vec();
+        Ok(())
+    }
+
+    /// Append `more` to the document without paying for Argon2id again.
+    ///
+    /// Returns the new bytes; the session's saved state advances only when this
+    /// succeeds, so a caller that fails to publish can keep editing and retry.
+    pub fn append(&mut self, more: &str) -> Result<Vec<u8>, FormatError> {
+        let out = self.append_bytes(more)?;
+        self.commit_appended(out)
+    }
+
+    fn append_bytes(&self, more: &str) -> Result<Vec<u8>, FormatError> {
+        let header = &self.header;
+        let header_hash = header.hash();
+        let record_key = self.file_key.derive_record_key(self.epoch)?;
+        // Keep every record already in the file (including its commits, which the
+        // chain links through) and continue the numbering.
+        let (mut seq, mut covered) = layout(&self.bytes)?;
+        let previous_commit_hash = self.commit_hash;
+        let mut out = self.bytes.clone();
+
+        for segment in split_segments(more) {
+            let aad = build_aad(
+                &header.file_id,
+                FORMAT_VERSION,
+                seq,
+                record_type::TEXT_SEGMENT,
+                self.epoch,
+                segment.len() as u32,
+                &header_hash,
+            );
+            let record = seal_record(
+                &record_key,
+                seq,
+                self.epoch,
+                record_type::TEXT_SEGMENT,
+                &aad,
+                segment.as_bytes(),
+            )?;
+            out.extend_from_slice(&record.to_bytes());
+            covered.push((seq, record_type::TEXT_SEGMENT));
+            seq += 1;
+        }
+
+        let commit_plain = chained_commit_payload(&covered, &previous_commit_hash);
+        let c_aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            seq,
+            record_type::COMMIT,
+            self.epoch,
+            commit_plain.len() as u32,
+            &header_hash,
+        );
+        let commit = seal_record(
+            &record_key,
+            seq,
+            self.epoch,
+            record_type::COMMIT,
+            &c_aad,
+            &commit_plain,
+        )?;
+        out.extend_from_slice(&commit.to_bytes());
+        Ok(out)
+    }
+
+    fn commit_appended(&mut self, out: Vec<u8>) -> Result<Vec<u8>, FormatError> {
+        // Re-verify what we just produced: a writer that cannot read back its
+        // own output has a bug, and publishing it would be worse than failing.
+        let (_, header_len) = Header::parse(&out)?;
+        let scan = scan_with_key(&self.header, header_len, &self.file_key, &out)?;
+        if let Some(fault) = scan.fault {
+            return Err(fault);
+        }
+        self.text = scan.scanned.text;
+        self.epoch = scan.scanned.epoch;
+        self.commits = scan.scanned.commits;
+        self.commit_hash = scan.scanned.commit_hash;
+        self.bytes = out.clone();
+        Ok(out)
+    }
+
+    /// Advance the record-key epoch without re-running Argon2id (design §3).
+    pub fn rekey(&mut self) -> Result<Vec<u8>, FormatError> {
+        let next_epoch = self
+            .epoch
+            .checked_add(1)
+            .ok_or(FormatError::EpochExhausted)?;
+        let header = &self.header;
+        let header_hash = header.hash();
+        let old_key = self.file_key.derive_record_key(self.epoch)?;
+        let (seq, mut covered) = layout(&self.bytes)?;
+        let mut out = self.bytes.clone();
+
+        let marker_plain = next_epoch.to_le_bytes();
+        let r_aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            seq,
+            record_type::REKEY,
+            self.epoch,
+            marker_plain.len() as u32,
+            &header_hash,
+        );
+        let marker = seal_record(
+            &old_key,
+            seq,
+            self.epoch,
+            record_type::REKEY,
+            &r_aad,
+            &marker_plain,
+        )?;
+        out.extend_from_slice(&marker.to_bytes());
+        covered.push((seq, record_type::REKEY));
+
+        let commit_seq = seq + 1;
+        let new_key = self.file_key.derive_record_key(next_epoch)?;
+        let commit_plain = chained_commit_payload(&covered, &self.commit_hash);
+        let c_aad = build_aad(
+            &header.file_id,
+            FORMAT_VERSION,
+            commit_seq,
+            record_type::COMMIT,
+            next_epoch,
+            commit_plain.len() as u32,
+            &header_hash,
+        );
+        let commit = seal_record(
+            &new_key,
+            commit_seq,
+            next_epoch,
+            record_type::COMMIT,
+            &c_aad,
+            &commit_plain,
+        )?;
+        out.extend_from_slice(&commit.to_bytes());
+        self.commit_appended(out)
+    }
+}
+
+/// The next free sequence number in `bytes`, plus every content record in it.
+///
+/// Sequence numbers count *all* records (commits included), while a commit's
+/// payload covers only the content records. Both are needed to extend a file, so
+/// they are returned together. A session only calls this on bytes it has already
+/// verified, so this is a structural walk, not a second authentication pass.
+fn layout(bytes: &[u8]) -> Result<(u64, Vec<(u64, u8)>), FormatError> {
+    let (_, header_len) = Header::parse(bytes)?;
+    let mut covered = Vec::new();
+    let mut cursor = header_len;
+    let mut next_seq = 0u64;
+    let mut seen_commit = false;
+    while cursor < bytes.len() {
+        let (record, consumed) = Record::parse(&bytes[cursor..])?;
+        cursor += consumed;
+        next_seq += 1;
+        if record.record_type == record_type::COMMIT {
+            seen_commit = true;
+        } else {
+            covered.push((record.seq, record.record_type));
+        }
+    }
+    if !seen_commit {
+        return Err(FormatError::BadLength);
+    }
+    Ok((next_seq, covered))
 }
 
 /// Rewrite a document into a compacted file with fresh keys (design §9).
@@ -2149,6 +2452,94 @@ mod tests {
         assert_eq!(recovery.discarded, 0);
         assert_eq!(recovery.document.epoch, 1);
         assert_eq!(recovery.document.text, "kept");
+    }
+
+    #[test]
+    fn session_appends_without_re_deriving_the_key() {
+        let bytes = write_document(b"pw", "one").unwrap();
+        let mut session = Session::unlock(b"pw", &bytes).unwrap();
+        assert_eq!(session.text(), "one");
+        assert_eq!(session.epoch(), 0);
+
+        let grown = session.append(" two").unwrap();
+        assert_eq!(session.text(), "one two");
+        // The bytes the session reports are exactly what a fresh reader sees, so
+        // a caller can persist `session.bytes()` without re-reading.
+        assert_eq!(read_document(b"pw", &grown).unwrap().text, "one two");
+        assert_eq!(session.bytes(), &grown[..]);
+
+        // Further appends keep working from the retained key.
+        let grown = session.append(" three").unwrap();
+        assert_eq!(session.text(), "one two three");
+        assert_eq!(read_document(b"pw", &grown).unwrap().text, "one two three");
+        assert_eq!(session.commits(), 3);
+        // History is preserved: each append keeps the previous commit record.
+        assert_eq!(
+            session.commit_hash(),
+            read_document(b"pw", &grown).unwrap().commit_hash
+        );
+    }
+
+    #[test]
+    fn session_rekey_advances_the_epoch_without_the_passphrase() {
+        let bytes = write_document(b"pw", "text").unwrap();
+        let mut session = Session::unlock(b"pw", &bytes).unwrap();
+        let rekeyed = session.rekey().unwrap();
+        assert_eq!(session.epoch(), 1);
+        let doc = read_document(b"pw", &rekeyed).unwrap();
+        assert_eq!(doc.epoch, 1);
+        assert_eq!(doc.text, "text");
+        // Appending after a rekey continues in the new epoch.
+        let grown = session.append(" more").unwrap();
+        let doc = read_document(b"pw", &grown).unwrap();
+        assert_eq!(doc.text, "text more");
+        assert_eq!(doc.epoch, 1);
+    }
+
+    #[test]
+    fn session_reload_rejects_an_externally_replaced_file() {
+        let bytes = write_document(b"pw", "mine").unwrap();
+        let mut session = Session::unlock(b"pw", &bytes).unwrap();
+        let mine = session.append(" grows").unwrap();
+
+        // A different file (different file_id) must not be accepted.
+        let other = write_document(b"pw", "theirs").unwrap();
+        assert_eq!(
+            session.reload(&other).unwrap_err(),
+            FormatError::BadSequence
+        );
+        // Our own newer bytes are a prefix of the on-disk file, so they load.
+        session.reload(&mine).unwrap();
+        assert_eq!(session.text(), "mine grows");
+    }
+
+    #[test]
+    fn session_unlock_rejects_a_wrong_passphrase_and_a_bad_file() {
+        let bytes = write_document(b"pw", "secret").unwrap();
+        assert_eq!(
+            Session::unlock(b"nope", &bytes).unwrap_err(),
+            FormatError::RecordAuthFailed
+        );
+        assert!(Session::unlock(b"pw", b"not a document").is_err());
+        // A file with an uncommitted tail is not a valid unlock target.
+        let records = records_of(&bytes);
+        let (_, header_len) = Header::parse(&bytes).unwrap();
+        let mut tail = bytes[..header_len].to_vec();
+        for record in &records {
+            tail.extend_from_slice(&record.to_bytes());
+        }
+        tail.extend_from_slice(&records[0].to_bytes());
+        assert!(Session::unlock(b"pw", &tail).is_err());
+    }
+
+    #[test]
+    fn session_debug_does_not_print_key_material() {
+        let bytes = write_document(b"pw", "body").unwrap();
+        let session = Session::unlock(b"pw", &bytes).unwrap();
+        let text = format!("{session:?}");
+        assert!(text.contains("Session"));
+        assert!(text.contains("text_len"));
+        assert!(!text.contains("file_key"));
     }
 
     #[test]

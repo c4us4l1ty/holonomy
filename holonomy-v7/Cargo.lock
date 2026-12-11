@@ -2135,6 +2135,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "holonomy-v7-wavefunction-store"
+version = "0.1.0"
+dependencies = [
+ "holonomy-v7-wavefunction-format",
+]
+
+[[package]]
 name = "holonomy-v7-wavefunction-kat"
 version = "0.1.0"
 dependencies = [
