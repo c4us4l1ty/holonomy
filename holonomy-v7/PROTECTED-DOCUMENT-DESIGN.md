@@ -107,7 +107,7 @@ Rules:
 - Each record's AAD binds `file_id`, `format_version`, `seq`, `type`, `epoch`, `plain_len`, and `header_hash`. A record removed, reordered, retyped, or truncated fails authentication.
 - Record `plain_len` ≤ 64 KiB hard, target 16 KiB. Reject oversize before allocating.
 - A save appends only changed segments plus a new commit record; it does not overwrite committed records in place.
-- **AAD is a fixed-layout, fixed-length struct — not a serialization.** Because all fields are fixed-width (`file_id` 32 B, `format_version` u16, `seq` u64, `type` u8, `epoch` u32, `plain_len` u32, `header_hash` 32 B), the AAD is the 84-byte little-endian concatenation in that exact order with no varints and no separators. This removes any length-ambiguity or field-confusion risk; there is nothing to parse. Define it once as `const` offsets and test the byte layout against a KAT. `REVIEW:` (confirm only) approve the 84-byte fixed layout and field order.
+- **AAD is a fixed-layout, fixed-length struct — not a serialization.** All fields are fixed-width and concatenated little-endian in a fixed order with no varints and no separators, so there is nothing to parse and no length ambiguity: `file_id` 32 B, `format_version` u16 (2), `seq` u64 (8), `type` u8 (1), `epoch` u32 (4), `plain_len` u32 (4), `header_hash` 32 B, `aad_reserved` u8 (1, MUST be 0). The listed authenticated fields sum to **83** bytes; the explicit reserved byte brings the struct to a round **84** bytes and leaves room for a future flag without a layout break. (An earlier revision of this document said "84-byte concatenation" of the fields without the reserved byte; that was an arithmetic error — 32+2+8+1+4+4+32 = 83 — now corrected.) Offsets are defined once as `const`s in `crates/wavefunction-size` and the byte layout is asserted by a test. `REVIEW:` (confirm only) approve the 84-byte layout with the reserved byte and field order.
 - **`file_id` is a random 32-byte value generated once when the file is created** and stored in the header. It is *not* derived from content or the KEM transcript, so it stays stable across every append and re-key of the same file and never changes when content changes. It is bound into every record's AAD, so records transplanted between two files (even with the same passphrase and epoch) fail authentication. Compaction mints a **new** `file_id` for the new file (it is a new file); the compaction marker records the predecessor's `file_id`+`header_hash` for provenance. `REVIEW:` (confirm only) approve random-`file_id`-per-file rather than a deterministic derivation.
 
 ## 6. Record types (minimum set; unknown types rejected)
@@ -150,10 +150,19 @@ Aligns with FILE-3/FILE-4:
 - Old ciphertext may persist in backups; the UI must say so.
 - Edited/deleted text remains in older encrypted records until compaction; disclose.
 
-## 10. Size budgets (targets to measure, not claims)
+## 10. Size budgets (CI-measured from the format accounting)
 
-- 1 KiB note → ≤64 KiB file (incl. PQC envelope + witness). `REVIEW:` with a real ML-KEM-768 ciphertext + XChaCha20 record + manifest, confirm the envelope fits well under this; record measured numbers.
-- Larger files → ≤5% + 64 KiB overhead beyond payload. Save appends ≤64 KiB of commit/index metadata. These are **gates to measure** once implemented, not current facts.
+A non-cryptographic crate `crates/wavefunction-size` encodes the byte accounting below and asserts every budget in CI (the §13 "envelope size" measurement). It uses the *normative* primitive sizes (X-Wing ciphertext 1120 B, nonce 24 B, tag 16 B, hashes 32 B) and the §5 framing; it exercises **no** cryptography. A real implementation must reproduce these sizes exactly — divergence is the signal that this accounting (or the implementation) is wrong.
+
+Measured accounting (per-file numbers emitted as the `wavefunction-size` CI artifact):
+
+- Fixed header = 78 B; passphrase slot = 72 B; each X-Wing recipient slot = 1192 B.
+- Record frame = 41 B (seq 8 + epoch 4 + type 1 + plain_len 4 + nonce 24); per-record ciphertext adds `plain + 16` tag; AAD is recomputed, not stored.
+- **1 KiB note → ≤64 KiB** holds comfortably, including up to 4 X-Wing recipient slots. This resolves the earlier "confirm with a real envelope" review item *at the framing level*; the remaining work is a real-crypto cross-check once code exists.
+- **Larger files → ≤5% + 64 KiB overhead** holds for 64 KiB / 1 MiB / 10 MiB payloads, with and without a recipient slot.
+- **A normal save appends ≤64 KiB** of commit/index metadata (a small segment record plus the manifest-bearing commit), never the whole document.
+
+These are budgeting facts about the *format*, not encryption guarantees. The proof that ciphertext is exactly `plain+16` and the envelope exactly these sizes comes only when the real primitives are wired in; this crate keeps the budget a gate in the meantime.
 
 ## 11. Threat model summary (explicit)
 
@@ -184,7 +193,9 @@ The eight questions in the first version of this document have been resolved or 
 | 7 | External monotonic anchor | none in v1; rollback-to-prefix disclosed (§7) | confirm out of scope |
 | 8 | Crate selection & pinning | RustCrypto, Apache-2.0/MIT, but **pre-1.0 + unaudited**; `x-wing` on draft-06 vs current -11 (§2.1) | pin crate+draft, verify KAT at matched revision |
 
-**Net effect: the *construction* is fully specified and cited; what remains is (a) a few "confirm only" approvals, and (b) four measurements (Argon2id on-device, durability fault-injection, envelope size for the 1 KiB↔≤64 KiB budget, and KAT verification at a pinned draft revision).** Block 4 stays "design in review; no code" until (a) confirmations are recorded and (b) the measurements are produced on a real device/runner. It is no longer blocked on *undecided cryptography* — only on confirmation and measurement. The one remaining *implementation risk*, not a design question, is that the PQ crates are unaudited and pre-1.0; see §2.1.
+**Envelope-size measurement is now CI-gated.** `crates/wavefunction-size` computes and asserts the §10 size budgets on every run (non-cryptographic framing accounting; see §10). This closes the "does a 1 KiB note fit in ≤64 KiB / is overhead ≤5%+64 KiB" question at the accounting level. The remaining real-crypto cross-check waits on implementation.
+
+**Net effect: the *construction* is fully specified and cited; what remains is (a) a few "confirm only" approvals, and (b) three device/implementation measurements (on-device Argon2id cost, per-filesystem durability fault-injection, and KAT verification at a pinned draft revision).** Block 4 stays "design in review; no code" until (a) confirmations are recorded and (b) the measurements are produced on a real device/runner. It is no longer blocked on *undecided cryptography* — only on confirmation and measurement. The one remaining *implementation risk*, not a design question, is that the PQ crates are unaudited and pre-1.0; see §2.1.
 
 ## 14. References
 
