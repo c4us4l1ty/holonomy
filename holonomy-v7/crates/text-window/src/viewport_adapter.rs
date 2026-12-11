@@ -12,7 +12,7 @@
 //! single returned payload exceeds 4 KiB. It does not render, lay out, choose
 //! fonts, or assert any latency.
 
-use crate::chunked_source::{ChunkedSource, ChunkedSourceError, CHUNKED_SOURCE_QUERY_BYTES};
+use crate::chunked_source::{CHUNKED_SOURCE_QUERY_BYTES, ChunkedSource, ChunkedSourceError};
 use std::ops::Range;
 
 /// A single bounded text payload for one rendered segment.
@@ -129,16 +129,17 @@ impl<'a> ViewportAdapter<'a> {
         visible_lines: usize,
         overscan_lines: usize,
     ) -> Result<ViewportFrame, ViewportError> {
-        let line_ranges = match self
-            .source
-            .visible_line_ranges(first_visible_line, visible_lines, overscan_lines)
-        {
-            Ok(ranges) => ranges,
-            Err(ChunkedSourceError::TooManyVisibleLines) => {
-                return Err(ViewportError::TooManyVisibleLines);
-            }
-            Err(error) => return Err(ViewportError::Source(error)),
-        };
+        let line_ranges =
+            match self
+                .source
+                .visible_line_ranges(first_visible_line, visible_lines, overscan_lines)
+            {
+                Ok(ranges) => ranges,
+                Err(ChunkedSourceError::TooManyVisibleLines) => {
+                    return Err(ViewportError::TooManyVisibleLines);
+                }
+                Err(error) => return Err(ViewportError::Source(error)),
+            };
 
         let mut frame = ViewportFrame {
             line_ranges: line_ranges.clone(),
