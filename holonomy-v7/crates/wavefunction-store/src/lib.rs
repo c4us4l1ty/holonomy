@@ -127,6 +127,15 @@ impl Store {
         text: &str,
     ) -> Result<Self, StoreError> {
         let path = path.into();
+        // Refuse to clobber: `expected: None` at this layer means "the file must
+        // not exist", so creating over an existing document is a conflict.
+        let existing = persist::file_state(&path)?;
+        if existing.is_some() {
+            return Err(StoreError::Conflict {
+                expected: None,
+                found: existing,
+            });
+        }
         let bytes = format::write_document(passphrase, text)?;
         persist::publish_atomically(&path, &bytes, None)?;
         let session = format::Session::unlock(passphrase, &bytes)?;
@@ -331,7 +340,10 @@ mod tests {
         let path = scratch.path("note.wavefunction");
         Store::create(&path, b"pw", "keep me").unwrap();
         // The second create fails, but the on-disk document is untouched.
-        assert!(Store::create(&path, b"pw", "replacement").is_err());
+        assert!(matches!(
+            Store::create(&path, b"pw", "replacement"),
+            Err(StoreError::Conflict { expected: None, .. })
+        ));
         assert_eq!(Store::open(&path, b"pw").unwrap().text(), "keep me");
         assert!(matches!(
             Store::open(&path, b"wrong"),
