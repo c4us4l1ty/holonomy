@@ -1,10 +1,10 @@
 # Protected document core: `.wavefunction` format design (Block 4)
 
-Status: **proposal for independent review. Not implemented. No cryptographic code exists in `holonomy-v7/`.**
+Status: **construction specified with normative references; not implemented; awaiting confirmation + device measurements. No cryptographic code exists in `holonomy-v7/`.**
 
-This document is the Block 4 exit prerequisite from `BUILD-PLAN.md`: "Design and independently review `.wavefunction` KEM/AEAD/PQC roles, Argon2id profile, record bounds, nonce/key epochs, and variable-length format **before implementation**." It proposes a construction, states the residual risks it cannot remove, and lists the questions a reviewer must answer before any code is written. It does not claim confidentiality, durability, or release readiness. It must stay consistent with `PRD.md` sections 4.2, FILE-3, FILE-4, and 4.5; where they disagree, the PRD wins and this document is wrong.
+This document is the Block 4 exit prerequisite from `BUILD-PLAN.md`: "Design and independently review `.wavefunction` KEM/AEAD/PQC roles, Argon2id profile, record bounds, nonce/key epochs, and variable-length format **before implementation**." The cryptography is now *selected, not invented*: every primitive cites a normative source (RFC 9106, FIPS 203, draft-irtf-cfrg-xchacha, draft-connolly-cfrg-xwing-kem, RFC 5869). The remaining blockers are a handful of "confirm only" approvals and four measurements on real hardware — see §13. It does not claim confidentiality, durability, or release readiness. It must stay consistent with `PRD.md` sections 4.2, FILE-3, FILE-4, and 4.5; where they disagree, the PRD wins and this document is wrong.
 
-**Do not implement from this document until each `REVIEW:` item is resolved in writing.** Inventing a cryptographic construction is prohibited by the PRD; every primitive below is an attempt to *select standard, reviewed algorithms and compose them with a documented, reviewed envelope*, not to design new cryptography.
+**Do not implement from this document until the §13 confirmations are recorded and the §13 measurements produced.** Inventing cryptographic structure is prohibited; this revision only *selects* standard algorithms and composes them with a documented envelope. Any `REVIEW:` tagged "(confirm only)" is a yes/no on a stated decision — not an invitation to redesign it in prose.
 
 ## 1. Goals and non-goals
 
@@ -23,46 +23,61 @@ Non-goals and explicit non-claims (from 4.5):
 - Not secure against a compromised OS/kernel/display stack or an unlocked, observed process.
 - Compaction cannot erase ciphertext in external backups.
 
-## 2. Cryptographic primitives (proposed; subject to review)
+## 2. Cryptographic primitives (selected, referenced)
 
-The PRD requires post-quantum confidentiality and mandates independent review of the exact envelope and algorithms. The proposal below chooses current, standardized or standardization-track primitives and relies on libraries rather than hand-rolled code.
+The PRD requires post-quantum confidentiality and mandates independent review of the exact envelope and algorithms. Each primitive below is a **named, externally specified construction** chosen verbatim, not invented. A reviewer should confirm the crate choices, not the constructions.
 
-| Role | Proposed primitive | Rationale | REVIEW |
+| Role | Selected primitive | Normative reference | Rationale |
 | --- | --- | --- | --- |
-| Content encryption (AEAD) | XChaCha20-Poly1305 (`chacha20poly1305` crate) | 192-bit nonce removes nonce-reuse risk under random generation; widely reviewed; constant-time in RustCrypto | Confirm crate, version pinning, and that a 24-byte random nonce per record satisfies the nonce budget |
-| Post-quantum KEM | ML-KEM-768 (FIPS 203) via a reviewed crate | Standardized; hybrid for key establishment | Confirm crate/license/constant-time posture; confirm parameter set |
-| Classical KEM (hybrid) | X25519 | Hybrid PQ+classical is defense-in-depth against both | Confirm hybrid combiner (e.g. §3) is an accepted construction, not invented |
-| Key derivation | HKDF-SHA-256 for subkeys; **Argon2id** for passphrase→master key | Standard KDFs | Confirm Argon2id parameters (§4) meet the resource budget while resisting offline attack |
-| Hashing / transcript | SHA-256 / SHA-512 | Ubiquitous, reviewed | Confirm witness-chain hash choice |
-| Digital signature (release authenticity) | ML-DSA (FIPS 204) + Ed25519 hybrid | PQC mandate | Out of scope for the file format proper; belongs to the release gate |
+| Content encryption (AEAD) | XChaCha20-Poly1305 | IRTF `draft-irtf-cfrg-xchacha-03`; builds on RFC 8439 ChaCha20-Poly1305 | 192-bit nonce makes random-nonce generation safe: ≈2^80 messages under one key at 2^-32 collision probability, so no per-record nonce counter is needed. Tag is the full 16 bytes; truncation is forbidden by the draft. |
+| Hybrid PQ/traditional KEM | **X-Wing** (X25519 + ML-KEM-768, SHA3-256 combiner) | `draft-connolly-cfrg-xwing-kem`; ML-KEM-768 is FIPS 203 | X-Wing is a *fixed* construction, not a generic combiner: `ss = SHA3-256(ss_M ‖ ss_X ‖ ct_X ‖ pk_X ‖ label)`, label `0x5c2e2f2f5e5c`. It binds the X25519 ciphertext and public key (strongly binding, MAL-BIND-K-CT/PK), and is IND-CCA secure if *either* ML-KEM-768 or X25519 holds. |
+| Passphrase → master key | **Argon2id** | RFC 9106 | RFC 9106 §4 recommends Argon2id as the default type. Parameters resolved in §4. |
+| Subkey / KEM-secret derivation | HKDF-SHA-256 | RFC 5869 | Standard extract-then-expand for domain-separated subkeys. |
+| Witness-chain hash | SHA-256 | FIPS 180-4 | Ubiquitous, reviewed. |
+| Release authenticity (not the file format) | ML-DSA (FIPS 204) + Ed25519 hybrid | FIPS 204; RFC 8032 | Out of scope for the file format; belongs to the release gate. |
 
-**Construction-safety rule:** if a reviewer cannot cite a standard, reviewed composition for §3 padding/combiner, the design is rejected and re-scoped — it must not be implemented informally.
+**Why not the TLS `X25519MLKEM768` variant.** TLS group 0x11EC uses plain concatenation `ss_MLKEM ‖ ss_X25519` and is only binding because the TLS 1.3 transcript hash surrounds it. A standalone file format has no such transcript, so X-Wing's self-contained SHA3-256 combiner is the correct choice here, not the TLS variant.
 
-## 3. Envelope / key hierarchy (proposed)
+**Construction-safety rule (satisfied).** No construction is composed ad hoc: X-Wing is adopted verbatim from the draft, AEAD and Argon2id from their specs. If a future reviewer replaces any row, the replacement must likewise cite a normative reference.
+
+### 2.1 Library and supply-chain findings (blocking for implementation)
+
+Verified against current crates as of this writing; these are the real risks, not the constructions:
+
+- **All PQ crates are pre-1.0 and unaudited.** RustCrypto `ml-kem` (FIPS 203) and `x-wing` state in their own docs that they "ha[ve] never been independently audited". Treat unaudited PQ code as a known, disclosed risk, not a solved one.
+- **Draft-version mismatch.** RustCrypto `x-wing` currently "matches the draft RFC version 06"; the current draft is **-11** (Sept 2026). The combiner label and ML-KEM finalization shifted across early revisions, so **test vectors only compare at a matched draft version.** Pin the crate, pin the draft revision, and verify against that revision's KAT vectors — see §13 Q8.
+- **Licensing** is Apache-2.0 OR MIT across the RustCrypto stack, compatible with the project's retained MIT notices.
+- **Alternative to consider:** a validated, independently-audited implementation family (e.g. a formally-specified C/asm library with its own audit) may be preferred over unaudited pure-Rust PQ for the envelope. `REVIEW:` decide audited-vs-pure-Rust, and if audited, resolve cross-compilation to Android.
+
+## 3. Envelope / key hierarchy (resolved)
 
 ```
-passphrase ──Argon2id(salt, params)──► master key (MK)
-random 32B file key (FK)  ── wrapped by hybrid KEM (ML-KEM-768 + X25519) to a
-                            per-file recipient, and/or by MK-derived KEK
-HKDF(MK, "wavefunction/v1/record-key", epoch) ──► record key per key-epoch
+passphrase ──Argon2id(salt, params, §4)──► master key MK (32 B)
+random 32B file key FK
+   FK ──XChaCha20-Poly1305 keyed by HKDF(MK)──► "passphrase slot" in the header
+   FK ──X-Wing encapsulate to a recipient public key──► optional "recipient slots"
+record_key(epoch) = HKDF-SHA-256(ikm = FK, info = "wavefunction/v1/record-key" ‖ epoch)
 record_key + random 24B nonce ──XChaCha20-Poly1305──► ciphertext of one record
 ```
 
-Open questions the reviewer must settle:
+**Decision — passphrase-first, KEM optional.** The product story (PRD §3, New defaults to a protected `.wavefunction`) is passphrase-based, so the *primary* slot is the passphrase-derived MK wrapping the random file key. This indirection means a passphrase change re-wraps only `FK` (cheap), never rewrites content records. X-Wing recipient slots exist for the KEM the PRD already mandates and enable future sharing/device keys, but **no feature requires a recipient slot in v1**; the header format is built to carry zero or more slots so adding them later needs no format break. `REVIEW:` confirm that shipping v1 with zero recipient slots is acceptable, or name the first feature that needs one.
 
-- `REVIEW:` Is the primary user-facing key a **passphrase-derived MK** only, or MK *plus* a hybrid-KEM recipient (e.g. device key)? The PRD mentions KEM roles but the product story is passphrase-first; reconcile before coding.
-- `REVIEW:` Hybrid combiner. A common accepted form is `K = HKDF(mlkem_shared || x25519_shared, transcript)`. Confirm this specific composition is standard enough to adopt verbatim, or name the reference construction to copy.
-- `REVIEW:` Key epochs. Define when a new epoch begins (compaction, explicit rekey, periodic rotation?) and how records name their epoch without revealing key material. Confirm the epoch id is safe to store in cleartext authenticated metadata.
+**Decision — combiner is X-Wing, adopted verbatim.** §2's X-Wing construction replaces the earlier "invent a hybrid combiner" placeholder. There is no free-form combiner decision left; the only open item is the crate/draft pin (§2.1).
 
-## 4. Argon2id profile (proposed; measured before freeze)
+**Decision — key epochs.** A new epoch begins *only* on explicit rekey or on compaction, never periodically (periodic rotation would create unbounded re-encryption work on large append-only files and is not required by the PRD). The record's `epoch` is a `u32` stored in cleartext **authenticated** metadata (it is bound into the AEAD AAD, §5). It reveals only which key generation encrypted a record — it does not reveal key material and has negligible confidentiality impact. Records from an older epoch stay decryptable via `record_key(old_epoch)` until compaction rewrites the file under a new `FK`/epoch.
 
-The PRD's resource ledger requires reporting peak Argon2id memory per release and failing a gate on regression. Proposed *starting* profile to be measured on the reference runner, not asserted here:
+## 4. Argon2id profile (resolved from RFC 9106; one measurement remains)
 
-- Argon2id v1.3, `t` (iterations) ≥ 3, `m` (memory) ≥ 64 MiB, `p` (parallelism) = 4, 16-byte random salt stored in the header.
-- Parameters are stored **in the authenticated header** so old files keep opening after defaults change; a migration re-wraps the file key under new parameters only on explicit user action.
-- `REVIEW:` Choose the concrete `m`,`t`,`p` from measured offline-attack cost vs. the app's peak-memory budget on the lowest supported device (Android). Do not pick numbers without that measurement. Record them as a versioned "KDF profile id" in the header.
+RFC 9106 §4 defines two uniformly-safe options. Select the **second recommended option** as the v1 default:
 
-## 5. File layout (proposed; variable-length record stream)
+- **Argon2id v1.3, `t = 3` iterations, `p = 4` lanes, `m = 2^16 KiB = 64 MiB`, 16-byte (128-bit) random salt, 32-byte (256-bit) tag.** This is RFC 9106's "SECOND RECOMMENDED option … for memory-constrained environments". The first recommended option (`t = 1`, `p = 4`, `m = 2^21 KiB = 2 GiB`) is rejected for v1 because a 2 GiB transient allocation is not acceptable on the lowest supported Android device or in a confined Linux process; Argon2id memory is the product's stated peak-memory budget line.
+- Parameters live in the **authenticated header** as a versioned `kdf_profile` id plus explicit `m,t,p,salt` so old files keep opening after defaults change. A profile change never rewrites content; it re-wraps `FK` only on explicit user action.
+- Salt is 128-bit per RFC 9106 (sufficient for all applications).
+- Enable the library's memory-wiping option when hashing (RFC 9106 §4 step 9), since cold-boot/side-channel adversary is in scope per §2's AEAD rationale.
+
+`REVIEW:` (measurement, not design) Confirm 64 MiB × t=3 completes within the accepted unlock latency budget on the lowest supported Android device and the confined Linux target, and record the measured wall time and peak RSS in the release ledger. If 64 MiB is too much on the floor device, the RFC's selection method (fix p=4, take the largest affordable m, then raise t) governs the fallback — do not invent a third parameter set.
+
+## 5. File layout (variable-length record stream)
 
 Self-describing, versioned, independent of app release numbers. All integers little-endian. Lengths validated and bounded **before** allocation.
 
@@ -92,10 +107,10 @@ Rules:
 - Each record's AAD binds `file_id`, `format_version`, `seq`, `type`, `epoch`, `plain_len`, and `header_hash`. A record removed, reordered, retyped, or truncated fails authentication.
 - Record `plain_len` ≤ 64 KiB hard, target 16 KiB. Reject oversize before allocating.
 - A save appends only changed segments plus a new commit record; it does not overwrite committed records in place.
-- `REVIEW:` Confirm the exact AAD byte encoding (canonical, unambiguous, e.g. length-prefixed fields or a fixed struct) so it cannot be confused across fields.
-- `REVIEW:` File id provenance: derive from header hash, random, or KEM transcript? It must be stable across saves and bound into every record.
+- **AAD is a fixed-layout, fixed-length struct — not a serialization.** Because all fields are fixed-width (`file_id` 32 B, `format_version` u16, `seq` u64, `type` u8, `epoch` u32, `plain_len` u32, `header_hash` 32 B), the AAD is the 84-byte little-endian concatenation in that exact order with no varints and no separators. This removes any length-ambiguity or field-confusion risk; there is nothing to parse. Define it once as `const` offsets and test the byte layout against a KAT. `REVIEW:` (confirm only) approve the 84-byte fixed layout and field order.
+- **`file_id` is a random 32-byte value generated once when the file is created** and stored in the header. It is *not* derived from content or the KEM transcript, so it stays stable across every append and re-key of the same file and never changes when content changes. It is bound into every record's AAD, so records transplanted between two files (even with the same passphrase and epoch) fail authentication. Compaction mints a **new** `file_id` for the new file (it is a new file); the compaction marker records the predecessor's `file_id`+`header_hash` for provenance. `REVIEW:` (confirm only) approve random-`file_id`-per-file rather than a deterministic derivation.
 
-## 6. Record types (proposed minimum set)
+## 6. Record types (minimum set; unknown types rejected)
 
 | type | payload | notes |
 | --- | --- | --- |
@@ -105,16 +120,17 @@ Rules:
 | `0x10` commit | manifest + witness link | terminal per save |
 | `0x11` compaction marker | new-file provenance | records that this file re-keyed a prior one |
 
-`REVIEW:` finalize type registry and reserved ranges; ensure unknown types are rejected, not silently skipped.
+**Decision — unknown types are a hard error.** A reader rejects any record whose `type` is not in its compiled-in registry for the file's `format_version`; it never skips or passes through an unknown type, because silently ignoring a record could drop committed content or bypass a future integrity control. New types require a `format_version` bump and a migration fixture. `REVIEW:` (confirm only) approve reject-unknown-types and the reserved layout: `0x01–0x0F` structural, `0x10–0x1F` commit/witness, `0x20–0x7F` content, `0x80–0xFF` reserved/rejected.
 
-## 7. Commit and witness chain (proposed)
+## 7. Commit and witness chain
 
 - A save writes staged records, `sync`s them, then appends a **commit** record binding the ordered set of `seq`s and their content hashes plus `previous_commit_hash`, then `sync`s the commit.
 - Recovery scans for the last fully verified commit whose chain of `previous_commit_hash` links is intact and whose records all authenticate. Partially written tails after the last commit are discarded, never surfaced as text.
 - The witness chain detects reordering and mid-file truncation. It **cannot** detect a byte-perfect revert to an earlier valid committed prefix without an external trusted monotonic anchor (disclosed, per PRD).
-- `REVIEW:` Whether the witness link hashes the full commit record or a canonical subset; whether any external anchor (OS-level monotonic counter, remote notary) is ever in scope (currently assumed no).
+- **Witness link = SHA-256 over the full commit record's canonical bytes** (its AAD-bound ciphertext plus its cleartext `seq`), not a subset. Hashing the whole record is simplest to reason about and leaves nothing unauthenticated. `REVIEW:` (confirm only).
+- **No external monotonic anchor is in scope** for v1: no OS counter, no remote notary, no network service (consistent with the offline mandate). Therefore a byte-perfect rollback to an older valid committed prefix is **undetectable from the file alone** and is disclosed as a residual risk (PRD FILE-3). If a future product needs rollback detection, it is a separate, explicitly networked feature and must not be smuggled into the file format.
 
-## 8. Save transaction and durability (proposed)
+## 8. Save transaction and durability
 
 Aligns with FILE-3/FILE-4:
 
@@ -126,9 +142,9 @@ Aligns with FILE-3/FILE-4:
 6. Detect external modification before append; offer a safe conflict path.
 7. Keep software-level atomicity tests distinct from power-loss/device-cache claims (PRD FILE-4).
 
-`REVIEW:` Exact `fsync`/`fdatasync` discipline per supported filesystem and the wording for what durability is actually proven (software atomicity vs. power-loss) — this must be a measured, platform-specific claim, not a blanket promise.
+**Decision — what is and is not claimed.** The implementation commits with `fsync` on the staged records and then `fsync` on the appended commit record before reporting success (POSIX `fsync`, or the platform equivalent). This establishes **software-level atomicity**: after a process crash or a clean interruption, recovery yields either the previous or the new commit, never a half-written one. It does **not** by itself establish **power-loss / device-cache durability**, because some filesystems may not persist `fsync`-completed data across a sudden power loss. `REVIEW:` (measurement) qualify the exact durability claim per supported filesystem and storage (ext4/btrfs/xfs, Android SAF): run power-loss/interruption fault injection, and word the user-facing promise to match what the tests actually prove. Until measured, the product says "the previous commit is preserved on interruption," not "durable across power loss."
 
-## 9. Compaction and rekey (proposed)
+## 9. Compaction and rekey
 
 - Compaction writes a **new** `.wavefunction` with a fresh file key/epoch, verifying every record during the copy, then atomically replaces only after the new file fully verifies. Never compact destructively in place.
 - Old ciphertext may persist in backups; the UI must say so.
@@ -153,15 +169,31 @@ Detected: bit-flips, trunk, reorder, retype, record swap between files, forged/t
 - Resource: peak plaintext owned, peak Argon2id memory, encrypted bytes per save, save-growth, all reported in the release ledger.
 - Fuzz the parser/envelope with bounded inputs; no panic on malformed input.
 
-## 13. Open review questions (blocking)
+## 13. Review status
 
-1. Hybrid KEM combiner (§3) — adopt a named standard construction verbatim; which one?
-2. Argon2id concrete parameters backed by a same-device measurement (§4).
-3. Primary key model: passphrase-only vs. passphrase + device recipient (§3).
-4. Exact AAD canonical encoding and `file_id` provenance (§5).
-5. Record-type registry and unknown-type policy (§6).
-6. `fsync` discipline and the precise durability claim per platform (§8).
-7. Whether any external monotonic anchor is ever in scope (§7).
-8. Crate selection, licenses, pinning, and constant-time/`no_std` posture for every primitive (§2).
+The eight questions in the first version of this document have been resolved or split into a *design decision* (now made, cited) plus a *measurement* (still required before claiming a number). Status:
 
-Until 1–8 are answered and recorded, Block 4 stays "design in review" and **no cryptographic code is written**.
+| # | Question | Resolution | Remaining work |
+| --- | --- | --- | --- |
+| 1 | Hybrid KEM combiner | **X-Wing**, adopted verbatim (§2) | verdict on audited-vs-pure-Rust impl (§2.1) |
+| 2 | Argon2id parameters | RFC 9106 second-recommended: t=3, p=4, m=64 MiB, 128-bit salt (§4) | same-device latency/RSS measurement |
+| 3 | Primary key model | passphrase-first; KEM recipient slots optional, zero in v1 (§3) | confirm zero-recipient v1 is acceptable |
+| 4 | AAD encoding & `file_id` | 84-byte fixed-layout AAD; random 32-byte per-file `file_id` (§5) | confirm byte layout against a KAT |
+| 5 | Record-type registry | reject-unknown-types; reserved ranges (§6) | confirm ranges |
+| 6 | Durability claim | software atomicity now; power-loss TBD (§8) | per-filesystem fault-injection |
+| 7 | External monotonic anchor | none in v1; rollback-to-prefix disclosed (§7) | confirm out of scope |
+| 8 | Crate selection & pinning | RustCrypto, Apache-2.0/MIT, but **pre-1.0 + unaudited**; `x-wing` on draft-06 vs current -11 (§2.1) | pin crate+draft, verify KAT at matched revision |
+
+**Net effect: the *construction* is fully specified and cited; what remains is (a) a few "confirm only" approvals, and (b) four measurements (Argon2id on-device, durability fault-injection, envelope size for the 1 KiB↔≤64 KiB budget, and KAT verification at a pinned draft revision).** Block 4 stays "design in review; no code" until (a) confirmations are recorded and (b) the measurements are produced on a real device/runner. It is no longer blocked on *undecided cryptography* — only on confirmation and measurement. The one remaining *implementation risk*, not a design question, is that the PQ crates are unaudited and pre-1.0; see §2.1.
+
+## 14. References
+
+- **RFC 9106** — Argon2 Memory-Hard Function (Argon2id, parameter recommendations). <https://www.rfc-editor.org/rfc/rfc9106>
+- **FIPS 203** — ML-KEM (Module-Lattice-Based Key-Encapsulation Mechanism Standard).
+- **draft-connolly-cfrg-xwing-kem** (current revision -11) — X-Wing hybrid KEM, combiner and KAT vectors. <https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/>
+- **draft-irtf-cfrg-xchacha-03** — XChaCha20-Poly1305 AEAD (192-bit nonce; expired but widely implemented). <https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha-03>
+- **RFC 8439** — ChaCha20-Poly1305 AEAD (base construction under XChaCha).
+- **RFC 5869** — HKDF (subkey derivation).
+- **RFC 8032** — EdDSA / Ed25519 (release signing, out of file-format scope).
+- **FIPS 204** — ML-DSA (release signing, out of file-format scope).
+- RustCrypto crates: `argon2`, `chacha20poly1305`, `hkdf`, `sha2`/`sha3`, `ml-kem`, `x-wing` (Apache-2.0 OR MIT; PQ crates pre-1.0 and unaudited — see §2.1).
