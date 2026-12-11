@@ -61,6 +61,7 @@ impl std::fmt::Display for FormatError {
             FormatError::RecordAuthFailed => write!(f, "record authentication failed"),
             FormatError::TruncatedHeader => write!(f, "truncated or malformed header"),
             FormatError::NotUtf8 => write!(f, "decrypted document is not valid UTF-8"),
+            FormatError::BadSequence => write!(f, "record sequence is incomplete or reordered"),
             FormatError::Crypto(e) => write!(f, "crypto error: {e}"),
         }
     }
