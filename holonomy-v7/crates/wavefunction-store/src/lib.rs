@@ -52,6 +52,8 @@ pub enum StoreError {
         /// The file that is locked.
         path: PathBuf,
     },
+    /// An operation that would discard an unsaved edit was refused.
+    UnsavedChanges,
     /// A save was attempted on a document that was never opened or created.
     NoDocument,
     /// The file was written by a newer build. Distinguishes "too new to open
@@ -91,6 +93,7 @@ impl std::fmt::Display for StoreError {
             StoreError::Locked { path } => {
                 write!(f, "{} is locked by another process", path.display())
             }
+            StoreError::UnsavedChanges => write!(f, "the document has unsaved changes"),
             StoreError::NoDocument => write!(f, "no document is open"),
             StoreError::NewerVersion { version, supported } => write!(
                 f,
@@ -236,8 +239,12 @@ pub struct Store {
     session: format::Session,
     /// The file as this store last observed it, for conflict detection.
     state: Option<FileState>,
-    /// Text is dirty when the draft differs from the last saved text.
+    /// Text as of the last successful save, so `is_dirty` compares the editor
+    /// buffer against what is actually on disk rather than against itself.
     saved_text: String,
+    /// The editor's buffer when it has unsaved edits. `None` means the buffer is
+    /// identical to the saved text.
+    draft: Option<String>,
 }
 
 impl Store {
@@ -269,6 +276,7 @@ impl Store {
             session,
             state,
             saved_text: text.to_string(),
+            draft: None,
         })
     }
 
@@ -305,6 +313,7 @@ impl Store {
             session,
             state,
             saved_text,
+            draft: None,
         })
     }
 
@@ -318,19 +327,20 @@ impl Store {
     ) -> Result<(Self, usize), StoreError> {
         let path = path.into();
         let bytes = read(&path)?;
-        let recovery = format::recover_document(passphrase, &bytes)?;
-        let discarded = recovery.discarded;
-        // Rebuild a clean file from the recovered state so the session's saved
-        // bytes match what the path will hold after the next save.
-        let clean = format::write_document(passphrase, &recovery.document.text)?;
-        let session = format::Session::unlock(passphrase, &clean)?;
+        let mut session = format::Session::unlock_verifying(passphrase, &bytes)?;
+        // Adopt the committed prefix already on disk rather than rewriting the
+        // file: rebuilding from text would silently drop history and rotate keys
+        // just because a crash left a tail behind.
+        let discarded = session.recover(&bytes)?;
+        let saved_text = session.text().to_string();
         let state = persist::file_state(&path)?;
         Ok((
             Self {
                 path,
                 session,
                 state,
-                saved_text: recovery.document.text,
+                saved_text,
+                draft: None,
             },
             discarded,
         ))
@@ -355,14 +365,41 @@ impl Store {
         &self.path
     }
 
-    /// The last saved text.
+    /// The editor's current text: the unsaved draft when there is one,
+    /// otherwise what is on disk.
     pub fn text(&self) -> &str {
-        self.session.text()
+        match &self.draft {
+            Some(draft) => draft,
+            None => self.session.text(),
+        }
     }
 
-    /// Whether the draft differs from what is on disk.
+    /// Whether the editor buffer differs from what is on disk.
+    ///
+    /// This was previously `session.text() != saved_text`, which compared the
+    /// saved text with itself and could therefore never be true. The draft is now
+    /// held explicitly so "unsaved changes" is representable at all.
     pub fn is_dirty(&self) -> bool {
-        self.session.text() != self.saved_text
+        self.draft.is_some()
+    }
+
+    /// Replace the editor buffer without saving.
+    pub fn set_draft(&mut self, draft: String) {
+        if draft == self.saved_text {
+            self.draft = None;
+        } else {
+            self.draft = Some(draft);
+        }
+    }
+
+    /// Discard unsaved edits, returning to the last saved text.
+    pub fn discard_draft(&mut self) {
+        self.draft = None;
+    }
+
+    /// The text as it was last saved.
+    pub fn saved_text(&self) -> &str {
+        &self.saved_text
     }
 
     /// Append `more` to the document and publish it.
@@ -375,6 +412,13 @@ impl Store {
         persist::publish_atomically(&self.path, &bytes, self.state)?;
         self.state = persist::file_state(&self.path)?;
         self.saved_text = self.session.text().to_string();
+        // A draft that only added text is now on disk; anything else keeps the
+        // store dirty, which is the honest answer for an unsupported edit.
+        self.draft = match &self.draft {
+            Some(draft) if *draft == self.saved_text => None,
+            Some(draft) => Some(draft.clone()),
+            None => None,
+        };
         Ok(())
     }
 
@@ -384,6 +428,23 @@ impl Store {
         persist::publish_atomically(&self.path, &bytes, self.state)?;
         self.state = persist::file_state(&self.path)?;
         self.saved_text = self.session.text().to_string();
+        self.draft = None;
+        Ok(())
+    }
+
+    /// Compact the document into fresh keys and publish it (design §9).
+    ///
+    /// Compaction rewrites the whole file from the *saved* text, so an unsaved
+    /// draft is refused rather than silently dropped.
+    pub fn save_compacted(&mut self) -> Result<(), StoreError> {
+        if self.is_dirty() {
+            return Err(StoreError::UnsavedChanges);
+        }
+        let bytes = self.session.compact()?;
+        persist::publish_atomically(&self.path, &bytes, self.state)?;
+        self.state = persist::file_state(&self.path)?;
+        self.saved_text = self.session.text().to_string();
+        self.draft = None;
         Ok(())
     }
 
@@ -401,6 +462,7 @@ impl Store {
         }
         let bytes = read(&self.path)?;
         self.session.reload(&bytes)?;
+        self.saved_text = self.session.text().to_string();
         Ok(())
     }
 
@@ -699,6 +761,80 @@ mod tests {
         assert_eq!(file_digest(&path), before);
         // The lock is taken on the document itself, so no sidecar file appears.
         assert_eq!(scratch.entries(), vec!["note.wavefunction"]);
+    }
+
+    #[test]
+    fn a_staged_draft_makes_the_store_dirty() {
+        // Regression: `is_dirty` compared the saved text with itself and could
+        // never be true.
+        let scratch = Scratch::new("dirty");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "saved").unwrap();
+        assert!(!store.is_dirty());
+
+        store.set_draft("saved and edited".to_string());
+        assert!(store.is_dirty());
+        assert_eq!(store.text(), "saved and edited");
+        assert_eq!(store.saved_text(), "saved");
+
+        // Setting the draft back to the saved text clears the flag.
+        store.set_draft("saved".to_string());
+        assert!(!store.is_dirty());
+        assert_eq!(store.text(), "saved");
+
+        store.set_draft("thrown away".to_string());
+        assert!(store.is_dirty());
+        store.discard_draft();
+        assert!(!store.is_dirty());
+        assert_eq!(store.text(), "saved");
+    }
+
+    #[test]
+    fn compaction_refuses_to_drop_an_unsaved_draft() {
+        let scratch = Scratch::new("compactdirty");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "saved").unwrap();
+        store.set_draft("unsaved".to_string());
+        assert!(matches!(
+            store.save_compacted(),
+            Err(StoreError::UnsavedChanges)
+        ));
+        // Nothing was published, so the file still holds the saved text.
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "saved");
+
+        store.discard_draft();
+        store.save_compacted().unwrap();
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "saved");
+        assert!(!store.is_dirty());
+    }
+
+    #[test]
+    fn recovering_a_tail_keeps_history_instead_of_rewriting() {
+        // Regression: recovery rebuilt the file from text, silently dropping the
+        // witness history and rotating keys.
+        let scratch = Scratch::new("rechist");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "one").unwrap();
+        store.save_appended(" two").unwrap();
+        let good = fs::read(&path).unwrap();
+        let before = Store::open(&path, b"pw").unwrap();
+
+        let mut damaged = good.clone();
+        damaged.extend_from_slice(b"garbage-after-the-commit");
+        fs::write(&path, &damaged).unwrap();
+
+        let (mut recovered, discarded) = Store::open_recovering(&path, b"pw").unwrap();
+        assert!(discarded > 0);
+        assert_eq!(recovered.text(), "one two");
+        // The recovered session still knows the real chain head.
+        assert_eq!(recovered.commit_hash(), before.commit_hash());
+        assert!(!recovered.is_dirty());
+
+        // Saving drops the tail but keeps every earlier byte identical.
+        recovered.save_appended(" three").unwrap();
+        let after = fs::read(&path).unwrap();
+        assert!(after.starts_with(&good), "history must be preserved");
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "one two three");
     }
 
     #[test]
