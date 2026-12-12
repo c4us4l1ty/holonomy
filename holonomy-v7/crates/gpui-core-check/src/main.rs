@@ -27,10 +27,24 @@ const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
 // Keep half of each preview window as overlap so boundary scrolling stays continuous.
 const PREVIEW_WINDOW_SCROLL_STEP_BYTES: usize = MAX_NATIVE_TEXT_QUERY_BYTES / 2;
 const MAX_MARKDOWN_FILE_BYTES: usize = holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES;
+
 const SAMPLE_MARKDOWN_DRAFT: &str = "# Your notes\n\nClick here and start typing in Markdown.";
 const FILE_PICKER_EXPORT_SMOKE_DRAFT: &str =
     "# Portal export fixture\n\nSaved through the Linux portal.\n";
 static EXPORT_TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// Render a byte cap for a human, in whole MiB when it divides evenly.
+///
+/// The user-facing limits used to be printed as `bytes / 1024` KiB, which reads
+/// as "10240 KiB" now that the draft cap is 10 MiB.
+fn format_byte_cap(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes % MIB == 0 {
+        format!("{} MiB", bytes / MIB)
+    } else {
+        format!("{} KiB", bytes / 1024)
+    }
+}
 
 #[derive(Debug, Eq, PartialEq)]
 enum MarkdownFileError {
@@ -1231,8 +1245,8 @@ fn import_error_status(error: &MarkdownFileError) -> String {
             "The selected file is not valid UTF-8. The draft is unchanged.".into()
         }
         MarkdownFileError::ExceedsLimit => format!(
-            "The .md file exceeds the prototype's {} KiB limit. The draft is unchanged.",
-            MAX_MARKDOWN_FILE_BYTES / 1024
+            "The .md file exceeds the prototype's {} limit. The draft is unchanged.",
+            format_byte_cap(MAX_MARKDOWN_FILE_BYTES)
         ),
         MarkdownFileError::InvalidTarget => {
             "The selected path is not a regular file. The draft is unchanged.".into()
@@ -1414,8 +1428,8 @@ fn export_error_status(error: &MarkdownFileError) -> String {
         }
         MarkdownFileError::InvalidFileName => "Choose a file name. Nothing was written.".into(),
         MarkdownFileError::ExceedsLimit => format!(
-            "The draft exceeds the prototype's {} KiB export limit. Nothing was written.",
-            MAX_MARKDOWN_FILE_BYTES / 1024
+            "The draft exceeds the prototype's {} export limit. Nothing was written.",
+            format_byte_cap(MAX_MARKDOWN_FILE_BYTES)
         ),
         MarkdownFileError::InvalidTarget => {
             "The selected destination is not a regular file. Nothing was written.".into()
@@ -1701,9 +1715,9 @@ impl OfflineShell {
     /// Cap decision (runbook §6): a `.wavefunction` open does **not** inherit
     /// the `.md` import's extension rule, and the store's own
     /// `StoreError::TooLarge` (64 MiB) governs file size. But this shell's
-    /// editor draft is hard-bounded at 64 KiB, so a document whose text does
+    /// editor draft is hard-bounded at 10 MiB, so a document whose text does
     /// not fit the draft is refused whole — never truncated into the draft
-    /// (silently truncating at 64 KiB would be a data-loss bug).
+    /// (silently truncating at the cap would be a data-loss bug).
     fn open_protected(&mut self, path: PathBuf, passphrase: &[u8]) -> String {
         let lock = match Lock::try_exclusive(&path) {
             Ok(lock) => lock,
@@ -1721,8 +1735,8 @@ impl OfflineShell {
         };
         if store.text().len() > MAX_MARKDOWN_FILE_BYTES {
             return format!(
-                "This protected document's text is larger than the {} KiB this prototype editor can display. It was not truncated and the draft is unchanged.",
-                MAX_MARKDOWN_FILE_BYTES / 1024
+                "This protected document's text is larger than the {} this prototype editor can display. It was not truncated and the draft is unchanged.",
+                format_byte_cap(MAX_MARKDOWN_FILE_BYTES)
             );
         }
         let text = store.text().to_owned();
@@ -3171,7 +3185,7 @@ fn workspace(
                     div()
                         .text_size(px(11.))
                         .text_color(rgb(MUTED))
-                        .child("Source preview: moving 4 KiB window · draft cap: 64 KiB · no file I/O"),
+                        .child("Source preview: moving 4 KiB window · draft cap: 10 MiB · no file I/O"),
                 ),
         )
 }
@@ -3246,7 +3260,7 @@ mod tests {
             preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
-            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            document_status: "In-memory draft · .md import/export · 10 MiB editor limit.".into(),
             file_operation_in_progress: false,
             protected: None,
             pending_protected: None,
@@ -3443,6 +3457,13 @@ mod tests {
         assert_eq!(text, "committed");
     }
 
+    /// A protected document one byte past the editor cap must be refused whole,
+    /// not truncated, and the open draft must survive untouched.
+    ///
+    /// Note the sizes: the draft cap is 10 MiB and the store's open bound is
+    /// 64 MiB, so "one byte past the cap" is comfortably openable. (At the old
+    /// 64 KiB cap this test used 64 KiB + 1; the store bound has not moved, but
+    /// the ratio between the two has.)
     #[test]
     fn protected_document_larger_than_the_draft_is_refused_not_truncated() {
         let directory = TestDirectory::new();
@@ -3450,6 +3471,10 @@ mod tests {
         let big = "x".repeat(MAX_MARKDOWN_FILE_BYTES + 1);
         let store = Store::create(&path, b"pw", &big).unwrap();
         assert_eq!(store.text().len(), MAX_MARKDOWN_FILE_BYTES + 1);
+        assert!(
+            (big.len() as u64) < holonomy_v7_wavefunction_store::MAX_OPEN_BYTES,
+            "the fixture must be openable, or this test proves the wrong thing"
+        );
         drop(store);
 
         let mut app = TestAppContext::single();
@@ -4200,10 +4225,17 @@ mod tests {
 
     #[test]
     fn preview_window_at_unicode_draft_tail_keeps_the_last_character_and_eof_caret() {
+        // Deliberately the same 64 KiB fixture this test has always used, and
+        // deliberately *not* sized from MAX_MARKDOWN_DRAFT_BYTES. Its subject is
+        // where a 4 KiB window boundary falls inside a multi-byte tail: the
+        // assertion below requires `draft_end - 4096` to land mid-character, so
+        // the fixture's geometry is load-bearing and must not scale with a
+        // constant that has nothing to do with window boundaries.
         let source = format!("{}é", "🙂éx".repeat(9362));
         assert_eq!(
             source.len(),
-            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
+            64 * 1024,
+            "the fixture geometry is load-bearing"
         );
         let draft = MarkdownDraft::from_markdown(&source).unwrap();
         let draft_end = draft.len_bytes();
@@ -4244,7 +4276,7 @@ mod tests {
                 preview_scroll_state: PreviewScrollState::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
-                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
+                document_status: "In-memory draft · .md import/export · 10 MiB editor limit."
                     .into(),
                 file_operation_in_progress: false,
                 protected: None,
@@ -4409,7 +4441,7 @@ mod tests {
                 preview_scroll_state: PreviewScrollState::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
-                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
+                document_status: "In-memory draft · .md import/export · 10 MiB editor limit."
                     .into(),
                 file_operation_in_progress: false,
                 protected: None,
@@ -4606,7 +4638,7 @@ mod tests {
                 preview_scroll_state: PreviewScrollState::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
-                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
+                document_status: "In-memory draft · .md import/export · 10 MiB editor limit."
                     .into(),
                 file_operation_in_progress: false,
                 protected: None,
@@ -4675,7 +4707,7 @@ mod tests {
                 preview_scroll_state: PreviewScrollState::default(),
                 last_preview_reveal: None,
                 selection_drag_anchor_utf16: None,
-                document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
+                document_status: "In-memory draft · .md import/export · 10 MiB editor limit."
                     .into(),
                 file_operation_in_progress: false,
                 protected: None,
@@ -4739,12 +4771,14 @@ mod tests {
     #[test]
     fn continuous_preview_scroll_shifts_overlapping_windows_without_moving_global_selection() {
         let mut app = TestAppContext::single();
-        let mut source = "line\n".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES / 5);
-        source.push('x');
-        assert_eq!(
-            source.len(),
-            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
-        );
+        // A document several windows long, sized from the window budget rather
+        // than from the draft cap. This test walks the active window to the tail
+        // one scroll step at a time, re-deriving the window and re-shaping the
+        // preview at each step, so its cost is proportional to document size
+        // while its subject — overlapping window shifts and a preserved global
+        // selection — is not. Sixteen windows is enough to observe the shift,
+        // and it keeps the test at the same cost it had at a 64 KiB cap.
+        let source = "line\n".repeat(MAX_NATIVE_TEXT_QUERY_BYTES / 5 * 16);
         let original_source = source.clone();
         let (view, cx) = app.add_window_view(move |_, cx| {
             let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
@@ -4872,10 +4906,7 @@ mod tests {
         );
 
         let mut reached_tail = false;
-        for _ in 0..(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
-            / PREVIEW_WINDOW_SCROLL_STEP_BYTES
-            + 2)
-        {
+        for _ in 0..(original_source.len() / PREVIEW_WINDOW_SCROLL_STEP_BYTES + 2) {
             let (start, end, max_offset, offset, end_utf16, end_y) = cx.update(|_, app| {
                 let shell = view.read(app);
                 (
@@ -4950,10 +4981,7 @@ mod tests {
         );
 
         let mut returned_to_start = false;
-        for _ in 0..(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
-            / PREVIEW_WINDOW_SCROLL_STEP_BYTES
-            + 2)
-        {
+        for _ in 0..(original_source.len() / PREVIEW_WINDOW_SCROLL_STEP_BYTES + 2) {
             let (start, offset) = cx.update(|_, app| {
                 let shell = view.read(app);
                 (
@@ -5055,7 +5083,7 @@ mod tests {
             preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
-            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            document_status: "In-memory draft · .md import/export · 10 MiB editor limit.".into(),
             file_operation_in_progress: false,
             protected: None,
             pending_protected: None,
@@ -5190,7 +5218,7 @@ mod tests {
             preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
-            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            document_status: "In-memory draft · .md import/export · 10 MiB editor limit.".into(),
             file_operation_in_progress: false,
             protected: None,
             pending_protected: None,
@@ -5281,7 +5309,7 @@ mod tests {
             preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
-            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            document_status: "In-memory draft · .md import/export · 10 MiB editor limit.".into(),
             file_operation_in_progress: false,
             protected: None,
             pending_protected: None,
@@ -5375,7 +5403,7 @@ mod tests {
             preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
-            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            document_status: "In-memory draft · .md import/export · 10 MiB editor limit.".into(),
             file_operation_in_progress: false,
             protected: None,
             pending_protected: None,
@@ -5498,7 +5526,7 @@ mod tests {
             preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
-            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            document_status: "In-memory draft · .md import/export · 10 MiB editor limit.".into(),
             file_operation_in_progress: false,
             protected: None,
             pending_protected: None,
@@ -5602,7 +5630,7 @@ mod tests {
             preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
-            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            document_status: "In-memory draft · .md import/export · 10 MiB editor limit.".into(),
             file_operation_in_progress: false,
             protected: None,
             pending_protected: None,
@@ -5697,7 +5725,7 @@ mod tests {
             preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
-            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            document_status: "In-memory draft · .md import/export · 10 MiB editor limit.".into(),
             file_operation_in_progress: false,
             protected: None,
             pending_protected: None,
@@ -5772,7 +5800,7 @@ mod tests {
             preview_scroll_state: PreviewScrollState::default(),
             last_preview_reveal: None,
             selection_drag_anchor_utf16: None,
-            document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+            document_status: "In-memory draft · .md import/export · 10 MiB editor limit.".into(),
             file_operation_in_progress: false,
             protected: None,
             pending_protected: None,
@@ -6168,14 +6196,15 @@ fn main() {
                         SAMPLE_MARKDOWN_DRAFT
                     };
                     let mut draft = if native_scroll_smoke {
-                        let mut scroll_source = "line\n".repeat(
-                            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES / 5,
-                        );
-                        scroll_source.push('x');
-                        assert_eq!(
-                            scroll_source.len(),
-                            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
-                        );
+                        // Fill to the cap by construction. The old
+                        // `repeat(cap / 5) + push('x')` only summed to the cap
+                        // while `cap % 5 == 4`; at 10 MiB it is one byte over and
+                        // the app panics at startup, which the smoke reports as a
+                        // window-search timeout.
+                        let scroll_cap = holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES;
+                        let mut scroll_source = "line\n".repeat(scroll_cap / 5);
+                        scroll_source.push_str(&"x".repeat(scroll_cap - scroll_source.len()));
+                        assert_eq!(scroll_source.len(), scroll_cap);
                         MarkdownDraft::from_markdown(&scroll_source)
                     } else {
                         MarkdownDraft::from_markdown(source)
@@ -6207,7 +6236,7 @@ fn main() {
                         last_preview_reveal: None,
                         selection_drag_anchor_utf16: None,
                         document_status:
-                            "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
+                            "In-memory draft · .md import/export · 10 MiB editor limit.".into(),
                         file_operation_in_progress: false,
             protected: None,
             pending_protected: None,

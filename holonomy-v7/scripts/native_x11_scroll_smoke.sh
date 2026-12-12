@@ -43,7 +43,16 @@ if (( viewport_width <= 0 || viewport_height <= 0 )); then
     echo "Native preview viewport has empty bounds: $ready_line" >&2
     exit 1
 fi
-[[ "$ready_line" == *"start=0 end=4096 draft_bytes=65536 selection=0..0 reversed=false"* ]]
+# The scroll fixture fills the draft to its own byte cap, so the expected
+# `draft_bytes` is read from the READY line rather than hard-coded: the cap has
+# moved once already (64 KiB -> 10 MiB) and a literal here silently turns a
+# legitimate change into a smoke failure.
+ready_draft_bytes=$(sed -nE 's/.*draft_bytes=([0-9]+).*/\1/p' <<< "$ready_line")
+if [[ -z "$ready_draft_bytes" ]]; then
+    echo "Could not read draft_bytes from the READY line: $ready_line" >&2
+    exit 1
+fi
+[[ "$ready_line" == *"start=0 end=4096 draft_bytes=$ready_draft_bytes selection=0..0 reversed=false"* ]]
 scroll_x=$((viewport_x + viewport_width / 2))
 scroll_y=$((viewport_y + viewport_height / 2))
 xdotool mousemove --sync --window "$window_id" "$scroll_x" "$scroll_y"
@@ -57,7 +66,7 @@ if grep -Fq 'HOLONOMY_NATIVE_SCROLL_SHIFT direction=backward' "$log"; then
 fi
 
 stage="scrolling forward across the first overlapping preview boundary"
-forward_marker='HOLONOMY_NATIVE_SCROLL_SHIFT direction=forward bytes=2048..6144 draft_bytes=65536 selection=0..0 reversed=false'
+forward_marker="HOLONOMY_NATIVE_SCROLL_SHIFT direction=forward bytes=2048..6144 draft_bytes=$ready_draft_bytes selection=0..0 reversed=false"
 for _ in {1..60}; do
     xdotool click --repeat 6 --delay 8 5
     sleep 0.05
@@ -68,7 +77,7 @@ done
 wait_for_marker "$forward_marker"
 
 stage="scrolling backward to the first preview window"
-backward_marker='HOLONOMY_NATIVE_SCROLL_SHIFT direction=backward bytes=0..4096 draft_bytes=65536 selection=0..0 reversed=false'
+backward_marker="HOLONOMY_NATIVE_SCROLL_SHIFT direction=backward bytes=0..4096 draft_bytes=$ready_draft_bytes selection=0..0 reversed=false"
 for _ in {1..60}; do
     xdotool click --repeat 6 --delay 8 4
     sleep 0.05

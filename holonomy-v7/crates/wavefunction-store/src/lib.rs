@@ -272,7 +272,9 @@ impl Store {
                 found: existing,
             });
         }
+        ensure_text_fits(text)?;
         let bytes = format::write_document(passphrase, text)?;
+        ensure_publishable(&bytes)?;
         persist::publish_atomically(&path, &bytes, None)?;
         let session = format::Session::unlock(passphrase, &bytes)?;
         let state = persist::file_state(&path)?;
@@ -356,7 +358,30 @@ impl Store {
         // path exist; `expected: None` is publish_atomically's
         // overwrite-unconditionally mode, safe here because the placeholder
         // is ours and exclusively claimed).
-        let bytes = format::write_document(passphrase, text)?;
+        // Every failure from here on must remove the placeholder it owns.
+        if let Err(error) = ensure_text_fits(text) {
+            drop(placeholder);
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
+        // Sealing can also fail (an unsupported encoding, or too many records),
+        // and `?` here would leave the 0-byte placeholder behind — permanently
+        // blocking the path with a `Conflict` on every later create.
+        let bytes = match format::write_document(passphrase, text) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                drop(placeholder);
+                let _ = std::fs::remove_file(&path);
+                return Err(error.into());
+            }
+        };
+        // Check before publishing, and clean up the placeholder exactly as the
+        // publish-failure path below does, so a refused create leaves nothing.
+        if let Err(error) = ensure_publishable(&bytes) {
+            drop(placeholder);
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
         if let Err(error) = persist::publish_atomically(&path, &bytes, None) {
             drop(placeholder);
             // Remove only a still-empty placeholder; if the rename already
@@ -510,7 +535,15 @@ impl Store {
     /// a concurrent editor cannot be silently overwritten. On success the store
     /// records the new on-disk state and text as saved.
     pub fn save_appended(&mut self, more: &str) -> Result<(), StoreError> {
+        // The appended document is at least as long as what it holds.
+        if (self.saved_text.len() + more.len()) as u64 > MAX_OPEN_BYTES {
+            return Err(StoreError::TooLarge {
+                size: (self.saved_text.len() + more.len()) as u64,
+                limit: MAX_OPEN_BYTES,
+            });
+        }
         let bytes = self.session.append(more)?;
+        ensure_publishable(&bytes)?;
         persist::publish_atomically(&self.path, &bytes, self.state)?;
         self.state = persist::file_state(&self.path)?;
         self.saved_text = self.session.text().to_string();
@@ -527,6 +560,7 @@ impl Store {
     /// Advance the record-key epoch and publish (design §3).
     pub fn save_rekeyed(&mut self) -> Result<(), StoreError> {
         let bytes = self.session.rekey()?;
+        ensure_publishable(&bytes)?;
         persist::publish_atomically(&self.path, &bytes, self.state)?;
         self.state = persist::file_state(&self.path)?;
         self.saved_text = self.session.text().to_string();
@@ -554,6 +588,7 @@ impl Store {
         // one, because every later save would derive record keys the file does
         // not use.
         let prepared = self.session.prepare_passphrase_change(new_passphrase)?;
+        ensure_publishable(&prepared.bytes)?;
         if let Err(error) = persist::publish_atomically(&self.path, &prepared.bytes, self.state) {
             // The session is untouched, so the caller can retry or reopen. The
             // error is `Replaced` when another writer won, which the UI already
@@ -576,6 +611,7 @@ impl Store {
             return Err(StoreError::UnsavedChanges);
         }
         let bytes = self.session.compact()?;
+        ensure_publishable(&bytes)?;
         persist::publish_atomically(&self.path, &bytes, self.state)?;
         self.state = persist::file_state(&self.path)?;
         self.saved_text = self.session.text().to_string();
@@ -614,6 +650,41 @@ impl Store {
 /// note while still keeping one open's memory bounded. Raise it deliberately
 /// rather than by accident.
 pub const MAX_OPEN_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Refuse `text` before doing any sealing work if it alone already exceeds the
+/// open bound.
+///
+/// [`ensure_publishable`] can only judge the finished file, and getting there
+/// means sealing every record — minutes of work on a document this large. The
+/// encoded file is always larger than its text, so a text that does not fit is
+/// a safe early refusal.
+fn ensure_text_fits(text: &str) -> Result<(), StoreError> {
+    if text.len() as u64 > MAX_OPEN_BYTES {
+        return Err(StoreError::TooLarge {
+            size: text.len() as u64,
+            limit: MAX_OPEN_BYTES,
+        });
+    }
+    Ok(())
+}
+
+/// Refuse to publish `bytes` if this build could not read the result back.
+///
+/// [`MAX_OPEN_BYTES`] used to be enforced only in [`read`], which meant `create`
+/// (and any save) would happily write a document larger than the open bound and
+/// report success — leaving a file this build can never reopen, discovered only
+/// when the user next tried to open it. Every publish goes through this check so
+/// the write and read bounds cannot drift apart.
+fn ensure_publishable(bytes: &[u8]) -> Result<(), StoreError> {
+    let size = bytes.len() as u64;
+    if size > MAX_OPEN_BYTES {
+        return Err(StoreError::TooLarge {
+            size,
+            limit: MAX_OPEN_BYTES,
+        });
+    }
+    Ok(())
+}
 
 /// Read a document, refusing anything over [`MAX_OPEN_BYTES`] **before**
 /// allocating, so a huge or hostile file cannot exhaust memory.

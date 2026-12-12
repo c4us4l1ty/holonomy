@@ -17,12 +17,23 @@ use unicode_segmentation::UnicodeSegmentation;
 /// This is a target for future integration, not a measured memory guarantee.
 pub const TARGET_WINDOW_BYTES: usize = 64 * 1024;
 
-/// Hard logical byte limit for the temporary, in-memory Markdown edit model.
+/// Hard logical byte limit for the in-memory Markdown edit model.
 ///
-/// This model is deliberately limited to one small draft. It is not the final
-/// long-document editor or secure scroll lease. The input widget, renderer,
-/// caller-owned buffers, and allocator behavior are outside this model's bound.
-pub const MAX_MARKDOWN_DRAFT_BYTES: usize = TARGET_WINDOW_BYTES;
+/// This is a real, intended limit rather than a placeholder: the draft keeps the
+/// whole document as one contiguous `String`, reserves that capacity up front,
+/// and computes every preview window by slicing it. Raising it raises the
+/// per-document resident cost by the same amount (the reservation alone is
+/// `10 MiB` at this value, before any undo history or renderer state).
+///
+/// It is deliberately **not** [`crate::MAX_CHUNKED_SOURCE_BYTES`]: 10 MiB is the
+/// bound for the piece-table storage prototype, whose memory is proportional to
+/// the document rather than to a reservation. Wiring that prototype into the
+/// shell is what removes this ceiling; until then the honest statement is "this
+/// editor holds documents up to 10 MiB", not "long documents are supported".
+///
+/// Total process memory is still outside this model's bound: the input widget,
+/// renderer, caller-owned buffers, and allocator behaviour are not governed here.
+pub const MAX_MARKDOWN_DRAFT_BYTES: usize = 10 * 1024 * 1024;
 
 /// Maximum UTF-8 text payload retained across undo, redo, and active composition.
 /// This is a logical text-byte limit, not a total allocator or process-memory bound.
