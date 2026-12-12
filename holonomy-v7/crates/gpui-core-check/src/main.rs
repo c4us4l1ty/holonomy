@@ -1737,12 +1737,11 @@ impl OfflineShell {
     /// creation and kept with the store.
     fn create_protected(&mut self, path: PathBuf, passphrase: &[u8]) -> String {
         let text = self.draft.as_markdown().to_owned();
-        let store = match Store::create(&path, passphrase, &text) {
-            Ok(store) => store,
-            Err(error) => return store_error_status(&error),
-        };
-        let lock = match Lock::try_exclusive(&path) {
-            Ok(lock) => lock,
+        // One call claims the path and takes the lock: locking separately
+        // after creation left a create-create race window (see
+        // `Store::create_locked`).
+        let (store, lock) = match Store::create_locked(&path, passphrase, &text) {
+            Ok(pair) => pair,
             Err(error) => return store_error_status(&error),
         };
         self.protected = Some(ProtectedDocument { store, _lock: lock });
