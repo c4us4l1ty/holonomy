@@ -14,7 +14,7 @@
 use std::fs;
 
 use holonomy_v7_wavefunction_format::{MAX_COMMITTED_RECORDS, MAX_TEXT_SEGMENT};
-use holonomy_v7_wavefunction_store::{Store, StoreError, MAX_OPEN_BYTES};
+use holonomy_v7_wavefunction_store::{MAX_OPEN_BYTES, Store, StoreError};
 
 /// A private directory that removes itself, so a failing assertion cannot leave
 /// a half-written document behind for the next test to trip over.

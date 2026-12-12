@@ -3472,8 +3472,7 @@ mod tests {
         let store = Store::create(&path, b"pw", &big).unwrap();
         assert_eq!(store.text().len(), MAX_MARKDOWN_FILE_BYTES + 1);
         assert!(
-            (big.len() as u64)
-                < holonomy_v7_wavefunction_store::MAX_OPEN_BYTES,
+            (big.len() as u64) < holonomy_v7_wavefunction_store::MAX_OPEN_BYTES,
             "the fixture must be openable, or this test proves the wrong thing"
         );
         drop(store);
