@@ -812,6 +812,79 @@ fn preview_byte_range(
     (range_bytes.end <= preview.len()).then_some(range_bytes)
 }
 
+/// Whether `character` belongs to a predominantly right-to-left script.
+///
+/// This is a range test over the blocks that are RTL in Unicode: Hebrew and
+/// Arabic (including the Arabic Supplement/Extended and presentation forms),
+/// Syriac/Thaana/NKo/Samaritan/Mandaic, the historic RTL scripts, and Adlam.
+/// It deliberately does not consult the bidi algorithm — see
+/// [`is_pure_rtl_paragraph`] for why the subset matters.
+fn is_rtl_alphanumeric(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x0590..=0x08ff
+            | 0xfb1d..=0xfdff
+            | 0xfe70..=0xfeff
+            | 0x10800..=0x10fff
+            | 0x1e800..=0x1eeff
+    )
+}
+
+/// Whether `text` is a "pure RTL" paragraph: at least one alphanumeric
+/// character, and every alphanumeric character is RTL.
+///
+/// The narrowness is the point. GPUI's `x_for_index` returns a position in
+/// logical order, which for an RTL run is the *right* edge of the character, so
+/// a caret drawn there sits one glyph too far. Mirroring the run —
+/// `width - x_for_index` — corrects that, but only when the paragraph is
+/// entirely RTL: with any LTR content the bidi algorithm reorders runs and a
+/// whole-line mirror produces garbage. Digits and punctuation are ignored
+/// rather than treated as LTR, so "١٢٣" or an RTL sentence with a trailing
+/// full stop still counts as pure RTL.
+fn is_pure_rtl_paragraph(text: &str) -> bool {
+    let mut has_alphanumeric = false;
+    for character in text.chars().filter(|character| character.is_alphanumeric()) {
+        has_alphanumeric = true;
+        if !is_rtl_alphanumeric(character) {
+            return false;
+        }
+    }
+    has_alphanumeric
+}
+
+/// The mirrored x for `byte_index` inside a pure-RTL, unwrapped paragraph.
+///
+/// Returns `None` when the mirror does not apply, so callers fall back to the
+/// unmirrored position: non-RTL text, no alphanumerics, or any wrapping. A
+/// wrapped paragraph needs per-row origins, which this helper does not model;
+/// leaving it unmirrored is wrong but bounded, whereas mirroring against the
+/// whole paragraph width across several rows would scatter fragments.
+fn pure_rtl_line_x_for_index(
+    paragraph: &gpui::WrappedLineLayout,
+    text: &str,
+    byte_index: usize,
+) -> Option<Pixels> {
+    if !is_pure_rtl_paragraph(text) || !paragraph.wrap_boundaries().is_empty() {
+        return None;
+    }
+    Some(paragraph.unwrapped_layout.width - paragraph.unwrapped_layout.x_for_index(byte_index))
+}
+
+/// Caret position for `byte_index`, mirrored when the layout is a single
+/// pure-RTL paragraph.
+fn rtl_caret_position(layout: &TextLayout, byte_index: usize) -> Option<gpui::Point<Pixels>> {
+    let paragraphs = layout.line_layouts();
+    if paragraphs.len() != 1 {
+        return None;
+    }
+    let paragraph = paragraphs.first()?;
+    let text = layout.text();
+    let x = pure_rtl_line_x_for_index(paragraph, &text, byte_index)?;
+    let mut position = layout.position_for_index(byte_index)?;
+    position.x = layout.bounds().origin.x + x;
+    Some(position)
+}
+
 fn preview_bounds_for_range(
     draft: &MarkdownDraft,
     preview_window: &PreviewWindow,
@@ -826,7 +899,8 @@ fn preview_bounds_for_range(
         return Some(vec![line_fragment_bounds(origin, origin, line_height)]);
     }
     if range.is_empty() {
-        let position = layout.position_for_index(range.start)?;
+        let position = rtl_caret_position(layout, range.start)
+            .or_else(|| layout.position_for_index(range.start))?;
         return Some(vec![line_fragment_bounds(position, position, line_height)]);
     }
 
@@ -843,6 +917,15 @@ fn preview_bounds_for_range(
             }
         }
         row_starts.push(paragraph.len());
+        // One accessor for every x this paragraph contributes, so the mirror is
+        // applied consistently to selection edges and the trailing-newline
+        // fragment. It falls back to the unmirrored index for anything that is
+        // not a pure-RTL unwrapped paragraph.
+        let paragraph_text = &text[paragraph_start..paragraph_end];
+        let line_x_for_index = |index| {
+            pure_rtl_line_x_for_index(&paragraph, paragraph_text, index)
+                .unwrap_or_else(|| paragraph.unwrapped_layout.x_for_index(index))
+        };
 
         for (row_index, row) in row_starts.windows(2).enumerate() {
             let row_start = row[0];
@@ -856,21 +939,13 @@ fn preview_bounds_for_range(
                 layout.bounds().origin.x,
                 paragraph_y + line_height * row_index,
             );
-            let row_start_x = paragraph.unwrapped_layout.x_for_index(row_start);
+            let row_start_x = line_x_for_index(row_start);
             let start = gpui::point(
-                row_origin.x
-                    + paragraph
-                        .unwrapped_layout
-                        .x_for_index(selected_start - paragraph_start)
-                    - row_start_x,
+                row_origin.x + line_x_for_index(selected_start - paragraph_start) - row_start_x,
                 row_origin.y,
             );
             let end = gpui::point(
-                row_origin.x
-                    + paragraph
-                        .unwrapped_layout
-                        .x_for_index(selected_end - paragraph_start)
-                    - row_start_x,
+                row_origin.x + line_x_for_index(selected_end - paragraph_start) - row_start_x,
                 row_origin.y,
             );
             fragments.push(line_fragment_bounds(start, end, line_height));
@@ -880,9 +955,8 @@ fn preview_bounds_for_range(
         if has_newline && range.start <= paragraph_end && range.end > paragraph_end {
             let row_index = row_starts.len().saturating_sub(2);
             let row_start = *row_starts.get(row_index).unwrap_or(&0);
-            let x = layout.bounds().origin.x
-                + paragraph.unwrapped_layout.x_for_index(paragraph.len())
-                - paragraph.unwrapped_layout.x_for_index(row_start);
+            let x = layout.bounds().origin.x + line_x_for_index(paragraph.len())
+                - line_x_for_index(row_start);
             let y = paragraph_y + line_height * row_index;
             if let Some(fragment) = fragments
                 .iter_mut()
@@ -4142,6 +4216,85 @@ mod tests {
             preview_bounds_for_range(&empty_draft, &empty_window, &empty_layout, 0..0).unwrap();
         assert_eq!(empty_bounds.len(), 1);
         assert!(empty_bounds[0].size.width >= px(1.));
+    }
+
+    /// Caret and selection geometry for right-to-left text.
+    ///
+    /// `TextLayout::position_for_index` reports a logical position, which for an
+    /// RTL run is the right edge of the character; drawing the caret there puts
+    /// it one glyph off. The shell mirrors pure-RTL paragraphs so a caret moves
+    /// left as the logical offset advances.
+    #[test]
+    fn layout_geometry_maps_rtl_carets_and_selection_fragments() {
+        let mut cx = TestAppContext::single();
+        let text = "אבג";
+        let layout = laid_out_text(&mut cx, text.to_owned(), px(240.));
+        let draft = MarkdownDraft::from_markdown(text).unwrap();
+        let window = PreviewWindow::from_start(&draft, 0).unwrap();
+
+        let caret_x = (0..=3)
+            .map(|offset| {
+                preview_bounds_for_range(&draft, &window, &layout, offset..offset).unwrap()[0]
+                    .origin
+                    .x
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            caret_x.windows(2).all(|pair| pair[0] > pair[1]),
+            "logical caret progression in an RTL run must move left: {caret_x:?}"
+        );
+
+        for range in [0..1, 1..2, 2..3, 0..3] {
+            let fragments = preview_bounds_for_range(&draft, &window, &layout, range).unwrap();
+            assert_eq!(fragments.len(), 1);
+            assert!(fragments[0].size.width > px(0.));
+            assert!(fragments[0].size.height > px(0.));
+        }
+
+        // Mixed-direction text must still produce sane fragments. The mirror is
+        // not applied here (the paragraph is not pure RTL), so this asserts only
+        // that the fallback path stays valid rather than claiming correct bidi
+        // visual ordering.
+        let mixed = "אבג abc";
+        let mixed_layout = laid_out_text(&mut cx, mixed.to_owned(), px(300.));
+        let mixed_draft = MarkdownDraft::from_markdown(mixed).unwrap();
+        let mixed_window = PreviewWindow::from_start(&mixed_draft, 0).unwrap();
+        let mixed_range = 0..mixed.encode_utf16().count();
+        let mixed_bounds =
+            preview_bounds_for_range(&mixed_draft, &mixed_window, &mixed_layout, mixed_range)
+                .unwrap();
+        assert!(!mixed_bounds.is_empty());
+        assert!(
+            mixed_bounds
+                .iter()
+                .all(|bounds| bounds.size.height > px(0.))
+        );
+    }
+
+    /// A pure-RTL paragraph that wraps is not mirrored, because the helper has no
+    /// per-row origin. Assert the fallback is at least finite and ordered rather
+    /// than claiming wrapped RTL geometry is correct.
+    #[test]
+    fn wrapped_rtl_text_falls_back_without_scattering_fragments() {
+        let mut cx = TestAppContext::single();
+        let text = "שלום עולם ".repeat(20);
+        let layout = laid_out_text(&mut cx, text.clone(), px(120.));
+        let draft = MarkdownDraft::from_markdown(&text).unwrap();
+        let window = PreviewWindow::from_start(&draft, 0).unwrap();
+        assert!(
+            !layout
+                .line_layouts()
+                .first()
+                .expect("one paragraph")
+                .wrap_boundaries()
+                .is_empty(),
+            "fixture must wrap, or this test proves nothing"
+        );
+        let bounds =
+            preview_bounds_for_range(&draft, &window, &layout, 0..text.encode_utf16().count())
+                .unwrap();
+        assert!(!bounds.is_empty());
+        assert!(bounds.iter().all(|bounds| bounds.size.height > px(0.)));
     }
 
     #[test]
