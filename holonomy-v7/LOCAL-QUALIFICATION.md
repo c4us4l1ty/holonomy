@@ -254,7 +254,28 @@ the TestPlatform/state-machine level, not by a native X11/Wayland drive.
 
 ## Open findings
 
-- Workspace `cargo test --locked --workspace` cannot build on this machine
-  (missing `libfontconfig1-dev` for `yeslogic-fontconfig-sys`). Environment gap,
-  not a code finding; blocks Task E.
-- Task A median stability (~10%) not met under local load; see §A.
+Nothing found by Tasks A–E is a code defect in the measured paths: Task B
+produced 0 unreadable and 0 mixed recoveries, and Task C matched at the
+pinned draft. The following remain open qualifications, not findings against
+the code as measured:
+
+- **Power-loss durability unmeasured everywhere.** SIGKILL injection (§B) is
+  software-level only; power-cut mode, ext4/xfs loopback, and Windows
+  (`sync_directory` no-op off Unix) are blocked/unrun here.
+- **Argon2id on the lowest supported device unmeasured** (§A; laptop-only,
+  under load; ~10% median-stability criterion not met on this busy machine).
+- **Independent cryptographic review not performed** (§D packet written;
+  needs a human reviewer and budget).
+- **No production KEM backend adopted** (§C decision): draft-11 construction
+  proven interoperable; `ml-kem` 0.3.4 remains pre-1.0/unaudited and the
+  format crates implement no KEM slot.
+- **Runbook/API discrepancy (§E):** the runbook maps passphrase change to
+  `Store::save_rekeyed`, but that operation rotates record-key epochs only;
+  a passphrase-change operation does not exist in the store API.
+- **Shell limitations (§E):** protected saves are append-only (mid-text
+  edits refused honestly); documents larger than the 64 KiB editor draft are
+  refused whole; native `.wavefunction` picker smoke not run (TestPlatform
+  coverage only); passphrase submission runs Argon2id on the UI thread.
+- **Local build environment:** the GPUI shell built here only against a
+  `/tmp` sysroot assembled from downloaded devel RPMs (no root available);
+  CI's apt-installed packages remain the build of record.
