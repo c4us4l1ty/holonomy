@@ -96,7 +96,9 @@ fn a_multi_record_document_survives_appending_past_the_boundary() {
 
     // Append enough to force new records, then read it back from disk.
     let extra = "z".repeat(MAX_TEXT_SEGMENT + 17);
-    store.save_appended(&extra).expect("append past the boundary");
+    store
+        .save_appended(&extra)
+        .expect("append past the boundary");
     let expected = format!("{}{}", text_crossing_segment_boundaries(2), extra);
     assert_eq!(store.text(), expected);
 
