@@ -452,7 +452,7 @@ mod tests {
             .filter(|offset| {
                 // Near the leaf edge, and near both ends. Everything between is
                 // covered by the small fixtures.
-                let offset = **offset;
+                let offset = *offset;
                 let near_edge = offset.saturating_add(8) >= edge && offset <= edge + 8;
                 near_edge || offset < 8 || offset.saturating_add(8) > fixture.len()
             })
