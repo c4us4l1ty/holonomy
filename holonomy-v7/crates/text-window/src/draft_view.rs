@@ -268,20 +268,29 @@ mod tests {
 
     #[test]
     fn a_window_inside_a_code_point_is_refused() {
+        // Byte 0 is 'a', 1..5 is the emoji, 5 is 'b'.
         let draft = MarkdownDraft::from_markdown("a🙂b").unwrap();
         assert_eq!(draft.window(2, 4), Err(ViewError::NotCharBoundary));
-        assert_eq!(draft.window(1, 4).unwrap(), "🙂b");
+        // Four bytes from boundary 1 is exactly the emoji, so the trailing 'b'
+        // is excluded by the limit rather than by rounding.
+        assert_eq!(draft.window(1, 4).unwrap(), "🙂");
+        assert_eq!(draft.window(1, 5).unwrap(), "🙂b");
     }
 
     #[test]
     fn nearest_boundary_moves_in_the_requested_direction() {
+        // "a🙂b" is 6 bytes: 'a' at 0, the emoji at 1..5, 'b' at 5.
         let draft = MarkdownDraft::from_markdown("a🙂b").unwrap();
-        // Byte 1 is the start of the emoji, 2 and 3 are inside it, 4 is 'b'.
-        assert!(draft.nearest_boundary(2, BoundaryBias::Backward) <= 2);
         assert_eq!(draft.nearest_boundary(2, BoundaryBias::Backward), 1);
-        assert_eq!(draft.nearest_boundary(2, BoundaryBias::Forward), 4);
+        assert_eq!(draft.nearest_boundary(4, BoundaryBias::Backward), 1);
+        assert_eq!(draft.nearest_boundary(2, BoundaryBias::Forward), 5);
+        // A boundary is returned unchanged in either direction.
         assert_eq!(draft.nearest_boundary(0, BoundaryBias::Backward), 0);
-        assert_eq!(draft.nearest_boundary(999, BoundaryBias::Backward), 5);
+        assert_eq!(draft.nearest_boundary(5, BoundaryBias::Forward), 5);
+        // Past the end clamps to the end rather than panicking, and the end of
+        // the document is always a boundary.
+        assert_eq!(draft.nearest_boundary(999, BoundaryBias::Backward), 6);
+        assert_eq!(draft.nearest_boundary(999, BoundaryBias::Forward), 6);
     }
 
     #[test]
@@ -296,11 +305,10 @@ mod tests {
         let first = chunked.window(0, MAX_WINDOW_BYTES).unwrap();
         assert!(first.len() <= MAX_WINDOW_BYTES);
         assert!(source.is_char_boundary(first.len()));
-        assert_eq!(
-            chunked.nearest_boundary(4100, BoundaryBias::Backward),
-            4099,
-            "the forward bias walks past the multi-byte character"
-        );
+        // 4099 'a's, then the emoji at 4099..4103: an offset inside it has to
+        // move all the way back to its start.
+        assert_eq!(chunked.nearest_boundary(4100, BoundaryBias::Backward), 4099);
+        assert_eq!(chunked.nearest_boundary(4100, BoundaryBias::Forward), 4103);
     }
 
     #[test]
