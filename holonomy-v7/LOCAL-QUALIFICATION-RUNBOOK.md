@@ -475,6 +475,30 @@ Path: holonomy-v7/REVIEW-PACKET.md — <status>
 ## E. App wiring
 Operations wired: <list>   Tests added: <list>
 
+## F. Accessibility and offline-guard smoke
+Automated, no screen reader involved. Run from `holonomy-v7/`:
+
+```sh
+# seccomp launcher: denies AF_INET/AF_INET6 to its child, allows AF_UNIX.
+python3 scripts/test_offline_socket_guard.py
+
+# AT-SPI tree over a private D-Bus session (needs at-spi2-core, python3-pyatspi).
+xvfb-run -a -s "-screen 0 1280x900x24" \
+  bash scripts/native_x11_accessibility_smoke.sh \
+  target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check \
+  /tmp/holonomy-native-accessibility.log normal
+
+# Same, in `limit` mode: the value reaches the 4 KiB native query bound and an
+# over-limit keystroke must not change it.
+xvfb-run -a -s "-screen 0 1280x900x24" \
+  bash scripts/native_x11_accessibility_smoke.sh \
+  target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check \
+  /tmp/holonomy-native-accessibility-limit.log limit
+```
+
+Record the outcome as **structural AT-SPI evidence only**. It is not spoken-output or usability
+evidence; `holonomy-v7/SCREEN-READER-QUALIFICATION.md` is the gate for that and stays open.
+
 ## Open findings
 - <bullet per finding, with the failing test path and an issue link>
 ```

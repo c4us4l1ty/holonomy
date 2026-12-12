@@ -6141,12 +6141,20 @@ fn main() {
 
     let platform = gpui_linux::current_platform(false);
     Application::with_platform(platform).run(move |cx: &mut App| {
-        let native_input_smoke = std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some();
+        // The accessibility-limit smoke drives the editor to the native text-query
+        // bound (4 KiB) and then attempts one more keystroke, so it needs the same
+        // native window as the input smoke plus a fixture at the limit.
+        let accessibility_limit_smoke =
+            std::env::var_os("HOLONOMY_NATIVE_ACCESSIBILITY_LIMIT_SMOKE").is_some();
+        let native_input_smoke = std::env::var_os("HOLONOMY_NATIVE_INPUT_SMOKE").is_some()
+            || accessibility_limit_smoke;
         let native_scroll_smoke = std::env::var_os("HOLONOMY_NATIVE_SCROLL_SMOKE").is_some();
         let window = cx
             .open_window(WindowOptions::default(), |_, cx| {
                 cx.new(|cx| {
-                    let source = if native_input_smoke {
+                    let source = if accessibility_limit_smoke {
+                        "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1)
+                    } else if native_input_smoke {
                         "A🙂e\u{301}Z"
                     } else if file_picker_smoke.as_deref() == Some("import") {
                         ""
@@ -6169,7 +6177,14 @@ fn main() {
                         MarkdownDraft::from_markdown(source)
                     }
                     .expect("sample draft is below the fixed byte limit");
-                    if native_input_smoke {
+                    if accessibility_limit_smoke {
+                        // Caret at the end so the script's End keypress and its
+                        // over-limit keystroke both act where the bound is.
+                        let end = draft.as_markdown().len();
+                        draft
+                            .set_selection_utf16(end..end)
+                            .expect("accessibility limit smoke caret is at the fixture end");
+                    } else if native_input_smoke {
                         draft
                             .set_selection_utf16(6..6)
                             .expect("native smoke caret is within the sample text");

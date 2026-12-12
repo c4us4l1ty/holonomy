@@ -40,7 +40,8 @@ jobs:
             libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libglx-mesa0 \
             xvfb xauth xdotool x11-xkb-utils x11-utils strace \
             dbus dbus-x11 libglib2.0-bin ibus ibus-gtk3 ibus-libpinyin \
-            xdg-desktop-portal xdg-desktop-portal-gtk fuse3 openbox
+            xdg-desktop-portal xdg-desktop-portal-gtk fuse3 openbox \
+            at-spi2-core python3-pyatspi
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.99.1
@@ -188,6 +189,7 @@ jobs:
         run: |
           cargo metadata --locked --format-version 1 > target/holonomy-v7-metadata.json
           python3 scripts/export_sbom.py --metadata target/holonomy-v7-metadata.json --output target/holonomy-v7-sbom.cdx.json
+          python3 scripts/generate_spdx_sbom.py target/holonomy-v7-metadata.json target/holonomy-v7-sbom.spdx.json --lockfile Cargo.lock
           rm target/holonomy-v7-metadata.json
       - name: Verify direct GPUI launch fails closed without network isolation
         run: |
@@ -248,6 +250,15 @@ jobs:
         run: bash scripts/run_in_network_namespace.sh timeout --signal=TERM 30s xvfb-run -a bash scripts/native_x11_input_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-input.log
       - name: Exercise native X11 preview scrolling in isolated network namespace
         run: bash scripts/run_in_network_namespace.sh timeout --signal=TERM 45s xvfb-run -a bash scripts/native_x11_scroll_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-scroll.log
+      - name: Verify the seccomp socket guard denies Internet sockets while allowing AF_UNIX
+        run: python3 scripts/test_offline_socket_guard.py
+      - name: Exercise the Linux AT-SPI accessibility tree in isolated network namespace
+        run: |
+          bash scripts/run_in_network_namespace.sh timeout --signal=TERM 90s \
+            xvfb-run -a -s "-screen 0 1280x900x24" \
+            bash scripts/native_x11_accessibility_smoke.sh \
+            target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check \
+            /tmp/holonomy-native-accessibility.log normal
       - name: Exercise external IBus XIM preedit, commit, and candidate placement
         run: |
           set +e
@@ -306,6 +317,14 @@ jobs:
         with:
           name: holonomy-v7-cyclonedx-sbom
           path: holonomy-v7/target/holonomy-v7-sbom.cdx.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Save generated SPDX SBOM for review
+        if: always() && hashFiles('holonomy-v7/target/holonomy-v7-sbom.spdx.json') != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: holonomy-v7-spdx-sbom
+          path: holonomy-v7/target/holonomy-v7-sbom.spdx.json
           if-no-files-found: error
           retention-days: 3
       - name: Save text-window performance baselines for review
