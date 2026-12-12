@@ -289,9 +289,17 @@ the code as measured:
   `save_rekeyed`~~ — resolved: `save_passphrase_changed` now exists as its
   own operation (see §E); `save_rekeyed` remains epoch rotation only.
 - **Shell limitations (§E):** protected saves are append-only (mid-text
-  edits refused honestly); documents larger than the 64 KiB editor draft are
+  edits refused honestly); documents larger than the 10 MiB editor draft are
   refused whole; native `.wavefunction` picker smoke not run (TestPlatform
   coverage only); passphrase submission runs Argon2id on the UI thread.
+- **Long documents are a larger cap, not chunked editing.** The draft holds the
+  whole document in one `String` and reserves its capacity up front, so the
+  ceiling is now 10 MiB at a permanent ~10 MiB reservation, not a piece table.
+  `chunked_source.rs` / `viewport_adapter.rs` remain unwired prototypes. The
+  preview is still a 4 KiB moving window, and every edit is O(document).
+  Measured: a 3-record document round-trips through create/open, appending past
+  a record boundary preserves text, and a text past the store's 64 MiB open
+  bound is refused before sealing. Not measured: editing latency or RSS at 10 MiB.
 - **Screen-reader qualification pending:** the AT-SPI smoke now runs in CI
   (`scripts/native_x11_accessibility_smoke.sh`), but it inspects the
   accessibility tree and bounded value only. It launches no screen reader and
