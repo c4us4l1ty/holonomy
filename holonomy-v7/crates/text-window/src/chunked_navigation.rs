@@ -433,20 +433,40 @@ mod tests {
         }
     }
 
+    /// Every char-boundary pair for the small fixtures, and a boundary-focused
+    /// subset for the multi-kilobyte ones.
+    ///
+    /// The exhaustive sweep is quadratic and each pair copies a window, so
+    /// running it over an 8 KiB fixture is billions of bytes of work — enough to
+    /// stall CI rather than catch a bug. The large fixtures keep full coverage
+    /// around the leaf edge, which is the only place their behaviour can differ.
+    fn expand_offsets(fixture: &str) -> Vec<usize> {
+        let all: Vec<usize> = (0..=fixture.len())
+            .filter(|offset| fixture.is_char_boundary(*offset))
+            .collect();
+        if fixture.len() <= 1024 {
+            return all;
+        }
+        let edge = CHUNKED_SOURCE_QUERY_BYTES;
+        all.into_iter()
+            .filter(|offset| {
+                // Near the leaf edge, and near both ends. Everything between is
+                // covered by the small fixtures.
+                let near_edge = offset.saturating_add(8) >= edge && offset <= edge + 8;
+                near_edge || *offset < 8 || offset.saturating_add(8) > fixture.len()
+            })
+            .collect()
+    }
+
     #[test]
     fn expand_matches_the_str_helper_and_never_starts_or_ends_mid_cluster() {
         for (name, fixture) in fixtures() {
             let chunked = ChunkedSource::from_text(&fixture).unwrap();
-            for start in 0..=fixture.len() {
-                if !fixture.is_char_boundary(start) {
-                    continue;
-                }
-                for end in start..=fixture.len() {
-                    if !fixture.is_char_boundary(end) {
-                        continue;
-                    }
-                    let expected = crate::expand_to_grapheme_boundaries(&fixture, start..end);
-                    let actual = expand_to_grapheme_boundaries(&chunked, start..end)
+            let offsets = expand_offsets(&fixture);
+            for (index, start) in offsets.iter().enumerate() {
+                for end in &offsets[index..] {
+                    let expected = crate::expand_to_grapheme_boundaries(&fixture, *start..*end);
+                    let actual = expand_to_grapheme_boundaries(&chunked, *start..*end)
                         .unwrap_or_else(|error| panic!("{name} {start}..{end}: {error:?}"));
                     assert_eq!(actual, expected, "{name}: {start}..{end}");
                 }
