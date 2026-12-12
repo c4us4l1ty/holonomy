@@ -6,6 +6,7 @@
 //! callbacks short and account for every copy it creates.
 
 pub mod chunked_source;
+pub mod draft_view;
 pub mod viewport_adapter;
 
 use std::collections::VecDeque;
@@ -59,6 +60,14 @@ pub struct MarkdownDraft {
     marked_range: Option<Range<usize>>,
     history: EditHistory,
     pending_composition: Option<PendingComposition>,
+    /// Bumped on every edit that changes `source`.
+    ///
+    /// Exists so "has this changed since the last save/import prompt" is a
+    /// counter comparison instead of a whole-document string comparison. A
+    /// comparison of two documents answers a boolean but allocates the text,
+    /// which is exactly what the bounded-adapter contract forbids in non-paint
+    /// paths.
+    revision: u64,
 }
 
 impl Default for MarkdownDraft {
@@ -120,6 +129,7 @@ impl MarkdownDraft {
     pub fn new() -> Self {
         Self {
             source: String::with_capacity(MAX_MARKDOWN_DRAFT_BYTES),
+            revision: 0,
             selection: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -140,7 +150,20 @@ impl MarkdownDraft {
         Ok(draft)
     }
 
+    /// A counter that changes on every accepted edit.
+    ///
+    /// Two calls with no edit in between return the same value; any edit that
+    /// changes the text returns a different one. Use this instead of comparing
+    /// document strings to decide whether something needs prompting or syncing.
+    pub fn revision_token(&self) -> u64 {
+        self.revision
+    }
+
     /// Borrow the current Markdown source without making a copy.
+    ///
+    /// This is the whole-document accessor the bounded-adapter contract
+    /// (`crate::draft_view`) exists to replace. Prefer [`crate::draft_view::DraftView`]
+    /// in new code.
     pub fn as_markdown(&self) -> &str {
         &self.source
     }
@@ -834,6 +857,7 @@ impl MarkdownDraft {
         self.validate_replacement(&range, replacement)?;
         let inserted_range = range.start..range.start + replacement.len();
         self.source.replace_range(range, replacement);
+        self.revision = self.revision.wrapping_add(1);
         self.selection = inserted_range.end..inserted_range.end;
         self.selection_reversed = false;
         self.marked_range = None;
