@@ -148,21 +148,31 @@ def main() -> int:
                 text=True,
             ).splitlines()[0]
             subprocess.run(["xdotool", "windowfocus", "--sync", window_id], check=True)
-            subprocess.run(
-                ["xdotool", "mousemove", "--window", window_id, "500", "340", "click", "1"],
-                check=True,
-            )
 
             editor = wait_for(lambda: find_editor(pyatspi), 25, "AT-SPI TextInput with its stable label")
             role = editor.getRoleName().lower()
             if "text" not in role and "entry" not in role:
                 raise AssertionError(f"editor has unexpected AT-SPI role {role!r}")
-            try:
-                focused = editor.getState().contains(pyatspi.STATE_FOCUSED)
-            except Exception:
-                focused = False
-            if not focused:
-                raise AssertionError("AT-SPI editor node is not exposed as focused")
+
+            # Click the editor where the accessibility tree says it is, rather
+            # than at a hard-coded offset: the shell has a toolbar above the
+            # editor, so a fixed point silently lands on a button and the editor
+            # never takes focus. Resolve the node's own extents instead.
+            extents = editor.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+            if extents.width <= 0 or extents.height <= 0:
+                raise AssertionError(
+                    f"AT-SPI editor node reports empty extents {extents.width}x{extents.height}"
+                )
+            click_x = extents.x + extents.width // 2
+            click_y = extents.y + extents.height // 2
+            subprocess.run(["xdotool", "mousemove", "--sync", str(click_x), str(click_y)], check=True)
+            subprocess.run(["xdotool", "click", "1"], check=True)
+
+            wait_for(
+                lambda: editor.getState().contains(pyatspi.STATE_FOCUSED),
+                10,
+                f"AT-SPI editor focus (clicked {click_x},{click_y} inside {extents.width}x{extents.height})",
+            )
 
             initial_tree = collect_tree(pyatspi)
             initial_marker = (
