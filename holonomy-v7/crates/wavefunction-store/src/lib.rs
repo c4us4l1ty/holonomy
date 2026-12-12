@@ -541,10 +541,26 @@ impl Store {
     /// is republished under the new passphrase, and the draft stays dirty
     /// against it. The session self-verifies its output before this returns
     /// `Ok`, and success is reported only after the atomic publish completes.
+    ///
+    /// The session adopts the new passphrase **only after** the publish
+    /// succeeds, so a refused or failed publish leaves the store on the old
+    /// passphrase — matching the file that is actually on disk.
     pub fn save_passphrase_changed(&mut self, new_passphrase: &[u8]) -> Result<(), StoreError> {
         let draft = self.draft.clone();
-        let bytes = self.session.change_passphrase(new_passphrase)?;
-        persist::publish_atomically(&self.path, &bytes, self.state)?;
+        // Prepare, publish, *then* adopt. `publish_atomically` can fail after the
+        // rename (the directory sync is its own step), and it can refuse before
+        // writing at all on a conflict; in either case the session must not be
+        // left believing the passphrase changed when the file still has the old
+        // one, because every later save would derive record keys the file does
+        // not use.
+        let prepared = self.session.prepare_passphrase_change(new_passphrase)?;
+        if let Err(error) = persist::publish_atomically(&self.path, &prepared.bytes, self.state) {
+            // The session is untouched, so the caller can retry or reopen. The
+            // error is `Replaced` when another writer won, which the UI already
+            // maps to "this document changed outside the app".
+            return Err(error.into());
+        }
+        let _ = self.session.adopt_prepared_passphrase_change(prepared);
         self.state = persist::file_state(&self.path)?;
         self.saved_text = self.session.text().to_string();
         self.draft = draft;
@@ -1052,6 +1068,42 @@ mod tests {
         assert_eq!(store.text(), "saved and edited");
         assert_eq!(store.saved_text(), "saved");
         assert_eq!(Store::open(&path, b"new pw").unwrap().text(), "saved");
+    }
+
+    /// A refused publish must leave the store able to keep working under the
+    /// passphrase the file actually still has.
+    ///
+    /// This is the regression guard for a real bug: the first version called
+    /// `Session::change_passphrase` (which adopts immediately) and *then*
+    /// published, so a publish that refused — a conflict, or a failed directory
+    /// sync after the rename — left the session holding the new passphrase while
+    /// the file still had the old one.
+    #[test]
+    fn a_refused_passphrase_publish_leaves_the_store_on_the_old_passphrase() {
+        let scratch = Scratch::new("pwchange-refused");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"old pw", "body").unwrap();
+
+        // An external writer replaces the file, so the next publish's
+        // expected-state check refuses before writing anything.
+        let outsider = scratch.path("outsider.wavefunction");
+        Store::create(&outsider, b"old pw", "someone else").unwrap();
+        fs::copy(&outsider, &path).unwrap();
+
+        let error = store.save_passphrase_changed(b"new pw").unwrap_err();
+        assert!(
+            matches!(error, StoreError::Conflict { .. }),
+            "expected the publish to refuse as a conflict, got {error}"
+        );
+        // Nothing on disk changed, and the old passphrase still opens it.
+        assert_eq!(
+            Store::open(&path, b"old pw").unwrap().text(),
+            "someone else"
+        );
+        // The store still believes it is on the old passphrase: its saved text is
+        // the pre-change text, and reading it back does not need the new one.
+        assert_eq!(store.saved_text(), "body");
+        assert!(Store::open(&path, b"new pw").is_err());
     }
 
     #[test]
