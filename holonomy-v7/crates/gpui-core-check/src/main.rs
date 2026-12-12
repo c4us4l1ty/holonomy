@@ -1790,8 +1790,7 @@ impl OfflineShell {
     /// `is_dirty`/`save_compacted` refusal reflect what the user sees.
     fn sync_protected_draft(&mut self) {
         if let Some(protected) = &mut self.protected {
-            let current =
-                flatten_for_transfer(&self.draft).expect("draft sync is in range");
+            let current = flatten_for_transfer(&self.draft).expect("draft sync is in range");
             protected.store.set_draft(current);
         }
     }
@@ -1960,8 +1959,7 @@ impl OfflineShell {
                     .utf16_range_to_bytes(selection.clone())
                     .map(|range| range.len())
                     .unwrap_or(0);
-                let projected =
-                    self.passphrase_input.len_bytes() - replaced_bytes + key.len();
+                let projected = self.passphrase_input.len_bytes() - replaced_bytes + key.len();
                 if projected > MAX_PASSPHRASE_BYTES {
                     // Refused, not truncated: silently dropping the tail of a
                     // passphrase would produce a document nobody can reopen.
@@ -3728,7 +3726,10 @@ mod tests {
 
         let mut app = TestAppContext::single();
         let (view, cx) = app.add_window_view(|_, cx| {
-            test_shell(MarkdownDraft::from_markdown("capped body").unwrap(), cx.focus_handle())
+            test_shell(
+                MarkdownDraft::from_markdown("capped body").unwrap(),
+                cx.focus_handle(),
+            )
         });
         cx.update(|_, app| {
             view.update(app, |shell, _| {
