@@ -508,7 +508,7 @@ mod tests {
             "kind: xwing\ndraft: 11\npk: {}\nct: {}\nss: {}\neseed: {}\n",
             "00".repeat(XWING_ENCAPSULATION_KEY_LEN),
             "00".repeat(size::XWING_CIPHERTEXT_LEN),
-            "00".repeat(XWING_SHARED_SECRET_LEN),
+            "00".repeat(size::XWING_SHARED_SECRET_LEN),
             "00".repeat(XWING_ESEED_LEN - 1),
         ))
         .unwrap();
