@@ -297,11 +297,7 @@ pub fn line_bounds(
                             .ok()
                             .and_then(|peek| peek.as_bytes().first().copied())
                     };
-                    if next == Some(b'\n') {
-                        2
-                    } else {
-                        1
-                    }
+                    if next == Some(b'\n') { 2 } else { 1 }
                 }
                 b'\n' => 1,
                 _ => 0,
@@ -369,7 +365,10 @@ mod tests {
         split_crlf.push_str("\r\nnext line");
         out.push(("crlf across leaf", split_crlf));
         // A long single line, so `line_bounds` has to walk more than one window.
-        out.push(("one long line", "z".repeat(CHUNKED_SOURCE_QUERY_BYTES * 2 + 7)));
+        out.push((
+            "one long line",
+            "z".repeat(CHUNKED_SOURCE_QUERY_BYTES * 2 + 7),
+        ));
         out
     }
 
