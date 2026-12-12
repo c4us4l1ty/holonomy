@@ -388,6 +388,85 @@ impl ChunkedSource {
         Ok(None)
     }
 
+    /// Exact backwards search: the last match ending at or before `from_byte`.
+    ///
+    /// `from_byte` is an exclusive upper bound, so the first call is
+    /// `find_previous_exact(query, source.len_bytes())`. "Ending at or before"
+    /// is the same convention [`Self::find_next_exact`] uses for its lower
+    /// bound, and it is what makes repeated calls walk backwards without
+    /// revisiting the match they just found.
+    ///
+    /// Matches are not allowed to straddle into bytes after `from_byte`, so a
+    /// query that starts earlier but ends later is not reported. That is the
+    /// least surprising reading for a bounded backwards search and matches
+    /// `str::rfind` over the prefix `[..from_byte]`.
+    ///
+    /// Like the forward search this scans from the start of the first relevant
+    /// piece and keeps the last match, so it is O(document) in the worst case
+    /// rather than O(prefix). Making it genuinely backward-scanning is a
+    /// separate change; this exists so that the semantics are pinned and
+    /// differentially tested first.
+    pub fn find_previous_exact(
+        &self,
+        query: &str,
+        from_byte: usize,
+    ) -> Result<Option<Range<usize>>, ChunkedSourceError> {
+        if query.is_empty() {
+            return Err(ChunkedSourceError::EmptyQuery);
+        }
+        if query.len() > CHUNKED_SOURCE_QUERY_BYTES {
+            return Err(ChunkedSourceError::QueryTooLarge);
+        }
+        if from_byte > self.byte_len {
+            return Err(ChunkedSourceError::RangeOutOfBounds);
+        }
+        if !self.is_char_boundary(from_byte) {
+            return Err(ChunkedSourceError::NotCharBoundary);
+        }
+
+        let pattern = query.as_bytes();
+        let prefix = kmp_prefix_table(pattern);
+        let mut matched = 0;
+        let mut last: Option<Range<usize>> = None;
+        let mut consumed = 0usize;
+        'outer: for (piece_index, piece) in self.pieces.iter().enumerate() {
+            let piece_start = self.byte_starts[piece_index];
+            for (relative_byte, byte) in piece.text().bytes().enumerate() {
+                let global = piece_start + relative_byte;
+                // Stop before the first byte that would be outside the bound.
+                if global >= from_byte {
+                    break 'outer;
+                }
+                while matched > 0 && pattern[matched] != byte {
+                    matched = prefix[matched - 1];
+                }
+                if pattern[matched] == byte {
+                    matched += 1;
+                }
+                consumed = global + 1;
+                if matched == pattern.len() {
+                    last = Some((consumed - pattern.len())..consumed);
+                    // Continue: a later match may still end before the bound,
+                    // and KMP's fallback keeps overlapping matches reachable.
+                    matched = prefix[matched - 1];
+                }
+            }
+        }
+        Ok(last)
+    }
+
+    /// Whether `offset` is a valid UTF-8 boundary in the source, including the
+    /// end of the document.
+    pub fn is_char_boundary(&self, offset: usize) -> bool {
+        match self.locate_byte(offset) {
+            Ok((piece_index, local)) if piece_index < self.pieces.len() => {
+                self.pieces[piece_index].text().is_char_boundary(local)
+            }
+            Ok(_) => true,
+            Err(_) => false,
+        }
+    }
+
     /// Return the byte range of a logical line without its CR/LF terminator.
     pub fn line_range(&self, line_index: usize) -> Result<Range<usize>, ChunkedSourceError> {
         if line_index >= self.line_count {
@@ -1087,6 +1166,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn find_previous_exact_walks_backwards_and_bounds_at_every_offset() {
+        let text = "abab aaaa 🙂🙂 éé\r\nend abab";
+        let chunked = ChunkedSource::from_text(text).unwrap();
+
+        for query in [
+            "ab", "a", "aaaa", "🙂", "🙂🙂", "é", "\r\n", "missing", "end",
+        ] {
+            for bound in 0..=text.len() {
+                if !text.is_char_boundary(bound) {
+                    continue;
+                }
+                let expected = text[..bound].rfind(query).map(|start| {
+                    let end = start + query.len();
+                    start..end
+                });
+                assert_eq!(
+                    chunked.find_previous_exact(query, bound).unwrap(),
+                    expected,
+                    "backwards search for {query:?} with bound {bound} in {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn find_previous_exact_reports_matches_that_straddle_a_leaf_boundary() {
+        // Force the needle to cross the 4 KiB leaf boundary, which is where a
+        // per-leaf scan would miss it.
+        let leaf = CHUNKED_SOURCE_LEAF_BYTES;
+        let pad = "x".repeat(leaf - 2);
+        let text = format!("{pad}needle{pad}needle");
+        let chunked = ChunkedSource::from_text(&text).unwrap();
+        assert!(
+            chunked.piece_count() > 1,
+            "fixture must span several leaves"
+        );
+
+        let found = chunked
+            .find_previous_exact("needle", text.len())
+            .unwrap()
+            .expect("the straddling needle is found");
+        assert_eq!(found, text.len() - 6..text.len());
+        let earlier = chunked
+            .find_previous_exact("needle", found.start)
+            .unwrap()
+            .expect("the earlier needle is found");
+        assert_eq!(earlier, leaf - 2..leaf + 4);
+        assert!(
+            chunked
+                .find_previous_exact("needle", earlier.start)
+                .unwrap()
+                .is_none(),
+            "walking back from the first needle finds nothing earlier"
+        );
+    }
+
+    #[test]
+    fn find_previous_exact_rejects_invalid_bounds_and_queries() {
+        let chunked = ChunkedSource::from_text("body 🙂").unwrap();
+        assert_eq!(
+            chunked.find_previous_exact("", 0),
+            Err(ChunkedSourceError::EmptyQuery)
+        );
+        assert_eq!(
+            chunked.find_previous_exact("body", chunked.len_bytes() + 1),
+            Err(ChunkedSourceError::RangeOutOfBounds)
+        );
+        let inside_emoji = chunked.len_bytes() - 3;
+        assert!(!chunked.is_char_boundary(inside_emoji));
+        assert_eq!(
+            chunked.find_previous_exact("b", inside_emoji),
+            Err(ChunkedSourceError::NotCharBoundary)
+        );
+        assert!(chunked.is_char_boundary(chunked.len_bytes()));
+        let oversized = "q".repeat(CHUNKED_SOURCE_QUERY_BYTES + 1);
+        assert_eq!(
+            chunked.find_previous_exact(&oversized, 0),
+            Err(ChunkedSourceError::QueryTooLarge)
+        );
     }
 
     fn materialize_with_bounded_windows(source: &ChunkedSource) -> String {
