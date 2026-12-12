@@ -107,11 +107,15 @@ Reusing `ViewportFrame`'s existing instrumentation (`requested_source_bytes`, `m
 
 ### Sequencing
 
-1. Adapter interface + revision counter against `MarkdownDraft`, with the 14 production call sites converted and the 73 test sites untouched. This is a refactor with no behaviour change and no new capability, and it is the point at which "no whole-document accessor" becomes enforceable.
-2. Then swap the backing store to `ChunkedSource` behind the interface. If the interface is right this step does not touch the shell's logic.
-3. Only then decide option (a) versus (b) for the transfer boundary, because by that point the store change is a separate, measurable PR.
+1. **Done.** Adapter interface + revision counter against `MarkdownDraft`, with the 14 production call sites converted. This was a refactor with no behaviour change and no new capability.
+2. **Done, and it turned out different from what was planned.** The plan was to swap the backing store to `ChunkedSource` and leave the tests alone. That is the wrong shape, for a reason the plan did not anticipate: `ChunkedSource` holds a `Vec<Piece>` and cannot return a `&str` for any window, so *every* test assertion that read `as_markdown()` — 73 in the shell, 49 in `text-window` — would have had to change anyway. "The 73 test sites untouched" was never achievable once the borrow went away.
 
-The order matters: doing step 2 first is what produces the 66-site rewrite this contract exists to avoid.
+   So enforcement came first instead: `as_markdown()` is now `pub(crate)`. The compiler, not a doc comment, keeps whole-document reads out of the shell. Callers that want the document by value use `MarkdownDraft::full_text()`, which goes through bounded windows and allocates on purpose, so the cost is visible at the call site.
+
+   The backing-store swap is **deferred, not abandoned**. It is now a change confined to one crate with no shell impact, which is a strictly easier PR than the one this ordering avoided. What blocks it is that the grapheme and line-boundary helpers in `text-window` (`adjacent_grapheme_boundary`, `grapheme_deletion_range`, `expand_to_grapheme_boundaries`, `line_bounds`, `utf16_range_to_byte_range`, `byte_range_to_utf16`) all take `&str` and are called once per keystroke. Rewriting them to iterate leaves is the real work, and it is worth doing as its own measured change rather than bundled with an interface refactor.
+3. Then decide option (a) versus (b) for the transfer boundary, because by that point the store change is a separate, measurable PR.
+
+The order still matters for the same reason: doing the swap first would have produced the 66-site rewrite this contract exists to avoid, and the 87-site count above shows it was even larger than estimated.
 
 ## Required regression evidence
 

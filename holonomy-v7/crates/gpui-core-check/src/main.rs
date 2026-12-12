@@ -3432,10 +3432,10 @@ mod tests {
                     shell.open_protected(path.clone(), b"pw"),
                     "Opened the protected document."
                 );
-                shell.draft.as_markdown().to_owned()
+                shell.draft.full_text()
             })
         });
-        let text = cx.update(|_, app| view.read(app).draft.as_markdown().to_owned());
+        let text = cx.update(|_, app| view.read(app).draft.full_text());
         assert_eq!(text, "first second");
     }
 
@@ -3463,7 +3463,7 @@ mod tests {
                     status.contains("Could not complete"),
                     "wrong passphrase must be a generic honest failure, got: {status}"
                 );
-                assert_eq!(shell.draft.as_markdown(), "keep me");
+                assert_eq!(shell.draft.full_text(), "keep me");
                 assert!(shell.protected.is_none());
                 let missing = shell.open_protected(directory.path("missing.wavefunction"), b"pw");
                 assert!(missing.contains("Could not complete"), "got: {missing}");
@@ -3533,7 +3533,7 @@ mod tests {
         let mut app = TestAppContext::single();
         let (status, draft_after) = with_shell(&mut app, "unchanged draft", |shell| {
             let status = shell.open_protected(path.clone(), b"pw");
-            (status, shell.draft.as_markdown().to_owned())
+            (status, shell.draft.full_text())
         });
         assert_eq!(
             status,
@@ -3563,7 +3563,7 @@ mod tests {
         let mut app2 = TestAppContext::single();
         let (status, text) = with_shell(&mut app2, "placeholder", |shell| {
             let status = shell.open_protected(path.clone(), b"pw");
-            (status, shell.draft.as_markdown().to_owned())
+            (status, shell.draft.full_text())
         });
         assert!(
             status.starts_with("Recovered up to your last save;"),
@@ -3596,7 +3596,7 @@ mod tests {
         let mut app = TestAppContext::single();
         let (status, draft_after) = with_shell(&mut app, "small draft", |shell| {
             let status = shell.open_protected(path.clone(), b"pw");
-            (status, shell.draft.as_markdown().to_owned())
+            (status, shell.draft.full_text())
         });
         assert!(
             status.contains("not truncated"),
@@ -3926,7 +3926,7 @@ mod tests {
             apply_import_outcome(&mut current, ImportOutcome::Imported(imported));
         assert!(changed);
         assert!(status.contains("Imported Markdown"));
-        assert_eq!(current.as_markdown(), "Imported 🙂\nline two");
+        assert_eq!(current.full_text(), "Imported 🙂\nline two");
         assert_eq!(current.selection_utf16(), 0..0);
 
         for (path, expected_error) in [
@@ -3935,15 +3935,15 @@ mod tests {
             (&wrong_extension_path, MarkdownFileError::InvalidExtension),
             (&non_file_path, MarkdownFileError::InvalidTarget),
         ] {
-            let before = current.as_markdown().to_owned();
+            let before = current.full_text();
             let error = read_markdown_file(path).unwrap_err();
             assert_eq!(error, expected_error);
             let (_, changed) = apply_import_outcome(&mut current, ImportOutcome::Failed(error));
             assert!(!changed);
-            assert_eq!(current.as_markdown(), before);
+            assert_eq!(current.full_text(), before);
         }
 
-        let before = current.as_markdown().to_owned();
+        let before = current.full_text();
         let missing = read_markdown_file(&missing_path).unwrap_err();
         assert!(matches!(
             missing,
@@ -3951,11 +3951,11 @@ mod tests {
         ));
         let (_, changed) = apply_import_outcome(&mut current, ImportOutcome::Failed(missing));
         assert!(!changed);
-        assert_eq!(current.as_markdown(), before);
+        assert_eq!(current.full_text(), before);
 
         let (_, changed) = apply_import_outcome(&mut current, ImportOutcome::Cancelled);
         assert!(!changed);
-        assert_eq!(current.as_markdown(), before);
+        assert_eq!(current.full_text(), before);
 
         let exact_limit_path = directory.path("exact-limit.md");
         fs::write(&exact_limit_path, vec![b'x'; MAX_MARKDOWN_FILE_BYTES]).unwrap();
@@ -4115,7 +4115,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(
-            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            cx.update(|_, app| view.read(app).draft.full_text()),
             "Keep current draft"
         );
 
@@ -4130,7 +4130,7 @@ mod tests {
         cx.simulate_prompt_answer("Keep current draft");
         cx.run_until_parked();
         assert_eq!(
-            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            cx.update(|_, app| view.read(app).draft.full_text()),
             "Keep current draft",
             "cancelling import preserves the existing draft"
         );
@@ -4145,7 +4145,7 @@ mod tests {
         let (draft_text, busy, status) = cx.update(|_, app| {
             let shell = view.read(app);
             (
-                shell.draft.as_markdown().to_owned(),
+                shell.draft.full_text(),
                 shell.file_operation_in_progress,
                 shell.document_status.clone(),
             )
@@ -4204,7 +4204,7 @@ mod tests {
     fn default_sample_is_valid_multiline_markdown_source() {
         let draft = MarkdownDraft::from_markdown(SAMPLE_MARKDOWN_DRAFT).unwrap();
         assert_eq!(
-            draft.as_markdown(),
+            draft.full_text(),
             "# Your notes\n\nClick here and start typing in Markdown."
         );
         assert_eq!(SAMPLE_MARKDOWN_DRAFT.lines().count(), 3);
@@ -4605,12 +4605,12 @@ mod tests {
             Ok(true)
         );
         let bold = format!("{prefix}**🙂**{tail}");
-        assert_eq!(formatted.as_markdown(), bold);
+        assert_eq!(formatted.full_text(), bold);
         assert!(formatted.undo());
-        assert_eq!(formatted.as_markdown(), original);
+        assert_eq!(formatted.full_text(), original);
         assert_eq!(formatted.selection_utf16(), boundary_selection);
         assert!(formatted.redo());
-        assert_eq!(formatted.as_markdown(), bold);
+        assert_eq!(formatted.full_text(), bold);
 
         let mut replaced = MarkdownDraft::from_markdown(&original).unwrap();
         replaced
@@ -4626,11 +4626,11 @@ mod tests {
         )
         .unwrap();
         let replacement = format!("{prefix}é{tail}");
-        assert_eq!(replaced.as_markdown(), replacement);
+        assert_eq!(replaced.full_text(), replacement);
         assert!(replaced.undo());
-        assert_eq!(replaced.as_markdown(), original);
+        assert_eq!(replaced.full_text(), original);
         assert!(replaced.redo());
-        assert_eq!(replaced.as_markdown(), replacement);
+        assert_eq!(replaced.full_text(), replacement);
 
         let mut ime = MarkdownDraft::from_markdown(&original).unwrap();
         ime.set_selection_utf16(boundary_selection.clone()).unwrap();
@@ -4644,15 +4644,15 @@ mod tests {
         )
         .unwrap();
         let composed = format!("{prefix}かな🙂{tail}");
-        assert_eq!(ime.as_markdown(), composed);
+        assert_eq!(ime.full_text(), composed);
         assert_eq!(ime.marked_range_utf16(), Some(4094..4098));
         assert_eq!(ime.selection_utf16(), 4096..4098);
         ime.unmark_text();
         assert!(ime.undo());
-        assert_eq!(ime.as_markdown(), original);
+        assert_eq!(ime.full_text(), original);
         assert_eq!(ime.selection_utf16(), boundary_selection);
         assert!(ime.redo());
-        assert_eq!(ime.as_markdown(), composed);
+        assert_eq!(ime.full_text(), composed);
 
         let mut deleted = MarkdownDraft::from_markdown(&original).unwrap();
         let caret = MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES;
@@ -4660,11 +4660,11 @@ mod tests {
         let window = PreviewWindow::for_global_range(&deleted, caret).unwrap();
         delete_native_text(&mut deleted, &window, true).unwrap();
         let without_emoji = format!("{prefix}{tail}");
-        assert_eq!(deleted.as_markdown(), without_emoji);
+        assert_eq!(deleted.full_text(), without_emoji);
         assert!(deleted.undo());
-        assert_eq!(deleted.as_markdown(), original);
+        assert_eq!(deleted.full_text(), original);
         assert!(deleted.redo());
-        assert_eq!(deleted.as_markdown(), without_emoji);
+        assert_eq!(deleted.full_text(), without_emoji);
     }
 
     #[test]
@@ -5121,7 +5121,7 @@ mod tests {
         let (source_unchanged, selection_is_offscreen, accessible_value) = cx.update(|_, app| {
             let shell = view.read(app);
             (
-                shell.draft.as_markdown() == original_source.as_str(),
+                shell.draft.full_text() == original_source.as_str(),
                 shell
                     .preview_window
                     .global_utf16_range_to_local_utf16(shell.draft.selection_utf16())
@@ -5219,7 +5219,7 @@ mod tests {
             "scrolling beyond the draft tail does not wrap or leave the bounded source"
         );
         assert!(
-            cx.update(|_, app| { view.read(app).draft.as_markdown() == original_source.as_str() })
+            cx.update(|_, app| { view.read(app).draft.full_text() == original_source.as_str() })
         );
 
         let mut returned_to_start = false;
@@ -5285,7 +5285,7 @@ mod tests {
             "reverse scrolling returns to the draft start"
         );
         assert!(
-            cx.update(|_, app| { view.read(app).draft.as_markdown() == original_source.as_str() })
+            cx.update(|_, app| { view.read(app).draft.full_text() == original_source.as_str() })
         );
         let backward_tree = cx
             .accessibility_tree_update()
@@ -5422,7 +5422,7 @@ mod tests {
                     &oversized_replacement,
                 )
                 .is_err();
-                let source = shell.draft.as_markdown().to_owned();
+                let source = shell.draft.full_text();
                 cx.notify();
                 (rejected, source)
             })
@@ -5669,7 +5669,7 @@ mod tests {
         let (source, selection, marked) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
             (
-                draft.as_markdown().to_owned(),
+                draft.full_text(),
                 draft.selection_utf16(),
                 draft.marked_range_utf16(),
             )
@@ -5691,14 +5691,14 @@ mod tests {
         cx.run_until_parked();
         let (source, selection) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
-            (draft.as_markdown().to_owned(), draft.selection_utf16())
+            (draft.full_text(), draft.selection_utf16())
         });
         assert_eq!(source, "A🙂Z");
         assert_eq!(selection, 3..3, "undo restores the pre-Enter caret");
         cx.simulate_keystrokes("ctrl-shift-z");
         cx.run_until_parked();
         assert_eq!(
-            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            cx.update(|_, app| view.read(app).draft.full_text()),
             "A🙂\nZ",
             "redo restores the plain Enter edit"
         );
@@ -5720,7 +5720,7 @@ mod tests {
         let (source, selection, reversed) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
             (
-                draft.as_markdown().to_owned(),
+                draft.full_text(),
                 draft.selection_utf16(),
                 draft.selection_reversed(),
             )
@@ -5741,7 +5741,7 @@ mod tests {
         cx.run_until_parked();
         let (source, selection) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
-            (draft.as_markdown().to_owned(), draft.selection_utf16())
+            (draft.full_text(), draft.selection_utf16())
         });
         assert_eq!(source, "A\n", "Enter updates a same-byte-length selection");
         assert_eq!(selection, 2..2);
@@ -5791,17 +5791,14 @@ mod tests {
 
         cx.simulate_input("q");
         cx.run_until_parked();
-        assert_eq!(
-            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
-            "AqZ"
-        );
+        assert_eq!(cx.update(|_, app| view.read(app).draft.full_text()), "AqZ");
 
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let (source, selection, reversed) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
             (
-                draft.as_markdown().to_owned(),
+                draft.full_text(),
                 draft.selection_utf16(),
                 draft.selection_reversed(),
             )
@@ -5828,7 +5825,7 @@ mod tests {
         cx.simulate_keystrokes("ctrl-shift-z");
         cx.run_until_parked();
         assert_eq!(
-            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            cx.update(|_, app| view.read(app).draft.full_text()),
             "AqZ",
             "Ctrl-Shift-Z redoes the edit"
         );
@@ -5837,14 +5834,11 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("r");
         cx.run_until_parked();
-        assert_eq!(
-            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
-            "ArZ"
-        );
+        assert_eq!(cx.update(|_, app| view.read(app).draft.full_text()), "ArZ");
         cx.simulate_keystrokes("ctrl-shift-z");
         cx.run_until_parked();
         assert_eq!(
-            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            cx.update(|_, app| view.read(app).draft.full_text()),
             "ArZ",
             "a fresh edit invalidates the redo branch"
         );
@@ -5854,7 +5848,7 @@ mod tests {
         cx.simulate_keystrokes("ctrl-y");
         cx.run_until_parked();
         assert_eq!(
-            cx.update(|_, app| view.read(app).draft.as_markdown().to_owned()),
+            cx.update(|_, app| view.read(app).draft.full_text()),
             "ArZ",
             "Ctrl-Y is also accepted as redo"
         );
@@ -5898,7 +5892,7 @@ mod tests {
         let (source, selection, reversed) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
             (
-                draft.as_markdown().to_owned(),
+                draft.full_text(),
                 draft.selection_utf16(),
                 draft.selection_reversed(),
             )
@@ -5927,7 +5921,7 @@ mod tests {
         let (source, selection, reversed) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
             (
-                draft.as_markdown().to_owned(),
+                draft.full_text(),
                 draft.selection_utf16(),
                 draft.selection_reversed(),
             )
@@ -5949,7 +5943,7 @@ mod tests {
         cx.run_until_parked();
         let (source, selection) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
-            (draft.as_markdown().to_owned(), draft.selection_utf16())
+            (draft.full_text(), draft.selection_utf16())
         });
         assert_eq!(source, "_A_**🙂**Z");
         assert_eq!(selection, 1..2);
@@ -6064,7 +6058,7 @@ mod tests {
         cx.run_until_parked();
         let (source, selection) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
-            (draft.as_markdown().to_owned(), draft.selection_utf16())
+            (draft.full_text(), draft.selection_utf16())
         });
         assert_eq!(source, "A🙂Z");
         assert_eq!(selection, 3..3);
@@ -6080,7 +6074,7 @@ mod tests {
 
         cx.simulate_keystrokes("delete");
         cx.run_until_parked();
-        let source = cx.update(|_, app| view.read(app).draft.as_markdown().to_owned());
+        let source = cx.update(|_, app| view.read(app).draft.full_text());
         assert_eq!(source, "A🙂");
 
         cx.update(|_, app| {
@@ -6098,7 +6092,7 @@ mod tests {
         let (source, selection, reversed) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
             (
-                draft.as_markdown().to_owned(),
+                draft.full_text(),
                 draft.selection_utf16(),
                 draft.selection_reversed(),
             )
@@ -6120,13 +6114,13 @@ mod tests {
             Ok(true)
         );
         let formatted = format!("{}**x**", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1));
-        assert_eq!(draft.as_markdown(), formatted);
+        assert_eq!(draft.full_text(), formatted);
         assert!(draft.len_bytes() > MAX_NATIVE_TEXT_QUERY_BYTES);
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), visible);
+        assert_eq!(draft.full_text(), visible);
         assert_eq!(draft.selection_utf16(), selection);
         assert!(draft.redo());
-        assert_eq!(draft.as_markdown(), formatted);
+        assert_eq!(draft.full_text(), formatted);
 
         let tail = "Z".repeat(5000);
         let source = format!("{}🙂{tail}", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2));
@@ -6140,17 +6134,17 @@ mod tests {
             Ok(true)
         );
         assert_eq!(
-            draft.as_markdown(),
+            draft.full_text(),
             format!(
                 "{}**🙂**{tail}",
                 "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 2)
             )
         );
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), source);
+        assert_eq!(draft.full_text(), source);
         assert_eq!(draft.selection_utf16(), selection);
         assert!(draft.redo());
-        assert!(draft.as_markdown().contains("**🙂**"));
+        assert!(draft.full_text().contains("**🙂**"));
     }
 
     #[test]
@@ -6166,13 +6160,13 @@ mod tests {
             apply_enter_key(&mut draft, &window, "enter").unwrap(),
             (true, true)
         );
-        assert_eq!(draft.as_markdown(), format!("{visible}\nZ"));
+        assert_eq!(draft.full_text(), format!("{visible}\nZ"));
         assert_eq!(
             draft.selection_utf16(),
             MAX_NATIVE_TEXT_QUERY_BYTES + 1..MAX_NATIVE_TEXT_QUERY_BYTES + 1
         );
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), hidden);
+        assert_eq!(draft.full_text(), hidden);
 
         let caret = hidden.len();
         draft.set_selection_utf16(caret..caret).unwrap();
@@ -6181,7 +6175,7 @@ mod tests {
             apply_enter_key(&mut draft, &window, "enter").unwrap(),
             (true, true)
         );
-        assert_eq!(draft.as_markdown(), format!("{hidden}\n"));
+        assert_eq!(draft.full_text(), format!("{hidden}\n"));
         assert_eq!(draft.selection_utf16(), caret + 1..caret + 1);
     }
 
@@ -6194,7 +6188,7 @@ mod tests {
             .unwrap();
         let first = first_preview_window(&draft);
         assert!(delete_native_text(&mut draft, &first, false).is_ok());
-        assert_eq!(draft.as_markdown(), hidden);
+        assert_eq!(draft.full_text(), hidden);
         assert!(
             !draft.can_undo(),
             "hidden text at the window edge is not editable"
@@ -6207,7 +6201,7 @@ mod tests {
             .unwrap();
         let first = first_preview_window(&draft);
         assert!(delete_native_text(&mut draft, &first, true).is_ok());
-        assert_eq!(draft.as_markdown(), split_cluster);
+        assert_eq!(draft.full_text(), split_cluster);
         assert!(
             !draft.can_undo(),
             "a grapheme crossing the window edge is not editable"
@@ -6279,21 +6273,21 @@ mod tests {
 
         draft.set_selection_utf16(1..3).unwrap();
         replace_native_text(&mut draft, &window, None, "é").unwrap();
-        assert_eq!(draft.as_markdown(), "AéZ");
+        assert_eq!(draft.full_text(), "AéZ");
         assert_eq!(draft.selection_utf16(), 2..2);
         window = first_preview_window(&draft);
 
         replace_and_mark_native_text(&mut draft, &window, Some(1..2), "かな🙂", Some(2..4))
             .unwrap();
-        assert_eq!(draft.as_markdown(), "Aかな🙂Z");
+        assert_eq!(draft.full_text(), "Aかな🙂Z");
         assert_eq!(draft.marked_range_utf16(), Some(1..5));
         assert_eq!(draft.selection_utf16(), 3..5);
         draft.unmark_text();
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "AéZ");
+        assert_eq!(draft.full_text(), "AéZ");
         assert_eq!(draft.marked_range_utf16(), None);
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.full_text(), "A🙂Z");
         assert!(
             !draft.undo(),
             "the replacement and composition are distinct groups"
@@ -6307,29 +6301,29 @@ mod tests {
         let mut window = first_preview_window(&draft);
 
         replace_and_mark_native_text(&mut draft, &window, None, "か", None).unwrap();
-        assert_eq!(draft.as_markdown(), "A🙂Zか");
+        assert_eq!(draft.full_text(), "A🙂Zか");
         assert_eq!(draft.marked_range_utf16(), Some(4..5));
         assert_eq!(draft.selection_utf16(), 5..5);
         window = first_preview_window(&draft);
 
         replace_and_mark_native_text(&mut draft, &window, None, "かな🙂", Some(0..2)).unwrap();
-        assert_eq!(draft.as_markdown(), "A🙂Zかな🙂");
+        assert_eq!(draft.full_text(), "A🙂Zかな🙂");
         assert_eq!(draft.marked_range_utf16(), Some(4..8));
         assert_eq!(draft.selection_utf16(), 4..6);
         window = first_preview_window(&draft);
 
         replace_native_text(&mut draft, &window, None, "仮名").unwrap();
-        assert_eq!(draft.as_markdown(), "A🙂Z仮名");
+        assert_eq!(draft.full_text(), "A🙂Z仮名");
         assert_eq!(draft.marked_range_utf16(), None);
         assert_eq!(draft.selection_utf16(), 6..6);
 
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.full_text(), "A🙂Z");
         assert_eq!(draft.marked_range_utf16(), None);
         assert_eq!(draft.selection_utf16(), 4..4);
         assert!(!draft.undo(), "all IME updates form one edit group");
         assert!(draft.redo());
-        assert_eq!(draft.as_markdown(), "A🙂Z仮名");
+        assert_eq!(draft.full_text(), "A🙂Z仮名");
         assert_eq!(draft.marked_range_utf16(), None);
     }
 
@@ -6361,16 +6355,16 @@ mod tests {
         let window = PreviewWindow::for_global_range(&draft, selection.clone()).unwrap();
         assert!(window.bytes.start > 0);
         replace_native_text(&mut draft, &window, Some(selection.clone()), "y").unwrap();
-        assert_eq!(draft.as_markdown().len(), source.len() + 1);
+        assert_eq!(draft.full_text().len(), source.len() + 1);
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), source);
+        assert_eq!(draft.full_text(), source);
 
         let oversized = "y".repeat(MAX_NATIVE_TEXT_QUERY_BYTES + 1);
         assert_eq!(
             replace_native_text(&mut draft, &window, Some(selection.clone()), &oversized),
             Err(DraftError::ExceedsLimit)
         );
-        assert_eq!(draft.as_markdown(), source);
+        assert_eq!(draft.full_text(), source);
         assert_eq!(draft.selection_utf16(), selection);
         assert!(
             !draft.can_undo(),
@@ -6455,7 +6449,7 @@ fn main() {
                     if accessibility_limit_smoke {
                         // Caret at the end so the script's End keypress and its
                         // over-limit keystroke both act where the bound is.
-                        let end = draft.as_markdown().len();
+                        let end = draft.full_text().len();
                         draft
                             .set_selection_utf16(end..end)
                             .expect("accessibility limit smoke caret is at the fixture end");

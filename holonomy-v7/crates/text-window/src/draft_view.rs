@@ -1,11 +1,11 @@
 //! The bounded document accessor the editor is allowed to use.
 //!
 //! `LONG-DOCUMENT-DESIGN.md` §5 states the rule this module exists to enforce:
-//! **no method may return the document as one `&str`.** Today the shell reaches
-//! the text through `MarkdownDraft::as_markdown()`, which hands out the whole
-//! document; that call is what makes a piece-table backing store impossible to
-//! drop in. This trait is the interface that replaces it, so converting the
-//! shell is a refactor against one contract rather than a rewrite per call site.
+//! **no method may return the document as one `&str`.** The shell used to reach
+//! the text through `MarkdownDraft::as_markdown()`; that call was what made a
+//! piece-table backing store impossible to drop in. The borrow is now
+//! `pub(crate)`, so the compiler — not a doc comment — keeps it out of the shell,
+//! and this trait is what the shell reads through instead.
 //!
 //! # What is deliberately *not* here
 //!
@@ -21,8 +21,8 @@
 //!
 //! `window` returns an owned `String` because a piece table cannot borrow a
 //! contiguous slice across leaves. For a `MarkdownDraft`, which holds one
-//! `String`, this is a real regression: the existing `as_markdown()` borrow is
-//! free, and `window` copies up to `MAX_WINDOW_BYTES`. That is the price of an
+//! `String`, this is a real regression: the old `as_markdown()` borrow was free,
+//! and `window` copies up to `MAX_WINDOW_BYTES`. That is the price of an
 //! interface that can be satisfied by both backings, and it is bounded rather
 //! than proportional to the document.
 
@@ -112,6 +112,24 @@ pub trait DraftView {
     /// comparing two documents, which today allocates the whole text to answer a
     /// boolean.
     fn revision(&self) -> u64;
+}
+
+impl MarkdownDraft {
+    /// The whole document as an owned `String`, by way of bounded windows.
+    ///
+    /// Exists for tests, which legitimately want to assert on the entire buffer,
+    /// and for callers that already owned a copy. It is deliberately an
+    /// `impl MarkdownDraft` method with **no whole-document borrow** behind it:
+    /// production code that tried to use this on the paint or edit path would be
+    /// doing an O(document) copy, and `LONG-DOCUMENT-DESIGN.md` §5 names exactly
+    /// one place that is allowed — `flatten_for_transfer`.
+    ///
+    /// `as_markdown` is `pub(crate)` now, so the old borrow is unreachable from
+    /// outside this crate. This method is the replacement, and the fact that it
+    /// allocates is the point: the cost is visible at the call site.
+    pub fn full_text(&self) -> String {
+        flatten_for_transfer(self).expect("an in-memory draft is always in range")
+    }
 }
 
 impl DraftView for MarkdownDraft {

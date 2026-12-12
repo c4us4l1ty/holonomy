@@ -161,10 +161,14 @@ impl MarkdownDraft {
 
     /// Borrow the current Markdown source without making a copy.
     ///
-    /// This is the whole-document accessor the bounded-adapter contract
-    /// (`crate::draft_view`) exists to replace. Prefer [`crate::draft_view::DraftView`]
-    /// in new code.
-    pub fn as_markdown(&self) -> &str {
+    /// **Crate-internal on purpose.** `LONG-DOCUMENT-DESIGN.md` §5 forbids any
+    /// public method that hands out the whole document, and a doc comment alone
+    /// does not enforce that. Callers outside this crate use
+    /// `crate::draft_view::DraftView` for bounded reads, or
+    /// `crate::draft_view::flatten_for_transfer` at one of the named transfer
+    /// points. Inside the crate this is still used, where a `&str` is genuinely
+    /// the right shape because the backing store is one `String`.
+    pub(crate) fn as_markdown(&self) -> &str {
         &self.source
     }
 
@@ -1144,9 +1148,9 @@ mod tests {
     fn markdown_draft_preserves_source_and_applies_utf8_aligned_edits() {
         let mut draft = MarkdownDraft::from_markdown("# Café\n\nKeep **source**.").unwrap();
         draft.replace_range(2..7, "Notes").unwrap();
-        assert_eq!(draft.as_markdown(), "# Notes\n\nKeep **source**.");
+        assert_eq!(draft.full_text(), "# Notes\n\nKeep **source**.");
         draft.replace_range(2..7, "📝").unwrap();
-        assert_eq!(draft.as_markdown(), "# 📝\n\nKeep **source**.");
+        assert_eq!(draft.full_text(), "# 📝\n\nKeep **source**.");
     }
 
     #[test]
@@ -1156,7 +1160,7 @@ mod tests {
             draft.replace_range(2..3, "x"),
             Err(DraftError::NotCharBoundary)
         );
-        assert_eq!(draft.as_markdown(), "a📝b");
+        assert_eq!(draft.full_text(), "a📝b");
     }
 
     #[test]
@@ -1258,28 +1262,28 @@ mod tests {
         draft.set_selection_utf16(5..5).unwrap();
         assert_eq!(draft.grapheme_deletion_range_utf16(true), 3..5);
         draft.delete_backward().unwrap();
-        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.full_text(), "A🙂Z");
         assert_eq!(draft.selection_utf16(), 3..3);
 
         assert_eq!(draft.grapheme_deletion_range_utf16(false), 3..4);
         draft.delete_forward().unwrap();
-        assert_eq!(draft.as_markdown(), "A🙂");
+        assert_eq!(draft.full_text(), "A🙂");
         assert_eq!(draft.selection_utf16(), 3..3);
 
         draft.set_selection_utf16_oriented(1..3, true).unwrap();
         assert_eq!(draft.grapheme_deletion_range_utf16(true), 1..3);
         assert_eq!(draft.grapheme_deletion_range_utf16(false), 1..3);
         draft.delete_forward().unwrap();
-        assert_eq!(draft.as_markdown(), "A");
+        assert_eq!(draft.full_text(), "A");
         assert_eq!(draft.selection_utf16(), 1..1);
         assert!(!draft.selection_reversed());
 
         draft.delete_backward().unwrap();
-        assert_eq!(draft.as_markdown(), "");
+        assert_eq!(draft.full_text(), "");
         assert_eq!(draft.selection_utf16(), 0..0);
         draft.delete_backward().unwrap();
         draft.delete_forward().unwrap();
-        assert_eq!(draft.as_markdown(), "");
+        assert_eq!(draft.full_text(), "");
         assert_eq!(draft.selection_utf16(), 0..0);
     }
 
@@ -1290,14 +1294,14 @@ mod tests {
         assert_eq!(combining.grapheme_deletion_range_utf16(true), 0..2);
         assert_eq!(combining.grapheme_deletion_range_utf16(false), 0..2);
         combining.delete_backward().unwrap();
-        assert_eq!(combining.as_markdown(), "X");
+        assert_eq!(combining.full_text(), "X");
         assert_eq!(combining.selection_utf16(), 0..0);
 
         let mut crlf = MarkdownDraft::from_markdown("a\r\nb").unwrap();
         crlf.set_selection_utf16(1..1).unwrap();
         assert_eq!(crlf.grapheme_deletion_range_utf16(false), 1..3);
         crlf.delete_forward().unwrap();
-        assert_eq!(crlf.as_markdown(), "ab");
+        assert_eq!(crlf.full_text(), "ab");
         assert_eq!(crlf.selection_utf16(), 1..1);
 
         let mut partial_grapheme_selection = MarkdownDraft::from_markdown("e\u{301}X").unwrap();
@@ -1309,7 +1313,7 @@ mod tests {
             0..2
         );
         partial_grapheme_selection.delete_forward().unwrap();
-        assert_eq!(partial_grapheme_selection.as_markdown(), "X");
+        assert_eq!(partial_grapheme_selection.full_text(), "X");
 
         let mut partial_crlf_selection = MarkdownDraft::from_markdown("a\r\nb").unwrap();
         partial_crlf_selection.set_selection_utf16(1..2).unwrap();
@@ -1318,7 +1322,7 @@ mod tests {
             1..3
         );
         partial_crlf_selection.delete_backward().unwrap();
-        assert_eq!(partial_crlf_selection.as_markdown(), "ab");
+        assert_eq!(partial_crlf_selection.full_text(), "ab");
     }
 
     #[test]
@@ -1335,7 +1339,7 @@ mod tests {
 
         draft.set_selection_utf16_oriented(7..11, true).unwrap();
         draft.replace_utf16_range(7..11, "row").unwrap();
-        assert_eq!(draft.as_markdown(), "first\nsrowd");
+        assert_eq!(draft.full_text(), "first\nsrowd");
         assert_eq!(draft.selection_utf16(), 10..10);
         assert!(!draft.selection_reversed());
     }
@@ -1392,19 +1396,19 @@ mod tests {
         let mut draft = MarkdownDraft::from_markdown("A🙂Z").unwrap();
         draft.set_selection_utf16_oriented(1..3, true).unwrap();
         draft.replace_utf16_range(1..3, "Q").unwrap();
-        assert_eq!(draft.as_markdown(), "AQZ");
+        assert_eq!(draft.full_text(), "AQZ");
         assert_eq!(draft.selection_utf16(), 2..2);
         assert!(draft.can_undo());
         assert!(!draft.can_redo());
 
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.full_text(), "A🙂Z");
         assert_eq!(draft.selection_utf16(), 1..3);
         assert!(draft.selection_reversed());
         assert!(draft.can_redo());
 
         assert!(draft.redo());
-        assert_eq!(draft.as_markdown(), "AQZ");
+        assert_eq!(draft.full_text(), "AQZ");
         assert_eq!(draft.selection_utf16(), 2..2);
         assert!(!draft.selection_reversed());
         assert!(!draft.redo());
@@ -1416,17 +1420,17 @@ mod tests {
         draft.set_selection_utf16_oriented(1..3, true).unwrap();
 
         assert!(draft.surround_selection("**", "**").unwrap());
-        assert_eq!(draft.as_markdown(), "A**🙂**Z");
+        assert_eq!(draft.full_text(), "A**🙂**Z");
         assert_eq!(draft.selection_utf16(), 3..5);
         assert!(draft.selection_reversed());
 
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.full_text(), "A🙂Z");
         assert_eq!(draft.selection_utf16(), 1..3);
         assert!(draft.selection_reversed());
 
         assert!(draft.redo());
-        assert_eq!(draft.as_markdown(), "A**🙂**Z");
+        assert_eq!(draft.full_text(), "A**🙂**Z");
         assert_eq!(draft.selection_utf16(), 3..5);
         assert!(draft.selection_reversed());
     }
@@ -1437,15 +1441,15 @@ mod tests {
         draft.set_selection_utf16(1..1).unwrap();
 
         assert!(draft.surround_selection("*", "*").unwrap());
-        assert_eq!(draft.as_markdown(), "a**b");
+        assert_eq!(draft.full_text(), "a**b");
         assert_eq!(draft.selection_utf16(), 2..2);
 
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "ab");
+        assert_eq!(draft.full_text(), "ab");
         assert_eq!(draft.selection_utf16(), 1..1);
 
         assert!(draft.redo());
-        assert_eq!(draft.as_markdown(), "a**b");
+        assert_eq!(draft.full_text(), "a**b");
         assert_eq!(draft.selection_utf16(), 2..2);
     }
 
@@ -1459,7 +1463,7 @@ mod tests {
             draft.surround_selection("**", "**"),
             Err(DraftError::ExceedsLimit)
         );
-        assert_eq!(draft.as_markdown(), source);
+        assert_eq!(draft.full_text(), source);
         assert_eq!(draft.selection_utf16(), 0..0);
         assert!(!draft.can_undo());
     }
@@ -1470,13 +1474,13 @@ mod tests {
         draft.set_selection_utf16(2..2).unwrap();
         draft.replace_utf16_range(1..2, "B").unwrap();
         draft.replace_utf16_range(2..2, "C").unwrap();
-        assert_eq!(draft.as_markdown(), "aBC");
+        assert_eq!(draft.full_text(), "aBC");
         assert_eq!(draft.history.undo.len(), 2);
 
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "aB");
+        assert_eq!(draft.full_text(), "aB");
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "ab");
+        assert_eq!(draft.full_text(), "ab");
         assert!(!draft.undo());
     }
 
@@ -1486,14 +1490,14 @@ mod tests {
         let mut draft = MarkdownDraft::from_markdown(original).unwrap();
         draft.set_selection_utf16(5..5).unwrap();
         draft.delete_backward().unwrap();
-        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.full_text(), "A🙂Z");
         assert_eq!(draft.selection_utf16(), 3..3);
 
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), original);
+        assert_eq!(draft.full_text(), original);
         assert_eq!(draft.selection_utf16(), 5..5);
         assert!(draft.redo());
-        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.full_text(), "A🙂Z");
         assert_eq!(draft.selection_utf16(), 3..3);
     }
 
@@ -1515,7 +1519,7 @@ mod tests {
             "the no-op adds no second record"
         );
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "abc");
+        assert_eq!(draft.full_text(), "abc");
     }
 
     #[test]
@@ -1524,18 +1528,18 @@ mod tests {
         draft.replace_range(0..0, "x").unwrap();
         draft.set_selection_utf16(1..1).unwrap();
         draft.replace_and_mark_utf16_range(1..2, "a", 0..1).unwrap();
-        assert_eq!(draft.as_markdown(), "xabc");
+        assert_eq!(draft.full_text(), "xabc");
         assert_eq!(draft.marked_range_utf16(), Some(1..2));
         assert!(draft.can_undo());
 
         assert!(draft.undo(), "the first undo cancels the unchanged preedit");
-        assert_eq!(draft.as_markdown(), "xabc");
+        assert_eq!(draft.full_text(), "xabc");
         assert_eq!(draft.selection_utf16(), 1..1);
         assert_eq!(draft.marked_range_utf16(), None);
         assert!(draft.can_undo(), "the older text edit remains available");
 
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "abc");
+        assert_eq!(draft.full_text(), "abc");
     }
 
     #[test]
@@ -1548,14 +1552,14 @@ mod tests {
         assert_eq!(draft.marked_range_utf16(), Some(1..3));
 
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.full_text(), "A🙂Z");
         assert_eq!(draft.selection_utf16(), 1..3);
         assert!(draft.selection_reversed());
         assert_eq!(draft.marked_range_utf16(), None);
         assert!(draft.can_redo());
 
         assert!(draft.redo());
-        assert_eq!(draft.as_markdown(), "AかなZ");
+        assert_eq!(draft.full_text(), "AかなZ");
         assert_eq!(draft.selection_utf16(), 3..3);
         assert!(!draft.selection_reversed());
         assert_eq!(draft.marked_range_utf16(), None);
@@ -1569,14 +1573,14 @@ mod tests {
         draft
             .replace_and_mark_utf16_range(1..3, "かな", 2..2)
             .unwrap();
-        assert_eq!(draft.as_markdown(), "AかなZ");
+        assert_eq!(draft.full_text(), "AかなZ");
         assert!(draft.can_undo());
         draft
             .replace_and_mark_utf16_range(1..3, "かな🙂", 2..4)
             .unwrap();
-        assert_eq!(draft.as_markdown(), "Aかな🙂Z");
+        assert_eq!(draft.full_text(), "Aかな🙂Z");
         draft.replace_utf16_range(1..5, "仮名").unwrap();
-        assert_eq!(draft.as_markdown(), "A仮名Z");
+        assert_eq!(draft.full_text(), "A仮名Z");
         assert_eq!(draft.marked_range_utf16(), None);
         assert_eq!(
             draft.history.undo.len(),
@@ -1585,11 +1589,11 @@ mod tests {
         );
 
         assert!(draft.undo());
-        assert_eq!(draft.as_markdown(), "A🙂Z");
+        assert_eq!(draft.full_text(), "A🙂Z");
         assert_eq!(draft.selection_utf16(), 1..3);
         assert!(draft.selection_reversed());
         assert!(draft.redo());
-        assert_eq!(draft.as_markdown(), "A仮名Z");
+        assert_eq!(draft.full_text(), "A仮名Z");
         assert_eq!(draft.selection_utf16(), 3..3);
     }
 
@@ -1606,12 +1610,12 @@ mod tests {
         assert_eq!(draft.history.undo.len(), 1, "the oldest record is evicted");
         assert!(draft.undo());
         assert_eq!(
-            draft.as_markdown(),
+            draft.full_text(),
             format!("{first_half}{}", "a".repeat(half))
         );
         assert!(!draft.undo(), "an evicted operation cannot be undone");
         assert!(draft.redo());
-        assert_eq!(draft.as_markdown(), format!("{first_half}{second_half}"));
+        assert_eq!(draft.full_text(), format!("{first_half}{second_half}"));
 
         let mut entries = MarkdownDraft::from_markdown("").unwrap();
         for _ in 0..=MAX_UNDO_HISTORY_ENTRIES {
@@ -1622,7 +1626,7 @@ mod tests {
         for _ in 0..MAX_UNDO_HISTORY_ENTRIES {
             assert!(entries.undo());
         }
-        assert_eq!(entries.as_markdown(), "x");
+        assert_eq!(entries.full_text(), "x");
         assert!(!entries.undo());
 
         let mut branched = MarkdownDraft::from_markdown("ab").unwrap();
@@ -1645,7 +1649,7 @@ mod tests {
         assert!(draft.can_undo());
 
         draft.replace_range(0..source.len(), &replacement).unwrap();
-        assert_eq!(draft.as_markdown(), replacement);
+        assert_eq!(draft.full_text(), replacement);
         assert!(!draft.can_undo());
         assert!(!draft.can_redo());
         assert!(draft.history_payload_bytes() <= MAX_UNDO_HISTORY_BYTES);
@@ -1657,18 +1661,18 @@ mod tests {
         draft
             .replace_and_mark_utf16_range(1..3, "かな🙂", 2..4)
             .unwrap();
-        assert_eq!(draft.as_markdown(), "Aかな🙂Z");
+        assert_eq!(draft.full_text(), "Aかな🙂Z");
         assert_eq!(draft.marked_range_utf16(), Some(1..5));
         assert_eq!(draft.selection_utf16(), 3..5);
         draft.unmark_text();
         assert_eq!(draft.marked_range_utf16(), None);
 
-        let before = draft.as_markdown().to_owned();
+        let before = draft.full_text();
         assert_eq!(
             draft.replace_utf16_range(0..99, "reject"),
             Err(DraftError::RangeOutOfBounds)
         );
-        assert_eq!(draft.as_markdown(), before);
+        assert_eq!(draft.full_text(), before);
     }
 
     #[test]
@@ -1696,7 +1700,7 @@ mod tests {
             draft.replace_range(0..5, "x"),
             Err(DraftError::RangeOutOfBounds)
         );
-        assert_eq!(draft.as_markdown(), "text");
+        assert_eq!(draft.full_text(), "text");
     }
 
     #[test]
@@ -1718,7 +1722,7 @@ mod tests {
         let mut draft = MarkdownDraft::from_markdown("one\n> keep this\nthree").unwrap();
         let capacity = draft.source.capacity();
         draft.replace_range(0..4, "").unwrap();
-        assert_eq!(draft.as_markdown(), "> keep this\nthree");
+        assert_eq!(draft.full_text(), "> keep this\nthree");
         assert_eq!(draft.source.capacity(), capacity);
     }
 
