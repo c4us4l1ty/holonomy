@@ -117,6 +117,9 @@ pub struct ChunkedSource {
     /// Sparse cumulative line-break counts, one entry per source piece.
     line_break_starts: Vec<usize>,
     line_count: usize,
+    /// Bumped on every accepted edit, so "did this change" is a counter
+    /// comparison rather than re-reading the document.
+    revision: u64,
 }
 
 impl std::fmt::Debug for ChunkedSource {
@@ -179,6 +182,7 @@ impl ChunkedSource {
             utf16_len: 0,
             line_break_starts: Vec::new(),
             line_count: 1,
+            revision: 0,
         };
         source.rebuild_indexes();
         source
@@ -200,6 +204,13 @@ impl ChunkedSource {
     }
 
     /// Number of live piece descriptors. Splits may create multiple pieces per leaf.
+    /// A counter that changes on every accepted edit.
+    ///
+    /// Lets callers ask "has this changed" without re-reading any text.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn piece_count(&self) -> usize {
         self.pieces.len()
     }
@@ -335,6 +346,7 @@ impl ChunkedSource {
         }
         self.pieces = next;
         self.rebuild_indexes();
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
