@@ -4232,7 +4232,11 @@ mod tests {
         // the fixture's geometry is load-bearing and must not scale with a
         // constant that has nothing to do with window boundaries.
         let source = format!("{}é", "🙂éx".repeat(9362));
-        assert_eq!(source.len(), 64 * 1024, "the fixture geometry is load-bearing");
+        assert_eq!(
+            source.len(),
+            64 * 1024,
+            "the fixture geometry is load-bearing"
+        );
         let draft = MarkdownDraft::from_markdown(&source).unwrap();
         let draft_end = draft.len_bytes();
         let naive_start = draft_end.saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
