@@ -64,7 +64,40 @@ is a format change; the header records and range-checks `kdf_m/kdf_t/kdf_p`).
 
 ## B. Durability, per filesystem
 
-Not run yet.
+Test: `crates/wavefunction-store/tests/durability.rs`
+(`random_kill_never_yields_mixed_or_unreadable_document`, `#[ignore]`d for CI speed;
+run locally with `--ignored --nocapture`). A child process loops `save_appended("x")`
+on a real file; the parent `SIGKILL`s it after a pseudo-random 0–50 ms, then reopens
+and checks the recovered text is the seed followed by `x`s only (every save is one
+commit), accepting `NeedsRecovery` only if `open_recovering` returns a complete
+committed prefix and the same discarded count. 100 iterations per filesystem,
+release build, 2026-12-12, same machine as §A.
+
+| filesystem | mode | iterations | unreadable | mixed | worst save latency |
+| --- | --- | --- | --- | --- | --- |
+| tmpfs (`/tmp`, RAM) | SIGKILL | 100 | 0 | 0 | 0.362 ms max (median 0.252 ms, release, 30 saves) |
+| btrfs (native NVMe, `target/durability-tmp-btrfs`) | SIGKILL | 100 | 0 | 0 | 4.887 ms max (median 2.819 ms, release, 30 saves) |
+| ext4 | — | 0 | — | — | not measured: loopback mount denied (no sudo; `losetup` in a user namespace returns Permission denied) |
+| xfs | — | 0 | — | — | not measured: same loopback block as ext4 |
+
+- All 100 iterations on each filesystem reopened cleanly via `Store::open`
+  (100 opened_clean, 0 needed_recovery, 0 unreadable, 0 mixed). No iteration left a
+  temp sibling behind (`leftover_temp_iterations=0` on both; the temp file appears
+  to be consumed by the rename or removed before the kill windows landed — recorded
+  as observed, not explained further).
+- **Power-cut mode: not run.** It needs a VM or rebootable machine and write-cache
+  control; none is available here. SIGKILL leaves the OS page cache intact, so
+  these results are software-level atomicity evidence only. They do not show that
+  a completed `fsync` survives a power cut on either filesystem.
+- Windows: not measured (this is a Linux machine). `sync_directory` is a no-op off
+  Unix (`persist.rs`), so Windows durability remains unproven by construction.
+- Debug-build tmpfs latency was also seen (median 4.656 ms / max 8.697 ms); the
+  release figures in the table are the ones to quote.
+
+Verdict: on tmpfs and btrfs, the strongest sentence the product may use is
+"interrupting a save (process kill) leaves either the previous or the new complete
+document, never a mixture" — software atomicity on those two filesystems, at the
+process-kill level only. No power-loss sentence for any filesystem.
 
 ## C. X-Wing KAT at draft 11
 
