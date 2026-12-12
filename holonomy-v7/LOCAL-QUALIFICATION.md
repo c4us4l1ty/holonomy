@@ -165,7 +165,16 @@ outstanding. The format crates still implement no KEM slot.
 
 ## D. Independent review packet
 
-Not written yet.
+Path: `holonomy-v7/REVIEW-PACKET.md` — written 2026-12-12, commit-scoped to
+`d7da580` (in-scope library sources unchanged through `55e80fc`). Contains
+scope, primitive inventory with pinned versions, construction summary citing
+design §§3–9, our own weakness/non-claim list, the attack list, out-of-scope
+items, and an uncontacted candidate-reviewer table (no quotes obtained; the
+runbook forbids contacting anyone and no cost/lead-time figures are invented).
+Design §14 was checked: it states the independent review is outstanding, and
+§13 explicitly disclaims audit status — no drift found, so no design wording
+was changed for Task D. **Review itself: not performed** — it needs a human
+reviewer and budget, which this packet cannot self-supply.
 
 ## E. App wiring
 
