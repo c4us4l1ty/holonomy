@@ -1609,10 +1609,7 @@ mod tests {
         assert!(draft.history_payload_bytes() <= MAX_UNDO_HISTORY_BYTES);
         assert_eq!(draft.history.undo.len(), 1, "the oldest record is evicted");
         assert!(draft.undo());
-        assert_eq!(
-            draft.full_text(),
-            format!("{first_half}{}", "a".repeat(half))
-        );
+        assert_eq!(draft.full_text(), format!("{first_half}{}", "a".repeat(half)));
         assert!(!draft.undo(), "an evicted operation cannot be undone");
         assert!(draft.redo());
         assert_eq!(draft.full_text(), format!("{first_half}{second_half}"));

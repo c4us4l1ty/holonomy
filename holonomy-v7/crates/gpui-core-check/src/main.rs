@@ -4114,10 +4114,7 @@ mod tests {
             None
         });
         cx.run_until_parked();
-        assert_eq!(
-            cx.update(|_, app| view.read(app).draft.full_text()),
-            "Keep current draft"
-        );
+        assert_eq!(cx.update(|_, app| view.read(app).draft.full_text()), "Keep current draft");
 
         cx.simulate_keystrokes("ctrl-o");
         let selected_import_path = imported_path.clone();
@@ -4203,10 +4200,7 @@ mod tests {
     #[test]
     fn default_sample_is_valid_multiline_markdown_source() {
         let draft = MarkdownDraft::from_markdown(SAMPLE_MARKDOWN_DRAFT).unwrap();
-        assert_eq!(
-            draft.full_text(),
-            "# Your notes\n\nClick here and start typing in Markdown."
-        );
+        assert_eq!(draft.full_text(), "# Your notes\n\nClick here and start typing in Markdown.");
         assert_eq!(SAMPLE_MARKDOWN_DRAFT.lines().count(), 3);
     }
 
@@ -5791,10 +5785,7 @@ mod tests {
 
         cx.simulate_input("q");
         cx.run_until_parked();
-        assert_eq!(
-            cx.update(|_, app| view.read(app).draft.full_text()),
-            "AqZ"
-        );
+        assert_eq!(cx.update(|_, app| view.read(app).draft.full_text()), "AqZ");
 
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
@@ -5837,10 +5828,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("r");
         cx.run_until_parked();
-        assert_eq!(
-            cx.update(|_, app| view.read(app).draft.full_text()),
-            "ArZ"
-        );
+        assert_eq!(cx.update(|_, app| view.read(app).draft.full_text()), "ArZ");
         cx.simulate_keystrokes("ctrl-shift-z");
         cx.run_until_parked();
         assert_eq!(
