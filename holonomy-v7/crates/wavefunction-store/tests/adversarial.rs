@@ -175,10 +175,7 @@ fn insertions_and_deletions_never_panic() {
             inserted.extend_from_slice(&bytes[..offset]);
             inserted.extend_from_slice(junk);
             inserted.extend_from_slice(&bytes[offset..]);
-            structural_sweep(
-                &format!("insert {}B@{offset}", junk.len()),
-                &inserted,
-            );
+            structural_sweep(&format!("insert {}B@{offset}", junk.len()), &inserted);
 
             let mut deleted = bytes.clone();
             let end = (offset + junk.len()).min(deleted.len());
@@ -214,10 +211,7 @@ fn store_open_reports_typed_errors_for_hostile_files_and_never_writes() {
     }
     cases.push(("empty".into(), Vec::new()));
     cases.push(("garbage".into(), vec![0xabu8; 300]));
-    cases.push((
-        "truncated".into(),
-        original[..original.len() / 2].to_vec(),
-    ));
+    cases.push(("truncated".into(), original[..original.len() / 2].to_vec()));
 
     for (name, bytes) in cases {
         let path = dir.join(format!("{name}.wavefunction"));
