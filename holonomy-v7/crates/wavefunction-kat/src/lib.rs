@@ -31,6 +31,12 @@
 use holonomy_v7_wavefunction_size as size;
 use std::fmt;
 
+/// Feature-gated (`xwing-backend`) draft-11 X-Wing/AEAD reference backend.
+/// Test/qualification code only: enabling it pulls PQ dependencies into this
+/// crate, so the shipped harness builds without the feature.
+#[cfg(feature = "xwing-backend")]
+pub mod backend_xwing;
+
 /// A parsed hex/integer field map for one fixture.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Fixture {
@@ -124,7 +130,7 @@ impl Fixture {
     }
 }
 
-fn decode_hex(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_hex(text: &str) -> Option<Vec<u8>> {
     let text = text.trim();
     if !text.len().is_multiple_of(2) {
         return None;
@@ -150,10 +156,21 @@ pub fn encode_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// The X-Wing packed decapsulation-key length at draft-11: a 32-byte seed
+/// (draft §5.1, §5.2). Expansion (`SHAKE256(sk, 96)`) is the backend's job, not
+/// the harness's. Note the runbook originally quoted 2464 bytes here; that is
+/// the *expanded ML-KEM-768* decapsulation key size, not the packed X-Wing
+/// `sk` the draft defines, and draft-11 §5.1 is authoritative.
+pub const XWING_SK_LEN: usize = 32;
+
 /// A validated X-Wing KAT vector.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct XWingVector {
     pub draft: u64,
+    /// Packed decapsulation key (32-byte seed) when the fixture carries one.
+    /// Shape-only placeholder fixtures omit it; real vectors include it, and a
+    /// decapsulation KAT is impossible without it (see `run_xwing`).
+    pub sk: Option<Vec<u8>>,
     pub pk: Vec<u8>,
     pub ct: Vec<u8>,
     pub ss: Vec<u8>,
@@ -166,10 +183,24 @@ impl XWingVector {
         let pk = fixture.require_hex("pk")?;
         let ct = fixture.require_hex("ct")?;
         let ss = fixture.require_hex("ss")?;
+        let sk = match fixture.raw("sk") {
+            Some(_) => {
+                let sk = fixture.require_hex("sk")?;
+                check_len("sk", &sk, XWING_SK_LEN)?;
+                Some(sk)
+            }
+            None => None,
+        };
         check_len("pk", &pk, size::XWING_CIPHERTEXT_LEN + 96)?; // 1216 = 1120 + 96
         check_len("ct", &ct, size::XWING_CIPHERTEXT_LEN)?;
         check_len("ss", &ss, size::XWING_SHARED_SECRET_LEN)?;
-        Ok(Self { draft, pk, ct, ss })
+        Ok(Self {
+            draft,
+            sk,
+            pk,
+            ct,
+            ss,
+        })
     }
 
     /// Whether the vector's draft revision matches the pinned revision.
@@ -251,6 +282,12 @@ pub enum VectorOutcome {
 }
 
 /// Run every X-Wing vector. With `None`, only shape is checked.
+///
+/// Contract note (Task C): the trait's `xwing_decapsulate` takes only `ct`, so a
+/// backend used here must already hold the matching `sk` — callers construct it
+/// per vector from `XWingVector::sk` (preferred option in the runbook). A vector
+/// without `sk` run against a backend proves only that the backend reproduces
+/// *its own* secret, which is why real fixtures must carry `sk`.
 pub fn run_xwing(
     vectors: &[XWingVector],
     backend: Option<&dyn Implementation>,
@@ -456,6 +493,7 @@ mod tests {
     fn runner_reports_match_and_mismatch() {
         let good = XWingVector {
             draft: 11,
+            sk: None,
             pk: vec![0; XWING_ENCAPSULATION_KEY_LEN],
             ct: vec![0; size::XWING_CIPHERTEXT_LEN],
             ss: vec![7; 32],

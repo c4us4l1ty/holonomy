@@ -10,6 +10,8 @@ publish.workspace = true
 gpui = { path = "../../vendor/zed/crates/gpui", default-features = false }
 gpui_linux = { path = "../../vendor/zed/crates/gpui_linux", default-features = false, features = ["wayland", "x11"] }
 holonomy-v7-text-window = { path = "../text-window" }
+# Task E (LOCAL-QUALIFICATION-RUNBOOK.md §6): path-level .wavefunction store.
+holonomy-v7-wavefunction-store = { path = "../wavefunction-store" }
 
 [dev-dependencies]
 gpui = { path = "../../vendor/zed/crates/gpui", default-features = false, features = ["test-support"] }

@@ -58,14 +58,23 @@ fn main() {
                     let draft_ok = pinned_draft
                         .map(|pinned| vector.matches_pinned_draft(pinned))
                         .unwrap_or(true);
+                    #[cfg(feature = "xwing-backend")]
+                    let outcome = run_backend_outcome(&vector);
+                    #[cfg(not(feature = "xwing-backend"))]
+                    let outcome = "shape_ok";
+                    if outcome == "mismatch" {
+                        report_error(path, "xwing decapsulation mismatch");
+                        failures += 1;
+                    }
                     println!(
-                        "{{\"type\":\"vector\",\"file\":\"{}\",\"kind\":\"xwing\",\"draft\":{},\"pinned_draft_ok\":{},\"pk_len\":{},\"ct_len\":{},\"ss_len\":{},\"outcome\":\"shape_ok\"}}",
+                        "{{\"type\":\"vector\",\"file\":\"{}\",\"kind\":\"xwing\",\"draft\":{},\"pinned_draft_ok\":{},\"pk_len\":{},\"ct_len\":{},\"ss_len\":{},\"outcome\":\"{}\"}}",
                         display(path),
                         vector.draft,
                         draft_ok,
                         vector.pk.len(),
                         vector.ct.len(),
                         vector.ss.len(),
+                        outcome,
                     );
                     if !draft_ok {
                         report_error(path, "draft revision does not match the pinned revision");
@@ -98,14 +107,42 @@ fn main() {
         }
     }
 
+    #[cfg(feature = "xwing-backend")]
+    let backend_name = "xwing-draft11-rustcrypto";
+    #[cfg(not(feature = "xwing-backend"))]
+    let backend_name = "none";
     println!(
-        "{{\"type\":\"result\",\"fixtures\":{},\"checked\":{},\"failures\":{},\"backend\":\"none\"}}",
+        "{{\"type\":\"result\",\"fixtures\":{},\"checked\":{},\"failures\":{},\"backend\":\"{}\"}}",
         files.len(),
         checked,
-        failures
+        failures,
+        backend_name
     );
     if failures > 0 {
         std::process::exit(1);
+    }
+}
+
+/// With the backend feature, decapsulate under a backend built from the
+/// vector's own `sk` (runbook-preferred option) and report the runner outcome.
+/// A vector without `sk` cannot be decapsulation-tested: `shape_ok`.
+#[cfg(feature = "xwing-backend")]
+fn run_backend_outcome(vector: &kat::XWingVector) -> &'static str {
+    use holonomy_v7_wavefunction_kat::backend_xwing::XWingBackend;
+    let Some(sk) = &vector.sk else {
+        return "shape_ok";
+    };
+    let sk: [u8; 32] = match sk.clone().try_into() {
+        Ok(sk) => sk,
+        Err(_) => return "mismatch",
+    };
+    let backend = XWingBackend::from_sk(&sk);
+    if backend.encapsulation_key() != vector.pk {
+        return "mismatch";
+    }
+    match kat::run_xwing(std::slice::from_ref(vector), Some(&backend)).first() {
+        Some(kat::VectorOutcome::Match) => "match",
+        _ => "mismatch",
     }
 }
 
