@@ -1598,6 +1598,32 @@ fn layout(bytes: &[u8]) -> Result<(u64, Vec<(u64, u8)>), FormatError> {
     Ok((next_seq, covered))
 }
 
+/// A completed, self-verified passphrase change that has not yet been adopted by
+/// a [`Session`].
+///
+/// Produced by [`Session::prepare_passphrase_change`], consumed by
+/// [`Session::adopt_prepared_passphrase_change`]. It exists so the caller can
+/// publish `bytes` before the session switches over: a publish failure after
+/// adoption would leave the session on a passphrase the file does not have.
+///
+/// Holds secret key material, so it is deliberately not `Clone` and does not
+/// print itself — same rule as [`Session`].
+pub struct PreparedPassphraseChange {
+    /// The fully re-sealed file, already verified under the new master key.
+    pub bytes: Vec<u8>,
+    header: Header,
+    master: [u8; crypto::MASTER_KEY_LEN],
+    commit_hash: [u8; COMMIT_HASH_LEN],
+}
+
+impl std::fmt::Debug for PreparedPassphraseChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedPassphraseChange")
+            .field("bytes_len", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Session {
     /// Change the passphrase: fresh salt, fresh master key, file key
     /// re-wrapped — and every record re-sealed.
@@ -1623,6 +1649,21 @@ impl Session {
     /// mismatch the session is left untouched and an error returned, so the
     /// caller can refuse to publish.
     pub fn change_passphrase(&mut self, new_passphrase: &[u8]) -> Result<Vec<u8>, FormatError> {
+        let prepared = self.prepare_passphrase_change(new_passphrase)?;
+        Ok(self.adopt_prepared_passphrase_change(prepared))
+    }
+
+    /// Compute the re-sealed bytes for a passphrase change **without adopting
+    /// them**.
+    ///
+    /// This exists so a caller that must publish to disk first (the store does)
+    /// can publish and only then switch the session over: if the publish fails,
+    /// nothing has changed in memory. See
+    /// [`Session::adopt_prepared_passphrase_change`].
+    pub fn prepare_passphrase_change(
+        &self,
+        new_passphrase: &[u8],
+    ) -> Result<PreparedPassphraseChange, FormatError> {
         let new_salt = random_bytes::<{ size::SALT_LEN }>()?;
         let new_master = crypto::argon2id_derive(new_passphrase, &new_salt)?;
         let mut new_header = self.header.clone();
@@ -1728,11 +1769,29 @@ impl Session {
             return Err(FormatError::BadSequence);
         }
 
-        self.header = new_header;
-        self.master = new_master;
-        self.commit_hash = previous_commit_hash;
-        self.bytes = out.clone();
-        Ok(out)
+        Ok(PreparedPassphraseChange {
+            bytes: out,
+            header: new_header,
+            master: new_master,
+            commit_hash: previous_commit_hash,
+        })
+    }
+
+    /// Adopt bytes produced by [`Session::prepare_passphrase_change`].
+    ///
+    /// Call this **only** after the bytes have been published successfully. It
+    /// returns the same bytes it adopts, so a caller can pass the return value
+    /// straight to `publish_atomically`.
+    #[must_use]
+    pub fn adopt_prepared_passphrase_change(
+        &mut self,
+        prepared: PreparedPassphraseChange,
+    ) -> Vec<u8> {
+        self.header = prepared.header;
+        self.master = prepared.master;
+        self.commit_hash = prepared.commit_hash;
+        self.bytes = prepared.bytes.clone();
+        prepared.bytes
     }
 
     /// Compact the document with fresh keys, without the passphrase (design §9).
