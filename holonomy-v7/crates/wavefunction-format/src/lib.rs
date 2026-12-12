@@ -1084,6 +1084,34 @@ pub fn recover_document(passphrase: &[u8], bytes: &[u8]) -> Result<Recovery, For
     })
 }
 
+impl Session {
+    /// Adopt the last committed state of `bytes`, discarding an uncommitted tail.
+    ///
+    /// This is recovery **without rewriting**: the retained state is the exact
+    /// committed prefix already on disk, so history, epochs, and the file key all
+    /// survive. Rebuilding the file from text would silently drop the witness
+    /// history, which is not what "recover" should mean.
+    ///
+    /// Returns how many bytes of uncommitted tail were discarded.
+    pub fn recover(&mut self, bytes: &[u8]) -> Result<usize, FormatError> {
+        let (header, header_len) = Header::parse(bytes)?;
+        if header != self.header {
+            // A different file: not a truncated version of this one.
+            return Err(FormatError::BadSequence);
+        }
+        let scan = scan_with_key(&header, header_len, &self.file_key, bytes)?;
+        let discarded = scan.discarded;
+        let next = scan.scanned;
+        self.text = next.text;
+        self.epoch = next.epoch;
+        self.commits = next.commits;
+        self.commit_hash = next.commit_hash;
+        // What a save would publish must not include the discarded tail.
+        self.bytes = bytes[..bytes.len() - discarded].to_vec();
+        Ok(discarded)
+    }
+}
+
 /// Append new text to an existing document, reusing its header and keys.
 ///
 /// The existing file is fully authenticated first, so a corrupt or truncated
@@ -1287,6 +1315,36 @@ impl Session {
         Ok(Self::from_parts(
             header, header_len, file_key, master, bytes,
         )?)
+    }
+
+    /// Unlock a file that may carry an uncommitted tail.
+    ///
+    /// Kept separate from [`Session::unlock`] so the strict path cannot
+    /// accidentally accept a damaged file: callers must name recovery
+    /// explicitly, then call [`Session::recover`] to adopt the prefix.
+    pub fn unlock_verifying(passphrase: &[u8], bytes: &[u8]) -> Result<Self, FormatError> {
+        let (header, header_len) = Header::parse(bytes)?;
+        check_kdf_profile(&header)?;
+        let master = crypto::argon2id_derive(passphrase, &header.salt)?;
+        let file_key = unwrap_file_key(&master, &header.file_key_wrap)?;
+        let scan = scan_with_key(&header, header_len, &file_key, bytes)?;
+        // A tail is tolerated only because `recover` will discard it; a fault
+        // before the last commit still fails, since there is nothing to keep.
+        if scan.discarded == 0
+            && let Some(fault) = scan.fault
+        {
+            return Err(fault);
+        }
+        Ok(Self {
+            header,
+            file_key,
+            master,
+            text: scan.scanned.text,
+            epoch: scan.scanned.epoch,
+            commits: scan.scanned.commits,
+            commit_hash: scan.scanned.commit_hash,
+            bytes: bytes.to_vec(),
+        })
     }
 
     fn from_parts(
@@ -2937,6 +2995,26 @@ mod tests {
         let doc = read_document(b"pw", &grown).unwrap();
         assert_eq!(doc.text, "ab");
         assert_eq!(doc.header.file_id, session.file_id());
+    }
+
+    #[test]
+    fn write_commit_record_matches_the_size_accounting() {
+        // Cross-crate guard: the §10 budget crate models a commit as
+        // `count + entries + witness link`. If the writer ever changes that
+        // layout, this fails rather than letting the budget drift silently.
+        let bytes = write_document(b"pw", "small").unwrap();
+        let records = records_of(&bytes);
+        let commit = records.last().unwrap();
+        let manifest = &records[0];
+        // manifest + one text segment are covered.
+        let expected = size::commit_len(2);
+        assert_eq!(commit.byte_len(), expected);
+        assert_eq!(manifest.plain_len, 0);
+        // And the count field the budget now accounts for is really there.
+        assert_eq!(
+            commit.plain_len as usize,
+            size::COMMIT_COUNT_LEN + 2 * 9 + COMMIT_HASH_LEN
+        );
     }
 
     #[test]
