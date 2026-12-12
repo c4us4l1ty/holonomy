@@ -2184,6 +2184,7 @@ dependencies = [
  "gpui",
  "gpui_linux",
  "holonomy-v7-text-window",
+ "holonomy-v7-wavefunction-store",
 ]
 
 [[package]]

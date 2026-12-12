@@ -178,7 +178,79 @@ reviewer and budget, which this packet cannot self-supply.
 
 ## E. App wiring
 
-Not run yet. Blocked on the missing GPUI system libraries recorded under Preflight.
+Wired into `crates/gpui-core-check` (GPUI shell), alongside — not instead of —
+the existing `.md` import/export. Operations, mapped 1:1 onto
+`wavefunction-store` as the runbook requires:
+
+- **Open** → `Lock::try_exclusive` then `Store::open` (lock kept with the store
+  for the shell's lifetime); on `NeedsRecovery`, `Store::open_recovering` and
+  the status line reports the discarded byte count. The editor draft is
+  replaced only after the store authenticates the file.
+- **Create** → `prompt_for_new_path` + `Store::create` (refuses to clobber;
+  the refusal is shown), lock taken immediately after and kept. Passphrase is
+  entered twice through the bounded `text-window` draft and must match;
+  mismatches create nothing.
+- **Unsaved indicator** → `Store::set_draft` synced from the editor buffer;
+  dirty state is what `save_compacted` refuses on.
+- **Save** → `Store::save_appended` with only the appended suffix
+  (= draft minus `saved_text` prefix). **Append-only limitation:** an edit
+  *before* the last saved text cannot be represented by the append-only store
+  without rewriting history, so it is refused with an explicit status and the
+  on-disk document is left unchanged (pinned by
+  `protected_save_without_document_and_mid_text_edit_are_refused_honestly`).
+- **Compact** → `Store::save_compacted` (refuses while dirty; surfaced).
+- **Rotate keys** → `Store::save_rekeyed`. **Runbook discrepancy recorded:**
+  the runbook maps "passphrase change" to `save_rekeyed`, but the store's
+  `save_rekeyed` only advances the record-key epoch under the same file key —
+  there is no passphrase-change operation in the API. No passphrase-change UI
+  was invented; the button is labelled "Rotate keys" for what it does.
+- **Errors** → distinct statuses: `Conflict` ("changed outside the app"),
+  `NewerVersion` ("written by a newer version — update the app"), `Locked`
+  ("Another window has this open"), `UnsavedChanges`, `NoDocument`,
+  `TooLarge`, `NeedsRecovery` (recovered wording with count), and
+  `Io`/`Format`/`Publish` as one generic-but-honest failure. No status ever
+  says "Encrypted", "durable across power loss", or "post-quantum".
+- **Cap decision (runbook §6):** `.wavefunction` open does not inherit the
+  `.md` path's rules; the store's `TooLarge` (64 MiB) governs file size.
+  However the shell's editor draft is hard-bounded at 64 KiB, so a document
+  whose text exceeds the draft is **refused whole, never truncated into the
+  draft** (pinned by `protected_document_larger_than_the_draft_is_refused_not_truncated`).
+
+Passphrase prompt: bounded `text-window` draft, masked rendering (bullet
+count only, never an accessibility value), cleared on submit/cancel, owns the
+keyboard while pending (Esc cancels, Enter submits). Entry runs synchronously
+on submission (Argon2id cost on the UI thread in this prototype — recorded,
+not hidden).
+
+Tests (`cargo test -p holonomy-v7-gpui-core-check`, 53 passed / 0 failed,
+2026-12-12): the 13 new protected tests
+(`protected_create_type_save_reopen_round_trips`,
+`protected_open_wrong_passphrase_and_missing_file_leave_draft_unchanged`,
+`protected_second_open_reports_locked`,
+`protected_external_change_is_refused_on_save`,
+`protected_newer_version_says_update_and_leaves_file_untouched`,
+`protected_open_recovers_and_reports_discarded_bytes`,
+`protected_document_larger_than_the_draft_is_refused_not_truncated`,
+`protected_compact_refuses_unsaved_then_succeeds_after_save`,
+`protected_save_without_document_and_mid_text_edit_are_refused_honestly`,
+`protected_rekey_rotates_epoch_and_reopens`,
+`passphrase_prompt_create_requires_matching_twice_and_clears_input`,
+`store_error_status_wording_matches_the_runbook_table`,
+`wavefunction_path_policy_requires_extension_for_create`) plus all 40
+pre-existing shell tests unchanged. `check_offline.py` passes with the store
+dependency added.
+
+Environment note: this machine has no root and lacks the GPUI system `-devel`
+packages, so the shell was built/tested here against a sysroot assembled in
+`/tmp` from `dnf download`ed devel RPMs plus local `.so` symlinks and two
+stub `.pc` files — none of that is committed. CI installs the real packages
+(`.github/workflows/holonomy-v7.yml` apt step) and remains the build of
+record; the stub `.pc` files only satisfied `pkg-config` resolution for
+libraries the shell does not link through them.
+
+Not run: native portal/file-picker smoke for `.wavefunction` (the existing
+smoke scripts cover `.md`); the picker→passphrase→open path is covered at
+the TestPlatform/state-machine level, not by a native X11/Wayland drive.
 
 ## Open findings
 

@@ -8,6 +8,7 @@ use gpui::{
     StyledText, TextLayout, UTF16Selection, Window, WindowOptions, canvas, div, px, rgb,
 };
 use holonomy_v7_text_window::{DraftError, MarkdownDraft};
+use holonomy_v7_wavefunction_store::{Lock, Store, StoreError};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -524,6 +525,23 @@ fn apply_format_action(
     draft.surround_selection(prefix, suffix)
 }
 
+/// A `.wavefunction` document held by the shell: the store plus the lock that
+/// must outlive it (the lock is released when the `Lock` drops, so dropping the
+/// store first would silently unlock a still-open document).
+struct ProtectedDocument {
+    store: Store,
+    _lock: Lock,
+}
+
+/// A `.wavefunction` open/create waiting on passphrase entry. The passphrase
+/// itself lives only in `OfflineShell::passphrase_input` (and, between the two
+/// create entries, `OfflineShell::first_passphrase`); neither is ever rendered
+/// in cleartext or put in the accessibility tree.
+enum PendingProtected {
+    Open { path: PathBuf },
+    Create { path: PathBuf },
+}
+
 struct OfflineShell {
     draft: MarkdownDraft,
     focus_handle: FocusHandle,
@@ -535,17 +553,41 @@ struct OfflineShell {
     selection_drag_anchor_utf16: Option<usize>,
     document_status: String,
     file_operation_in_progress: bool,
+    /// The open protected document, if any. `Store` is deliberately not
+    /// `Clone`/`Debug`; it is held as this single owned value (runbook §6).
+    protected: Option<ProtectedDocument>,
+    /// Set while the shell waits for passphrase entry for `Open`/`Create`.
+    pending_protected: Option<PendingProtected>,
+    /// Bounded text-window draft holding the passphrase being typed. Rendered
+    /// masked (bullet count only); cleared on submit and on cancel.
+    passphrase_input: MarkdownDraft,
+    /// First create passphrase, held between the two entries for confirmation.
+    first_passphrase: String,
 }
 
 #[derive(Clone, Copy)]
 enum DocumentAction {
     Import,
     Export,
+    ProtectedOpen,
+    ProtectedCreate,
+    ProtectedSave,
+    ProtectedCompact,
+    ProtectedRekey,
 }
 
 fn document_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<DocumentAction> {
-    if modifiers.alt || modifiers.function || modifiers.shift || !modifiers.secondary(cx) {
+    if modifiers.alt || modifiers.function || !modifiers.secondary(cx) {
         return None;
+    }
+    if modifiers.shift {
+        // Protected-document actions live on Ctrl/Cmd+Shift so the established
+        // Ctrl/Cmd+O/S Markdown import/export meanings are untouched.
+        return match key {
+            "o" => Some(DocumentAction::ProtectedOpen),
+            "s" => Some(DocumentAction::ProtectedSave),
+            _ => None,
+        };
     }
     match key {
         "o" => Some(DocumentAction::Import),
@@ -1486,6 +1528,358 @@ fn begin_export(view: Entity<OfflineShell>, window: &mut Window, app: &mut App) 
     });
 }
 
+fn has_wavefunction_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("wavefunction"))
+}
+
+/// Export-style path normalization for protected creation: a selected path
+/// with a different extension is refused (not silently rewritten), an
+/// extensionless name gains `.wavefunction`.
+fn normalize_wavefunction_path(path: &Path) -> Result<PathBuf, MarkdownFileError> {
+    match path.extension() {
+        Some(extension)
+            if extension
+                .to_str()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("wavefunction")) =>
+        {
+            Ok(path.to_path_buf())
+        }
+        Some(_) => Err(MarkdownFileError::InvalidExtension),
+        None => {
+            let file_name = path.file_name().ok_or(MarkdownFileError::InvalidFileName)?;
+            let mut file_name = file_name.to_os_string();
+            file_name.push(".wavefunction");
+            let mut normalized = path.to_path_buf();
+            normalized.set_file_name(file_name);
+            Ok(normalized)
+        }
+    }
+}
+
+fn begin_wavefunction_open(view: Entity<OfflineShell>, window: &mut Window, app: &mut App) {
+    if view.read(app).file_operation_in_progress {
+        return;
+    }
+    let receiver = app.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Open protected document".into()),
+        extensions: Some(vec!["wavefunction".into()]),
+    });
+    view.update(app, |shell, cx| {
+        shell.file_operation_in_progress = true;
+        shell.document_status = "Choose one .wavefunction file to open.".into();
+        cx.notify();
+        cx.spawn(async move |weak_view, async_cx| {
+            let _ = window;
+            let picked = match receiver.await {
+                Ok(Ok(Some(mut paths))) if paths.len() == 1 => Some(paths.pop().expect("checked")),
+                _ => None,
+            };
+            let _ = weak_view.update(async_cx, |shell, cx| {
+                shell.file_operation_in_progress = false;
+                match picked {
+                    Some(path) if has_wavefunction_extension(&path) => {
+                        shell.begin_passphrase_prompt(PendingProtected::Open { path });
+                    }
+                    Some(_) => {
+                        shell.document_status =
+                            "Only .wavefunction files can be opened this way. The draft is unchanged."
+                                .into();
+                    }
+                    None => {
+                        shell.document_status =
+                            "Open cancelled. The draft is unchanged.".into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    });
+}
+
+fn begin_wavefunction_create(view: Entity<OfflineShell>, window: &mut Window, app: &mut App) {
+    if view.read(app).file_operation_in_progress {
+        return;
+    }
+    let _ = window;
+    let directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let receiver = app.prompt_for_new_path(&directory, Some("Untitled.wavefunction"));
+    view.update(app, |shell, cx| {
+        shell.file_operation_in_progress = true;
+        shell.document_status =
+            "Choose a name for the new protected document.".into();
+        cx.notify();
+        cx.spawn(async move |weak_view, async_cx| {
+            let picked = match receiver.await {
+                Ok(Ok(Some(path))) => Some(path),
+                _ => None,
+            };
+            let _ = weak_view.update(async_cx, |shell, cx| {
+                shell.file_operation_in_progress = false;
+                match picked {
+                    Some(path) => match normalize_wavefunction_path(&path) {
+                        Ok(path) => {
+                            shell.begin_passphrase_prompt(PendingProtected::Create { path });
+                        }
+                        Err(MarkdownFileError::InvalidExtension) => {
+                            shell.document_status =
+                                "Protected documents must use the .wavefunction extension. Nothing was created."
+                                    .into();
+                        }
+                        Err(_) => {
+                            shell.document_status =
+                                "Could not use that name for a protected document. Nothing was created."
+                                    .into();
+                        }
+                    },
+                    None => {
+                        shell.document_status =
+                            "Creation cancelled. The draft is unchanged.".into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    });
+}
+
+/// User-visible wording for protected-document outcomes. This table is a claim
+/// surface (runbook §6): each sentence is used only in the situation its
+/// `StoreError` variant actually represents, and the words "Encrypted",
+/// "durable across power loss", and "post-quantum" are never used.
+fn store_error_status(error: &StoreError) -> String {
+    match error {
+        StoreError::Conflict { .. } => "This document changed outside the app.".into(),
+        StoreError::NewerVersion { .. } => {
+            "This file was written by a newer version — update the app.".into()
+        }
+        StoreError::Locked { .. } => "Another window has this open.".into(),
+        StoreError::UnsavedChanges => {
+            "Save your changes first. The protected document on disk is unchanged.".into()
+        }
+        StoreError::NoDocument => "No protected document is open.".into(),
+        StoreError::TooLarge { .. } => {
+            "This file is larger than this build can open. It was not modified.".into()
+        }
+        StoreError::NeedsRecovery { discarded } => {
+            format!("Recovered up to your last save; {discarded} bytes were discarded")
+        }
+        StoreError::Io { .. } | StoreError::Format(_) | StoreError::Publish(_) => {
+            "Could not complete that protected-document operation. Your draft is unchanged.".into()
+        }
+    }
+}
+
+impl OfflineShell {
+    /// Keep the store's draft view in sync with the editor buffer so
+    /// `is_dirty`/`save_compacted` refusal reflect what the user sees.
+    fn sync_protected_draft(&mut self) {
+        if let Some(protected) = &mut self.protected {
+            let current = self.draft.as_markdown().to_owned();
+            protected.store.set_draft(current);
+        }
+    }
+
+    /// Open an existing `.wavefunction` under its exclusive lock. The draft is
+    /// replaced only after the store has authenticated the file; on any error
+    /// the current draft and any previously open document are untouched.
+    ///
+    /// Cap decision (runbook §6): a `.wavefunction` open does **not** inherit
+    /// the `.md` import's extension rule, and the store's own
+    /// `StoreError::TooLarge` (64 MiB) governs file size. But this shell's
+    /// editor draft is hard-bounded at 64 KiB, so a document whose text does
+    /// not fit the draft is refused whole — never truncated into the draft
+    /// (silently truncating at 64 KiB would be a data-loss bug).
+    fn open_protected(&mut self, path: PathBuf, passphrase: &[u8]) -> String {
+        let lock = match Lock::try_exclusive(&path) {
+            Ok(lock) => lock,
+            Err(error) => return store_error_status(&error),
+        };
+        let (store, recovered_discarded) = match Store::open(&path, passphrase) {
+            Ok(store) => (store, 0usize),
+            Err(StoreError::NeedsRecovery { .. }) => {
+                match Store::open_recovering(&path, passphrase) {
+                    Ok((store, discarded)) => (store, discarded),
+                    Err(error) => return store_error_status(&error),
+                }
+            }
+            Err(error) => return store_error_status(&error),
+        };
+        if store.text().len() > MAX_MARKDOWN_FILE_BYTES {
+            return format!(
+                "This protected document's text is larger than the {} KiB this prototype editor can display. It was not truncated and the draft is unchanged.",
+                MAX_MARKDOWN_FILE_BYTES / 1024
+            );
+        }
+        let text = store.text().to_owned();
+        self.draft = MarkdownDraft::from_markdown(&text)
+            .expect("length checked against the draft limit above");
+        self.protected = Some(ProtectedDocument { store, _lock: lock });
+        self.refresh_preview_window();
+        if recovered_discarded > 0 {
+            store_error_status(&StoreError::NeedsRecovery {
+                discarded: recovered_discarded,
+            })
+        } else {
+            "Opened the protected document.".into()
+        }
+    }
+
+    /// Create a new `.wavefunction` at `path` holding the current draft.
+    /// `Store::create` refuses to clobber an existing file; that refusal is
+    /// surfaced, never overwritten. The lock is taken immediately after
+    /// creation and kept with the store.
+    fn create_protected(&mut self, path: PathBuf, passphrase: &[u8]) -> String {
+        let text = self.draft.as_markdown().to_owned();
+        let store = match Store::create(&path, passphrase, &text) {
+            Ok(store) => store,
+            Err(error) => return store_error_status(&error),
+        };
+        let lock = match Lock::try_exclusive(&path) {
+            Ok(lock) => lock,
+            Err(error) => return store_error_status(&error),
+        };
+        self.protected = Some(ProtectedDocument { store, _lock: lock });
+        "Created and saved the protected document.".into()
+    }
+
+    /// Save by appending only the text added after the last saved state.
+    /// `Store::save_appended` is append-only by format design, so an edit
+    /// *before* the last saved text cannot be represented without rewriting
+    /// history; that case is refused honestly (the on-disk document and the
+    /// store's saved state are left exactly as they were) rather than silently
+    /// dropping the edit or rewriting the file.
+    fn save_protected(&mut self) -> String {
+        let Some(protected) = &mut self.protected else {
+            return store_error_status(&StoreError::NoDocument);
+        };
+        let current = self.draft.as_markdown().to_owned();
+        let saved = protected.store.saved_text().to_owned();
+        let Some(suffix) = current.strip_prefix(&saved) else {
+            protected.store.set_draft(current);
+            return "This prototype saves a protected document by appending new text only. \
+                    Changes made before the last saved text cannot be saved yet; the \
+                    protected document on disk is unchanged."
+                .into();
+        };
+        let suffix = suffix.to_owned();
+        match protected.store.save_appended(&suffix) {
+            // "Saved" only after the save call returns Ok (runbook wording table).
+            Ok(()) => "Saved.".into(),
+            Err(error) => store_error_status(&error),
+        }
+    }
+
+    /// Compact (fresh keys/file) the saved text. Refuses — via the store —
+    /// while the draft differs from the saved text; that refusal is surfaced.
+    fn compact_protected(&mut self) -> String {
+        self.sync_protected_draft();
+        let Some(protected) = &mut self.protected else {
+            return store_error_status(&StoreError::NoDocument);
+        };
+        match protected.store.save_compacted() {
+            Ok(()) => "Compacted into a fresh protected document. Saved.".into(),
+            Err(error) => store_error_status(&error),
+        }
+    }
+
+    /// Advance the record-key epoch. Note the store has no passphrase-change
+    /// operation: `save_rekeyed` rotates record keys under the same file key
+    /// (the runbook's "passphrase change → save_rekeyed" mapping does not
+    /// match the API and is recorded as a discrepancy in
+    /// `LOCAL-QUALIFICATION.md` §E, not silently implemented).
+    fn rekey_protected(&mut self) -> String {
+        let Some(protected) = &mut self.protected else {
+            return store_error_status(&StoreError::NoDocument);
+        };
+        match protected.store.save_rekeyed() {
+            Ok(()) => "Record keys rotated and saved.".into(),
+            Err(error) => store_error_status(&error),
+        }
+    }
+
+    /// Apply one keystroke to the passphrase prompt while
+    /// `pending_protected` is set. Returns `true` when the key was consumed by
+    /// the prompt (the caller then stops propagation and repaints).
+    /// `Enter` submits (creation needs the same passphrase twice), `Escape`
+    /// cancels and clears the typed passphrase.
+    fn apply_passphrase_key(&mut self, key: &str) -> bool {
+        if self.pending_protected.is_none() {
+            return false;
+        }
+        match key {
+            "escape" => {
+                self.pending_protected = None;
+                self.passphrase_input = MarkdownDraft::new();
+                self.first_passphrase.clear();
+                self.document_status = "Passphrase entry cancelled. The draft is unchanged.".into();
+                true
+            }
+            "enter" => {
+                self.submit_passphrase();
+                true
+            }
+            "backspace" => {
+                let selection = self.passphrase_input.selection_utf16();
+                let _ = self.passphrase_input.delete_backward();
+                let _ = selection;
+                true
+            }
+            _ if key.chars().count() == 1 => {
+                let selection = self.passphrase_input.selection_utf16();
+                let _ = self.passphrase_input.replace_utf16_range(selection, key);
+                true
+            }
+            _ => true,
+        }
+    }
+
+    fn submit_passphrase(&mut self) {
+        let Some(pending) = self.pending_protected.take() else {
+            return;
+        };
+        let entered = self.passphrase_input.as_markdown().to_owned();
+        self.passphrase_input = MarkdownDraft::new();
+        match pending {
+            PendingProtected::Open { path } => {
+                self.first_passphrase.clear();
+                self.document_status = self.open_protected(path, entered.as_bytes());
+            }
+            PendingProtected::Create { path } => {
+                if self.first_passphrase.is_empty() {
+                    self.first_passphrase = entered;
+                    self.pending_protected = Some(PendingProtected::Create { path });
+                    self.document_status =
+                        "Enter the same passphrase again to create the protected document.".into();
+                    return;
+                }
+                let first = std::mem::take(&mut self.first_passphrase);
+                if first != entered {
+                    self.document_status =
+                        "The two passphrases did not match. Nothing was created.".into();
+                    return;
+                }
+                self.document_status = self.create_protected(path, entered.as_bytes());
+            }
+        }
+    }
+
+    fn begin_passphrase_prompt(&mut self, pending: PendingProtected) {
+        self.pending_protected = Some(pending);
+        self.passphrase_input = MarkdownDraft::new();
+        self.first_passphrase.clear();
+        self.document_status =
+            "Enter the passphrase, then press Enter. Esc cancels; nothing is opened or created until the passphrase is confirmed."
+                .into();
+    }
+}
+
 impl EntityInputHandler for OfflineShell {
     fn text_for_range(
         &mut self,
@@ -1692,7 +2086,17 @@ impl Render for OfflineShell {
             .preview_window
             .global_utf16_range_to_local_utf16(global_selection);
         let selection_reversed = self.draft.selection_reversed();
-        let document_status = self.document_status.clone();
+        let document_status = if self.pending_protected.is_some() {
+            // Masked passphrase indicator: bullet count only, never the passphrase
+            // itself, and never via an accessibility value.
+            format!(
+                "{}  Passphrase: {}",
+                self.document_status,
+                "●".repeat(self.passphrase_input.as_markdown().chars().count())
+            )
+        } else {
+            self.document_status.clone()
+        };
         let file_operation_in_progress = self.file_operation_in_progress;
         let caret_head = self.draft.selection_head_utf16();
         // A resize can reflow the caret or shrink the viewport without changing
@@ -2009,6 +2413,21 @@ fn document_action_button(
         .on_click(move |_, window, cx| match action {
             DocumentAction::Import => begin_import(view.clone(), window, cx),
             DocumentAction::Export => begin_export(view.clone(), window, cx),
+            DocumentAction::ProtectedOpen => begin_wavefunction_open(view.clone(), window, cx),
+            DocumentAction::ProtectedCreate => begin_wavefunction_create(view.clone(), window, cx),
+            DocumentAction::ProtectedSave
+            | DocumentAction::ProtectedCompact
+            | DocumentAction::ProtectedRekey => {
+                view.update(cx, |shell, cx| {
+                    shell.document_status = match action {
+                        DocumentAction::ProtectedSave => shell.save_protected(),
+                        DocumentAction::ProtectedCompact => shell.compact_protected(),
+                        _ => shell.rekey_protected(),
+                    };
+                    shell.refresh_preview_window();
+                    cx.notify();
+                });
+            }
         })
         .px_3()
         .py_1()
@@ -2147,6 +2566,62 @@ fn workspace(
                             view.clone(),
                         )),
                 )
+                .child(div().h(px(8.)))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .child(document_action_button(
+                            "protected-open-action",
+                            "Open protected",
+                            "Open a protected .wavefunction document",
+                            "Control+Shift+O Meta+Shift+O",
+                            DocumentAction::ProtectedOpen,
+                            file_operation_in_progress,
+                            view.clone(),
+                        ))
+                        .child(div().w(px(8.)))
+                        .child(document_action_button(
+                            "protected-create-action",
+                            "New protected",
+                            "Create a new protected .wavefunction document from this draft",
+                            "",
+                            DocumentAction::ProtectedCreate,
+                            file_operation_in_progress,
+                            view.clone(),
+                        ))
+                        .child(div().w(px(8.)))
+                        .child(document_action_button(
+                            "protected-save-action",
+                            "Save protected",
+                            "Append new text to the open protected document and save",
+                            "Control+Shift+S Meta+Shift+S",
+                            DocumentAction::ProtectedSave,
+                            file_operation_in_progress,
+                            view.clone(),
+                        ))
+                        .child(div().w(px(8.)))
+                        .child(document_action_button(
+                            "protected-compact-action",
+                            "Compact",
+                            "Compact the protected document into fresh keys",
+                            "",
+                            DocumentAction::ProtectedCompact,
+                            file_operation_in_progress,
+                            view.clone(),
+                        ))
+                        .child(div().w(px(8.)))
+                        .child(document_action_button(
+                            "protected-rekey-action",
+                            "Rotate keys",
+                            "Advance the protected document record-key epoch",
+                            "",
+                            DocumentAction::ProtectedRekey,
+                            file_operation_in_progress,
+                            view.clone(),
+                        )),
+                )
                 .child(div().h(px(5.)))
                 .child(
                     div()
@@ -2212,6 +2687,27 @@ fn workspace(
                                 let stroke = &event.keystroke;
                                 let modifiers = stroke.modifiers;
                                 let key = stroke.key.as_str();
+                                // A pending passphrase prompt owns the keyboard:
+                                // nothing reaches the editor (or file actions)
+                                // until it is submitted or cancelled.
+                                let passphrase_pending = keyboard_view
+                                    .read(cx)
+                                    .pending_protected
+                                    .is_some();
+                                if passphrase_pending {
+                                    let consumed = keyboard_view.update(cx, |shell, cx| {
+                                        let handled = shell.apply_passphrase_key(key);
+                                        if handled {
+                                            shell.refresh_preview_window();
+                                            cx.notify();
+                                        }
+                                        handled
+                                    });
+                                    if consumed {
+                                        cx.stop_propagation();
+                                        return;
+                                    }
+                                }
                                 if let Some(action) = document_action(key, modifiers, cx) {
                                     match action {
                                         DocumentAction::Import => {
@@ -2219,6 +2715,37 @@ fn workspace(
                                         }
                                         DocumentAction::Export => {
                                             begin_export(keyboard_view.clone(), window, cx)
+                                        }
+                                        DocumentAction::ProtectedOpen => {
+                                            begin_wavefunction_open(
+                                                keyboard_view.clone(),
+                                                window,
+                                                cx,
+                                            )
+                                        }
+                                        DocumentAction::ProtectedCreate => {
+                                            begin_wavefunction_create(
+                                                keyboard_view.clone(),
+                                                window,
+                                                cx,
+                                            )
+                                        }
+                                        DocumentAction::ProtectedSave
+                                        | DocumentAction::ProtectedCompact
+                                        | DocumentAction::ProtectedRekey => {
+                                            keyboard_view.update(cx, |shell, cx| {
+                                                shell.document_status = match action {
+                                                    DocumentAction::ProtectedSave => {
+                                                        shell.save_protected()
+                                                    }
+                                                    DocumentAction::ProtectedCompact => {
+                                                        shell.compact_protected()
+                                                    }
+                                                    _ => shell.rekey_protected(),
+                                                };
+                                                shell.refresh_preview_window();
+                                                cx.notify();
+                                            });
                                         }
                                     }
                                     cx.stop_propagation();
@@ -2642,7 +3169,400 @@ mod tests {
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
             file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
         }
+    }
+
+    // ---- Task E: protected (.wavefunction) wiring -------------------------
+    // These tests drive the real Store through the shell's own methods (the
+    // same code paths the buttons/keys call), in the style of the file-action
+    // TestPlatform tests above.
+
+    fn with_shell<T>(
+        app: &mut TestAppContext,
+        text: &str,
+        f: impl FnOnce(&mut OfflineShell) -> T,
+    ) -> T {
+        let draft = MarkdownDraft::from_markdown(text).unwrap();
+        let (view, cx) = app.add_window_view(move |_, cx| test_shell(draft, cx.focus_handle()));
+        cx.update(|_, app| view.update(app, |shell, _| f(shell)))
+    }
+
+    #[test]
+    fn protected_create_type_save_reopen_round_trips() {
+        let directory = TestDirectory::new();
+        let path = directory.path("round-trip.wavefunction");
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| {
+            test_shell(
+                MarkdownDraft::from_markdown("first").unwrap(),
+                cx.focus_handle(),
+            )
+        });
+        // Create, close (releasing the lock), reopen, append in the draft,
+        // save, close, and reopen once more: text must round-trip exactly.
+        let status = cx.update(|_, app| {
+            view.update(app, |shell, _| shell.create_protected(path.clone(), b"pw"))
+        });
+        assert_eq!(status, "Created and saved the protected document.");
+        assert!(path.exists());
+        cx.update(|_, app| {
+            view.update(app, |shell, _| {
+                shell.protected = None;
+                assert_eq!(
+                    shell.open_protected(path.clone(), b"pw"),
+                    "Opened the protected document."
+                );
+                shell.draft = MarkdownDraft::from_markdown("first second").unwrap();
+                assert_eq!(shell.save_protected(), "Saved.");
+                shell.protected = None;
+                assert_eq!(
+                    shell.open_protected(path.clone(), b"pw"),
+                    "Opened the protected document."
+                );
+                shell.draft.as_markdown().to_owned()
+            })
+        });
+        let text = cx.update(|_, app| view.read(app).draft.as_markdown().to_owned());
+        assert_eq!(text, "first second");
+    }
+
+    #[test]
+    fn protected_open_wrong_passphrase_and_missing_file_leave_draft_unchanged() {
+        let directory = TestDirectory::new();
+        let path = directory.path("guarded.wavefunction");
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| {
+            test_shell(
+                MarkdownDraft::from_markdown("secret body").unwrap(),
+                cx.focus_handle(),
+            )
+        });
+        cx.update(|_, app| {
+            view.update(app, |shell, _| {
+                assert_eq!(
+                    shell.create_protected(path.clone(), b"right"),
+                    "Created and saved the protected document."
+                );
+                shell.protected = None;
+                shell.draft = MarkdownDraft::from_markdown("keep me").unwrap();
+                let status = shell.open_protected(path.clone(), b"wrong");
+                assert!(
+                    status.contains("Could not complete"),
+                    "wrong passphrase must be a generic honest failure, got: {status}"
+                );
+                assert_eq!(shell.draft.as_markdown(), "keep me");
+                assert!(shell.protected.is_none());
+                let missing = shell.open_protected(directory.path("missing.wavefunction"), b"pw");
+                assert!(missing.contains("Could not complete"), "got: {missing}");
+            })
+        });
+    }
+
+    #[test]
+    fn protected_second_open_reports_locked() {
+        let directory = TestDirectory::new();
+        let path = directory.path("locked.wavefunction");
+        Store::create(&path, b"pw", "held").unwrap();
+        // Hold the document lock as another window would.
+        let _lock = Lock::try_exclusive(&path).unwrap();
+        let mut app = TestAppContext::single();
+        let status = with_shell(&mut app, "other draft", |shell| {
+            shell.open_protected(path.clone(), b"pw")
+        });
+        assert_eq!(status, "Another window has this open.");
+    }
+
+    #[test]
+    fn protected_external_change_is_refused_on_save() {
+        let directory = TestDirectory::new();
+        let path = directory.path("conflict.wavefunction");
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| {
+            test_shell(
+                MarkdownDraft::from_markdown("mine").unwrap(),
+                cx.focus_handle(),
+            )
+        });
+        cx.update(|_, app| {
+            view.update(app, |shell, _| {
+                assert_eq!(
+                    shell.create_protected(path.clone(), b"pw"),
+                    "Created and saved the protected document."
+                );
+            })
+        });
+        // Another process (unlocked Store::open) appends behind our back.
+        {
+            let mut other = Store::open(&path, b"pw").unwrap();
+            other.save_appended(" external").unwrap();
+        }
+        let status = cx.update(|_, app| {
+            view.update(app, |shell, _| {
+                shell.draft = MarkdownDraft::from_markdown("mine and more").unwrap();
+                shell.save_protected()
+            })
+        });
+        assert_eq!(status, "This document changed outside the app.");
+        // The external writer's text survived; ours was not published.
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "mine external");
+    }
+
+    #[test]
+    fn protected_newer_version_says_update_and_leaves_file_untouched() {
+        let directory = TestDirectory::new();
+        let path = directory.path("future.wavefunction");
+        Store::create(&path, b"pw", "from the future").unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[6..8].copy_from_slice(&2u16.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let damaged = fs::read(&path).unwrap();
+
+        let mut app = TestAppContext::single();
+        let (status, draft_after) = with_shell(&mut app, "unchanged draft", |shell| {
+            let status = shell.open_protected(path.clone(), b"pw");
+            (status, shell.draft.as_markdown().to_owned())
+        });
+        assert_eq!(
+            status,
+            "This file was written by a newer version — update the app."
+        );
+        assert_eq!(draft_after, "unchanged draft");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            damaged,
+            "newer file must be untouched"
+        );
+    }
+
+    #[test]
+    fn protected_open_recovers_and_reports_discarded_bytes() {
+        let directory = TestDirectory::new();
+        let path = directory.path("tail.wavefunction");
+        let mut app = TestAppContext::single();
+        with_shell(&mut app, "committed", |shell| {
+            shell.create_protected(path.clone(), b"pw");
+            assert_eq!(shell.save_protected(), "Saved.");
+        });
+        let mut damaged = fs::read(&path).unwrap();
+        damaged.extend_from_slice(b"\x00\x00\x00\x00not-a-record");
+        fs::write(&path, &damaged).unwrap();
+
+        let mut app2 = TestAppContext::single();
+        let (status, text) = with_shell(&mut app2, "placeholder", |shell| {
+            let status = shell.open_protected(path.clone(), b"pw");
+            (status, shell.draft.as_markdown().to_owned())
+        });
+        assert!(
+            status.starts_with("Recovered up to your last save;"),
+            "got: {status}"
+        );
+        assert!(status.contains("bytes were discarded"), "got: {status}");
+        assert_eq!(text, "committed");
+    }
+
+    #[test]
+    fn protected_document_larger_than_the_draft_is_refused_not_truncated() {
+        let directory = TestDirectory::new();
+        let path = directory.path("oversized.wavefunction");
+        let big = "x".repeat(MAX_MARKDOWN_FILE_BYTES + 1);
+        let store = Store::create(&path, b"pw", &big).unwrap();
+        assert_eq!(store.text().len(), MAX_MARKDOWN_FILE_BYTES + 1);
+        drop(store);
+
+        let mut app = TestAppContext::single();
+        let (status, draft_after) = with_shell(&mut app, "small draft", |shell| {
+            let status = shell.open_protected(path.clone(), b"pw");
+            (status, shell.draft.as_markdown().to_owned())
+        });
+        assert!(
+            status.contains("not truncated"),
+            "oversized protected text must be refused whole, got: {status}"
+        );
+        assert_eq!(draft_after, "small draft");
+    }
+
+    #[test]
+    fn protected_compact_refuses_unsaved_then_succeeds_after_save() {
+        let directory = TestDirectory::new();
+        let path = directory.path("compact.wavefunction");
+        let mut app = TestAppContext::single();
+        let (status, reopened) = with_shell(&mut app, "body", |shell| {
+            shell.create_protected(path.clone(), b"pw");
+            shell.draft = MarkdownDraft::from_markdown("body edited").unwrap();
+            let refused = shell.compact_protected();
+            assert!(
+                refused.contains("Save your changes first"),
+                "compact must refuse unsaved edits, got: {refused}"
+            );
+            assert_eq!(shell.save_protected(), "Saved.");
+            let compacted = shell.compact_protected();
+            (
+                compacted,
+                Store::open(&path, b"pw").unwrap().text().to_owned(),
+            )
+        });
+        assert!(status.contains("Compacted"), "got: {status}");
+        assert_eq!(reopened, "body edited");
+    }
+
+    #[test]
+    fn protected_save_without_document_and_mid_text_edit_are_refused_honestly() {
+        let mut app = TestAppContext::single();
+        let status = with_shell(&mut app, "no document", |shell| shell.save_protected());
+        assert_eq!(status, "No protected document is open.");
+
+        let directory = TestDirectory::new();
+        let path = directory.path("mid-edit.wavefunction");
+        let mut app2 = TestAppContext::single();
+        let status = with_shell(&mut app2, "abc", |shell| {
+            shell.create_protected(path.clone(), b"pw");
+            shell.draft = MarkdownDraft::from_markdown("aXc").unwrap();
+            shell.save_protected()
+        });
+        assert!(
+            status.contains("appending new text only"),
+            "mid-text edits must be refused explicitly, got: {status}"
+        );
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "abc");
+    }
+
+    #[test]
+    fn protected_rekey_rotates_epoch_and_reopens() {
+        let directory = TestDirectory::new();
+        let path = directory.path("rekey.wavefunction");
+        let mut app = TestAppContext::single();
+        let status = with_shell(&mut app, "epoch body", |shell| {
+            shell.create_protected(path.clone(), b"pw");
+            shell.rekey_protected()
+        });
+        assert_eq!(status, "Record keys rotated and saved.");
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "epoch body");
+    }
+
+    #[test]
+    fn passphrase_prompt_create_requires_matching_twice_and_clears_input() {
+        let directory = TestDirectory::new();
+        let path = directory.path("prompted.wavefunction");
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| {
+            test_shell(
+                MarkdownDraft::from_markdown("prompt body").unwrap(),
+                cx.focus_handle(),
+            )
+        });
+        // Type a mismatched confirmation first.
+        cx.update(|_, app| {
+            view.update(app, |shell, _| {
+                shell.begin_passphrase_prompt(PendingProtected::Create { path: path.clone() });
+                for ch in ["p", "w", "1"] {
+                    assert!(shell.apply_passphrase_key(ch));
+                }
+                assert!(shell.apply_passphrase_key("enter"));
+                // Second entry differs.
+                for ch in ["p", "w", "2"] {
+                    assert!(shell.apply_passphrase_key(ch));
+                }
+                assert!(shell.apply_passphrase_key("enter"));
+            })
+        });
+        let status = cx.update(|_, app| view.read(app).document_status.clone());
+        assert!(status.contains("did not match"), "got: {status}");
+        assert!(!path.exists(), "mismatched create must create nothing");
+
+        // Retry through the prompt machinery with matching entries.
+        cx.update(|_, app| {
+            view.update(app, |shell, _| {
+                shell.begin_passphrase_prompt(PendingProtected::Create { path: path.clone() });
+                for ch in ["p", "w", "1"] {
+                    assert!(shell.apply_passphrase_key(ch));
+                }
+                assert!(shell.apply_passphrase_key("enter"));
+                for ch in ["p", "w", "1"] {
+                    assert!(shell.apply_passphrase_key(ch));
+                }
+                assert!(shell.apply_passphrase_key("enter"));
+            })
+        });
+        let (status, input_empty, has_protected) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.document_status.clone(),
+                shell.passphrase_input.is_empty(),
+                shell.protected.is_some(),
+            )
+        });
+        assert_eq!(status, "Created and saved the protected document.");
+        assert!(input_empty, "passphrase input must be cleared after submit");
+        assert!(has_protected);
+        assert_eq!(Store::open(&path, b"pw1").unwrap().text(), "prompt body");
+    }
+
+    #[test]
+    fn store_error_status_wording_matches_the_runbook_table() {
+        assert_eq!(
+            store_error_status(&StoreError::Conflict {
+                expected: None,
+                found: None
+            }),
+            "This document changed outside the app."
+        );
+        assert_eq!(
+            store_error_status(&StoreError::NewerVersion {
+                version: 2,
+                supported: 1
+            }),
+            "This file was written by a newer version — update the app."
+        );
+        assert!(
+            store_error_status(&StoreError::Locked {
+                path: PathBuf::from("x.wavefunction")
+            })
+            .contains("Another window has this open")
+        );
+        assert!(store_error_status(&StoreError::UnsavedChanges).contains("Save your changes"));
+        assert_eq!(
+            store_error_status(&StoreError::NoDocument),
+            "No protected document is open."
+        );
+        assert!(
+            store_error_status(&StoreError::TooLarge { size: 9, limit: 8 })
+                .contains("larger than this build can open")
+        );
+        assert_eq!(
+            store_error_status(&StoreError::NeedsRecovery { discarded: 7 }),
+            "Recovered up to your last save; 7 bytes were discarded"
+        );
+        // The forbidden upgrade words must never appear in any status.
+        for status in [
+            store_error_status(&StoreError::NoDocument),
+            store_error_status(&StoreError::UnsavedChanges),
+        ] {
+            assert!(!status.contains("Encrypted"));
+            assert!(!status.contains("durable"));
+            assert!(!status.contains("Post-quantum"));
+        }
+    }
+
+    #[test]
+    fn wavefunction_path_policy_requires_extension_for_create() {
+        assert!(has_wavefunction_extension(Path::new("a.wavefunction")));
+        assert!(!has_wavefunction_extension(Path::new("a.md")));
+        assert_eq!(
+            normalize_wavefunction_path(Path::new("notes.wavefunction")).unwrap(),
+            PathBuf::from("notes.wavefunction")
+        );
+        assert_eq!(
+            normalize_wavefunction_path(Path::new("notes")).unwrap(),
+            PathBuf::from("notes.wavefunction")
+        );
+        assert_eq!(
+            normalize_wavefunction_path(Path::new("notes.md")).unwrap_err(),
+            MarkdownFileError::InvalidExtension
+        );
     }
 
     #[test]
@@ -3196,6 +4116,10 @@ mod tests {
                 document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
                     .into(),
                 file_operation_in_progress: false,
+                protected: None,
+                pending_protected: None,
+                passphrase_input: MarkdownDraft::new(),
+                first_passphrase: String::new(),
             }
         });
         cx.update(|_, app| view.update(app, |shell, _| shell.refresh_preview_window()));
@@ -3357,6 +4281,10 @@ mod tests {
                 document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
                     .into(),
                 file_operation_in_progress: false,
+                protected: None,
+                pending_protected: None,
+                passphrase_input: MarkdownDraft::new(),
+                first_passphrase: String::new(),
             }
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -3550,6 +4478,10 @@ mod tests {
                 document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
                     .into(),
                 file_operation_in_progress: false,
+                protected: None,
+                pending_protected: None,
+                passphrase_input: MarkdownDraft::new(),
+                first_passphrase: String::new(),
             }
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -3615,6 +4547,10 @@ mod tests {
                 document_status: "In-memory draft · .md import/export · 64 KiB prototype limit."
                     .into(),
                 file_operation_in_progress: false,
+                protected: None,
+                pending_protected: None,
+                passphrase_input: MarkdownDraft::new(),
+                first_passphrase: String::new(),
             }
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -3990,6 +4926,10 @@ mod tests {
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
             file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
         });
         assert!(cx.simulate_accessibility_activation().is_some());
 
@@ -4121,6 +5061,10 @@ mod tests {
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
             file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -4208,6 +5152,10 @@ mod tests {
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
             file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
         });
         assert!(cx.simulate_accessibility_activation().is_some());
 
@@ -4298,6 +5246,10 @@ mod tests {
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
             file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -4417,6 +5369,10 @@ mod tests {
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
             file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -4517,6 +5473,10 @@ mod tests {
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
             file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -4608,6 +5568,10 @@ mod tests {
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
             file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -4679,6 +5643,10 @@ mod tests {
             selection_drag_anchor_utf16: None,
             document_status: "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
             file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -5091,6 +6059,10 @@ fn main() {
                         document_status:
                             "In-memory draft · .md import/export · 64 KiB prototype limit.".into(),
                         file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
                     }
                 })
             })
