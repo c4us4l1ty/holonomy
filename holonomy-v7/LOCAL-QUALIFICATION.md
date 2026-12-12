@@ -211,11 +211,15 @@ the existing `.md` import/export. Operations, mapped 1:1 onto
   on-disk document is left unchanged (pinned by
   `protected_save_without_document_and_mid_text_edit_are_refused_honestly`).
 - **Compact** → `Store::save_compacted` (refuses while dirty; surfaced).
-- **Rotate keys** → `Store::save_rekeyed`. **Runbook discrepancy recorded:**
-  the runbook maps "passphrase change" to `save_rekeyed`, but the store's
-  `save_rekeyed` only advances the record-key epoch under the same file key —
-  there is no passphrase-change operation in the API. No passphrase-change UI
-  was invented; the button is labelled "Rotate keys" for what it does.
+- **Rotate keys** → `Store::save_rekeyed` (epoch rotation under the same
+  passphrase). **Passphrase change** is now implemented as its own operation
+  (`Session::change_passphrase` / `Store::save_passphrase_changed`, shell
+  button + `Ctrl+Shift+P`, confirm-twice prompt): fresh salt and master key,
+  file key re-wrapped, and *every record re-sealed* under the new header
+  hash with fresh nonces — a header-only rewrite would break every record's
+  AAD. The earlier discrepancy note (the runbook mapped passphrase change to
+  `save_rekeyed`, which only rotates epochs) is resolved by this operation
+  existing separately; history, epochs, and `file_id` are preserved.
 - **Errors** → distinct statuses: `Conflict` ("changed outside the app"),
   `NewerVersion` ("written by a newer version — update the app"), `Locked`
   ("Another window has this open"), `UnsavedChanges`, `NoDocument`,
@@ -281,9 +285,9 @@ the code as measured:
 - **No production KEM backend adopted** (§C decision): draft-11 construction
   proven interoperable; `ml-kem` 0.3.4 remains pre-1.0/unaudited and the
   format crates implement no KEM slot.
-- **Runbook/API discrepancy (§E):** the runbook maps passphrase change to
-  `Store::save_rekeyed`, but that operation rotates record-key epochs only;
-  a passphrase-change operation does not exist in the store API.
+- ~~Runbook/API discrepancy (§E): passphrase change mapped to
+  `save_rekeyed`~~ — resolved: `save_passphrase_changed` now exists as its
+  own operation (see §E); `save_rekeyed` remains epoch rotation only.
 - **Shell limitations (§E):** protected saves are append-only (mid-text
   edits refused honestly); documents larger than the 64 KiB editor draft are
   refused whole; native `.wavefunction` picker smoke not run (TestPlatform

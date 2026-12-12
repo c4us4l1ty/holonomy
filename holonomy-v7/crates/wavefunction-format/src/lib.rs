@@ -1599,6 +1599,142 @@ fn layout(bytes: &[u8]) -> Result<(u64, Vec<(u64, u8)>), FormatError> {
 }
 
 impl Session {
+    /// Change the passphrase: fresh salt, fresh master key, file key
+    /// re-wrapped — and every record re-sealed.
+    ///
+    /// The re-sealing is not optional: each record's AAD binds
+    /// `header_hash`, and the header is changing (new salt, new wrap), so
+    /// records sealed under the old header hash would fail authentication
+    /// under the new header. Holding the master key alone does **not** make
+    /// a header-only rewrite safe.
+    ///
+    /// What is preserved: the file key (so record keys per epoch are
+    /// unchanged), `file_id`, every record's sequence/epoch/type/plaintext,
+    /// and the commit/witness structure — commit payloads are rebuilt over
+    /// the re-sealed covered list with the chain recomputed link by link,
+    /// exactly as `append`/`rekey` build them. Nonces are fresh random per
+    /// re-sealed record (`seal_record` always draws a new one), so no
+    /// `(record_key, nonce)` pair is ever reused across the change.
+    /// History is retained, unlike compaction.
+    ///
+    /// The new bytes are fully re-verified under the new master before the
+    /// session adopts them (text, epoch, commit count, and chain head must
+    /// match the pre-change state accounting for re-sealing); on any
+    /// mismatch the session is left untouched and an error returned, so the
+    /// caller can refuse to publish.
+    pub fn change_passphrase(&mut self, new_passphrase: &[u8]) -> Result<Vec<u8>, FormatError> {
+        let new_salt = random_bytes::<{ size::SALT_LEN }>()?;
+        let new_master = crypto::argon2id_derive(new_passphrase, &new_salt)?;
+        let mut new_header = self.header.clone();
+        new_header.salt = new_salt;
+        new_header.file_key_wrap = wrap_file_key(&new_master, &self.file_key)?;
+
+        let old_header_hash = self.header.hash();
+        let new_header_hash = new_header.hash();
+        let (_, old_header_len) = Header::parse(&self.bytes)?;
+
+        let mut out = new_header.to_bytes();
+        let mut covered: Vec<(u64, u8)> = Vec::new();
+        let mut previous_commit_hash = [0u8; COMMIT_HASH_LEN];
+        let mut cursor = old_header_len;
+        while cursor < self.bytes.len() {
+            let (record, consumed) = Record::parse(&self.bytes[cursor..])?;
+            cursor += consumed;
+            let record_key = self.file_key.derive_record_key(record.epoch)?;
+            let old_aad = build_aad(
+                &self.header.file_id,
+                FORMAT_VERSION,
+                record.seq,
+                record.record_type,
+                record.epoch,
+                record.plain_len,
+                &old_header_hash,
+            );
+            let plain = open_record(&record_key, &record, &old_aad)?;
+            let sealed = if record.record_type == record_type::COMMIT {
+                // Rebuild the payload over the re-sealed covered list and
+                // this link's predecessor, then seal under the new header.
+                let rebuilt = chained_commit_payload(&covered, &previous_commit_hash)?;
+                // The covered-list portion must match the original commit
+                // exactly; the trailing predecessor link legitimately
+                // differs, because it now points at the re-sealed previous
+                // commit — that recomputation is the chain being rebuilt.
+                let covered_len = rebuilt.len().saturating_sub(COMMIT_HASH_LEN);
+                if plain.len() != rebuilt.len() || plain[..covered_len] != rebuilt[..covered_len] {
+                    return Err(FormatError::BadSequence);
+                }
+                let new_aad = build_aad(
+                    &new_header.file_id,
+                    FORMAT_VERSION,
+                    record.seq,
+                    record.record_type,
+                    record.epoch,
+                    rebuilt.len() as u32,
+                    &new_header_hash,
+                );
+                let sealed = seal_record(
+                    &record_key,
+                    record.seq,
+                    record.epoch,
+                    record.record_type,
+                    &new_aad,
+                    &rebuilt,
+                )?;
+                previous_commit_hash = commit_hash(&sealed);
+                sealed
+            } else {
+                let new_aad = build_aad(
+                    &new_header.file_id,
+                    FORMAT_VERSION,
+                    record.seq,
+                    record.record_type,
+                    record.epoch,
+                    plain.len() as u32,
+                    &new_header_hash,
+                );
+                seal_record(
+                    &record_key,
+                    record.seq,
+                    record.epoch,
+                    record.record_type,
+                    &new_aad,
+                    &plain,
+                )?
+            };
+            out.extend_from_slice(&sealed.to_bytes());
+            if record.record_type != record_type::COMMIT {
+                covered.push((record.seq, record.record_type));
+            }
+        }
+
+        // Re-verify the whole output under the new master before adopting
+        // anything: the file key must unwrap, and the scan must reproduce
+        // the pre-change text, epoch, and commit count.
+        let unwrapped = unwrap_file_key(&new_master, &new_header.file_key_wrap)?;
+        if unwrapped.as_bytes() != self.file_key.as_bytes() {
+            return Err(FormatError::BadSequence);
+        }
+        let (_, header_len) = Header::parse(&out)?;
+        let scan = scan_with_key(&new_header, header_len, &self.file_key, &out)?;
+        if let Some(fault) = scan.fault {
+            return Err(fault);
+        }
+        if scan.discarded != 0
+            || scan.scanned.text != self.text
+            || scan.scanned.epoch != self.epoch
+            || scan.scanned.commits != self.commits
+            || scan.scanned.commit_hash != previous_commit_hash
+        {
+            return Err(FormatError::BadSequence);
+        }
+
+        self.header = new_header;
+        self.master = new_master;
+        self.commit_hash = previous_commit_hash;
+        self.bytes = out.clone();
+        Ok(out)
+    }
+
     /// Compact the document with fresh keys, without the passphrase (design §9).
     ///
     /// Compaction mints a **new `file_id` and file key** and re-encrypts the
@@ -2784,6 +2920,42 @@ mod tests {
         let doc = read_document(b"pw", &grown).unwrap();
         assert_eq!(doc.text, "text more");
         assert_eq!(doc.epoch, 1);
+    }
+
+    #[test]
+    fn session_change_passphrase_reseals_and_switches_the_passphrase() {
+        let bytes = write_document(b"old pw", "secret body").unwrap();
+        let mut session = Session::unlock(b"old pw", &bytes).unwrap();
+        // Build history across two epochs first: the change must preserve it.
+        let _ = session.append(" plus more").unwrap();
+        let rekeyed = session.rekey().unwrap();
+        let before = read_document(b"old pw", &rekeyed).unwrap();
+        assert_eq!(before.epoch, 1);
+        assert_eq!(before.commits, 3);
+
+        let changed = session.change_passphrase(b"new pw").unwrap();
+        // Old passphrase fails; new one opens with identical text, epoch,
+        // commit count, and file_id (only salt/wrap/nonces/ciphertexts moved).
+        assert!(read_document(b"old pw", &changed).is_err());
+        let after = read_document(b"new pw", &changed).unwrap();
+        assert_eq!(after.text, "secret body plus more");
+        assert_eq!(after.epoch, 1);
+        assert_eq!(after.commits, 3);
+        assert_eq!(after.header.file_id, before.header.file_id);
+        assert_ne!(after.header.salt, before.header.salt);
+
+        // The session keeps working under the new passphrase.
+        let grown = session.append(" even more").unwrap();
+        assert_eq!(
+            read_document(b"new pw", &grown).unwrap().text,
+            "secret body plus more even more"
+        );
+        // And a second change back also works.
+        let changed_back = session.change_passphrase(b"old pw").unwrap();
+        assert_eq!(
+            read_document(b"old pw", &changed_back).unwrap().text,
+            "secret body plus more even more"
+        );
     }
 
     #[test]

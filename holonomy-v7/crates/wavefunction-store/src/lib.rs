@@ -534,6 +534,23 @@ impl Store {
         Ok(())
     }
 
+    /// Change the passphrase and publish (fresh salt; see
+    /// `Session::change_passphrase` for why every record is re-sealed).
+    ///
+    /// An unsaved draft is preserved across the change: only the saved state
+    /// is republished under the new passphrase, and the draft stays dirty
+    /// against it. The session self-verifies its output before this returns
+    /// `Ok`, and success is reported only after the atomic publish completes.
+    pub fn save_passphrase_changed(&mut self, new_passphrase: &[u8]) -> Result<(), StoreError> {
+        let draft = self.draft.clone();
+        let bytes = self.session.change_passphrase(new_passphrase)?;
+        persist::publish_atomically(&self.path, &bytes, self.state)?;
+        self.state = persist::file_state(&self.path)?;
+        self.saved_text = self.session.text().to_string();
+        self.draft = draft;
+        Ok(())
+    }
+
     /// Compact the document into fresh keys and publish it (design §9).
     ///
     /// Compaction rewrites the whole file from the *saved* text, so an unsaved
@@ -997,6 +1014,44 @@ mod tests {
             Ok(_) => panic!("expected TooLarge, got an open document"),
             Err(other) => panic!("expected TooLarge, got {other}"),
         }
+    }
+
+    #[test]
+    fn passphrase_change_switches_the_passphrase_and_keeps_editing() {
+        let scratch = Scratch::new("pwchange");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"old pw", "body").unwrap();
+        store.save_appended(" plus").unwrap();
+        store.save_passphrase_changed(b"new pw").unwrap();
+
+        // Old passphrase is refused; new one opens the same text.
+        assert!(matches!(
+            Store::open(&path, b"old pw"),
+            Err(StoreError::Format(_))
+        ));
+        assert_eq!(Store::open(&path, b"new pw").unwrap().text(), "body plus");
+
+        // The same store keeps appending under the new passphrase.
+        store.save_appended(" more").unwrap();
+        assert_eq!(
+            Store::open(&path, b"new pw").unwrap().text(),
+            "body plus more"
+        );
+    }
+
+    #[test]
+    fn passphrase_change_preserves_an_unsaved_draft() {
+        let scratch = Scratch::new("pwchange-draft");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"old pw", "saved").unwrap();
+        store.set_draft("saved and edited".to_string());
+        assert!(store.is_dirty());
+        store.save_passphrase_changed(b"new pw").unwrap();
+        // The draft was not silently saved or dropped.
+        assert!(store.is_dirty());
+        assert_eq!(store.text(), "saved and edited");
+        assert_eq!(store.saved_text(), "saved");
+        assert_eq!(Store::open(&path, b"new pw").unwrap().text(), "saved");
     }
 
     #[test]
