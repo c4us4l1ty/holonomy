@@ -1173,7 +1173,9 @@ mod tests {
         let text = "abab aaaa 🙂🙂 éé\r\nend abab";
         let chunked = ChunkedSource::from_text(text).unwrap();
 
-        for query in ["ab", "a", "aaaa", "🙂", "🙂🙂", "é", "\r\n", "missing", "end"] {
+        for query in [
+            "ab", "a", "aaaa", "🙂", "🙂🙂", "é", "\r\n", "missing", "end",
+        ] {
             for bound in 0..=text.len() {
                 if !text.is_char_boundary(bound) {
                     continue;
@@ -1199,7 +1201,10 @@ mod tests {
         let pad = "x".repeat(leaf - 2);
         let text = format!("{pad}needle{pad}needle");
         let chunked = ChunkedSource::from_text(&text).unwrap();
-        assert!(chunked.piece_count() > 1, "fixture must span several leaves");
+        assert!(
+            chunked.piece_count() > 1,
+            "fixture must span several leaves"
+        );
 
         let found = chunked
             .find_previous_exact("needle", text.len())
@@ -1212,7 +1217,10 @@ mod tests {
             .expect("the earlier needle is found");
         assert_eq!(earlier, leaf - 2..leaf + 4);
         assert!(
-            chunked.find_previous_exact("needle", earlier.start).unwrap().is_none(),
+            chunked
+                .find_previous_exact("needle", earlier.start)
+                .unwrap()
+                .is_none(),
             "walking back from the first needle finds nothing earlier"
         );
     }
