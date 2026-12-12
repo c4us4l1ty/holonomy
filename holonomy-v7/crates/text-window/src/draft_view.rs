@@ -289,7 +289,10 @@ mod tests {
         let source = format!("{}🙂{}", "a".repeat(4099), "b".repeat(100));
         let chunked = ChunkedSource::from_text(&source).unwrap();
         assert_eq!(DraftView::len_bytes(&chunked), source.len());
-        assert_eq!(DraftView::len_utf16(&chunked), source.encode_utf16().count());
+        assert_eq!(
+            DraftView::len_utf16(&chunked),
+            source.encode_utf16().count()
+        );
         let first = chunked.window(0, MAX_WINDOW_BYTES).unwrap();
         assert!(first.len() <= MAX_WINDOW_BYTES);
         assert!(source.is_char_boundary(first.len()));
