@@ -5,6 +5,7 @@
 //! callback from retaining/copying the borrowed text. The caller must keep
 //! callbacks short and account for every copy it creates.
 
+pub mod chunked_navigation;
 pub mod chunked_source;
 pub mod draft_view;
 pub mod viewport_adapter;
