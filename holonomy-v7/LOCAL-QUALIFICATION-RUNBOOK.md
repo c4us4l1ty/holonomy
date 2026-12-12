@@ -223,7 +223,7 @@ explicit comment saying so. The binary is `wavefunction-kat-report`.
 1. **Pin the draft first.** The design pins `draft-connolly-cfrg-xwing-kem-11` with
    `label = 5c2e2f2f5e5c` and
    `ss = SHA3-256(ss_M ‖ ss_X ‖ ct_X ‖ pk_X ‖ label)`; sizes `pk` 1216 (ML-KEM-768 1184 +
-   X25519 32), `ct` 1120 (1088 + 32), `sk` 2464, `ss` 32 bytes.
+   X25519 32), `ct` 1120 (1088 + 32), `sk` **32** (see the correction in step 3), `ss` 32 bytes.
    Record the exact draft revision, the source of the vectors, and the fetching date.
 2. **Get real vectors** for those sizes from a normative source (the IETF draft's test vectors,
    or a reference implementation's own published KATs). Do **not** type vectors from memory or
@@ -242,6 +242,22 @@ explicit comment saying so. The binary is `wavefunction-kat-report`.
    For AEAD vectors the required field is `ct` (ciphertext **including** the 16-byte tag) and
    the parser additionally requires `key` (32), `nonce` (24), `aad`, `pt`; `ct` must be
    `len(pt) + 16`, and a vector whose lengths disagree is a hard error, not a skip.
+
+   **Correction (2026-12-12, measured):** the `sk` size quoted above is wrong for draft 11.
+   `sk` is a **32-byte seed** (`XWING_SK_LEN`), expanded with `SHAKE256(sk, 96)`; 2464 is the
+   *expanded ML-KEM-768 decapsulation key*, a different object. Add an optional 64-byte
+   `eseed` field too (`XWING_ESEED_LEN`) — without it the `EncapsulateDerand` half of
+   draft §5.4.1 cannot be checked from the fixture alone, and the KAT silently covers only
+   decapsulation. Each real vector should therefore be self-contained:
+   ```
+   kind: xwing
+   draft: 11
+   sk: <32 bytes>
+   pk: <1216 bytes>
+   ct: <1120 bytes>
+   ss: <32 bytes>
+   eseed: <64 bytes>
+   ```
 4. **Expect a harness gap here and close it deliberately.** `Implementation::xwing_decapsulate`
    takes only `ct`: the trait has no secret-key parameter, and `XWingVector` carries only
    `pk`/`ct`/`ss` — no `sk`. So a decapsulation KAT can only work if the backend *value* holds
@@ -279,13 +295,13 @@ explicit comment saying so. The binary is `wavefunction-kat-report`.
    the JSON into `LOCAL-QUALIFICATION.md`.
 7. Record the decision: adopt, or do not adopt, with the reason.
 
-**CI already runs this directory.** The workflow step "Validate .wavefunction KAT fixtures"
-executes the same command over `crates/wavefunction-kat/fixtures` and fails on any fixture that
-does not parse or does not match the fixed sizes (a unit test also panics on an unknown `kind`).
-So your new real vectors must pass shape validation in CI even when the crypto backend is absent —
-that is fine and expected: shape validation is not a crypto result. If you add the backend only
-behind a feature flag, CI keeps reporting `ShapeOnly`, and you must not let CI's green run be
-described as a KAT pass.
+**CI runs the directory twice — shape-only, then for real.** The step "Validate .wavefunction KAT
+fixtures" executes the command without the feature and fails on any fixture that does not parse or
+does not match the fixed sizes. The next step, "Run the real draft-11 X-Wing KAT against the
+backend", re-runs it with `--features xwing-backend`, so a combiner or backend regression fails the
+build. Both are gating. Do not describe the first step's output as a KAT pass; the second one is
+the KAT.
+
 
 ### Acceptance
 

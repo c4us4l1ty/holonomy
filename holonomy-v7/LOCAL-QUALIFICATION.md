@@ -123,7 +123,12 @@ process-kill level only. No power-loss sentence for any filesystem.
   (`XWING_SK_LEN`), preferred option from runbook §4 step 4.
 - Fixtures: `crates/wavefunction-kat/fixtures/xwing-draft-11-{1,2,3}.kat`
   (one vector per file — the existing fixture format is one vector per
-  file, so the runbook's single suggested filename became three).
+  file, so the runbook's single suggested filename became three). Each
+  fixture is **self-contained**: it carries `sk` and `eseed` as fields, so
+  the file alone reproduces the KAT without a hardcoded test constant.
+  `XWingVector::eseed` was added for this (shape-checked at 64 bytes even in
+  CI's feature-less run, so a truncated seed cannot silently disable the
+  encapsulation half).
 - Backend (feature `xwing-backend`, test/qualification only; shipped
   harness links none of this): combiner written from draft §5 text;
   RustCrypto `ml-kem` 0.3.4 (its README states it implements ML-KEM as
@@ -151,6 +156,13 @@ process-kill level only. No power-loss sentence for any filesystem.
   library test `backend_xwing::tests::draft11_vectors_match` additionally
   asserts, per vector: pk derivation from `sk`, decapsulation `Match`,
   and `EncapsulateDerand(pk, eseed)` reproducing `ct`/`ss` exactly.
+- **CI now gates this KAT.** The workflow previously ran only the
+  shape-only step, so the real crypto result existed only in this document
+  and could regress silently. A second step ("Run the real draft-11 X-Wing
+  KAT against the backend", `--features xwing-backend`) now fails the build
+  on any `mismatch`, and the CLI additionally checks `EncapsulateDerand`
+  per vector (`encapsulation: match|mismatch|not_checked`) rather than
+  leaving that to the unit test alone. `not_checked` is not a pass.
 - The existing AEAD KAT (XChaCha20-Poly1305 draft A.3) is unchanged and
   still passes in `wavefunction-crypto` tests; the shipped all-zero AEAD
   fixture still mismatches through the backend by design (shape-only

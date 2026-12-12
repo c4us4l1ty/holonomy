@@ -66,8 +66,27 @@ fn main() {
                         report_error(path, "xwing decapsulation mismatch");
                         failures += 1;
                     }
+                    #[cfg(feature = "xwing-backend")]
+                    let encapsulation = run_encapsulation_outcome(&vector);
+                    #[cfg(not(feature = "xwing-backend"))]
+                    let encapsulation = "shape_ok";
+                    #[cfg(feature = "xwing-backend")]
+                    if encapsulation == "mismatch" {
+                        report_error(path, "xwing EncapsulateDerand mismatch");
+                        failures += 1;
+                    }
+                    // A real vector carries `sk`; it must also carry `eseed`, or the
+                    // encapsulation half of draft §5.4.1 is silently unchecked.
+                    #[cfg(feature = "xwing-backend")]
+                    if encapsulation == "not_checked" && vector.sk.is_some() {
+                        report_error(
+                            path,
+                            "xwing vector has `sk` but no `eseed`, so EncapsulateDerand is unchecked",
+                        );
+                        failures += 1;
+                    }
                     println!(
-                        "{{\"type\":\"vector\",\"file\":\"{}\",\"kind\":\"xwing\",\"draft\":{},\"pinned_draft_ok\":{},\"pk_len\":{},\"ct_len\":{},\"ss_len\":{},\"outcome\":\"{}\"}}",
+                        "{{\"type\":\"vector\",\"file\":\"{}\",\"kind\":\"xwing\",\"draft\":{},\"pinned_draft_ok\":{},\"pk_len\":{},\"ct_len\":{},\"ss_len\":{},\"outcome\":\"{}\",\"encapsulation\":\"{}\"}}",
                         display(path),
                         vector.draft,
                         draft_ok,
@@ -75,6 +94,7 @@ fn main() {
                         vector.ct.len(),
                         vector.ss.len(),
                         outcome,
+                        encapsulation,
                     );
                     if !draft_ok {
                         report_error(path, "draft revision does not match the pinned revision");
@@ -143,6 +163,29 @@ fn run_backend_outcome(vector: &kat::XWingVector) -> &'static str {
     match kat::run_xwing(std::slice::from_ref(vector), Some(&backend)).first() {
         Some(kat::VectorOutcome::Match) => "match",
         _ => "mismatch",
+    }
+}
+
+/// The encapsulation half of draft §5.4.1, which `run_xwing` does not cover: a
+/// `Match` on decapsulation alone would leave `EncapsulateDerand` unexercised in
+/// the CLI path (only the unit test checks it today). A vector without `eseed`
+/// cannot be checked deterministically and reports `not_checked`, which is not a
+/// pass.
+#[cfg(feature = "xwing-backend")]
+fn run_encapsulation_outcome(vector: &kat::XWingVector) -> &'static str {
+    use holonomy_v7_wavefunction_kat::backend_xwing::XWingBackend;
+    let Some(eseed) = &vector.eseed else {
+        return "not_checked";
+    };
+    let eseed: [u8; 64] = match eseed.clone().try_into() {
+        Ok(eseed) => eseed,
+        Err(_) => return "mismatch",
+    };
+    let (ct, ss) = XWingBackend::encapsulate_derand(&vector.pk, &eseed);
+    if ct == vector.ct && ss.to_vec() == vector.ss {
+        "match"
+    } else {
+        "mismatch"
     }
 }
 

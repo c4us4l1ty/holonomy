@@ -214,21 +214,18 @@ mod tests {
     /// The Task C acceptance check: every shipped draft-11 vector must
     /// decapsulate (`Match`) under a backend built from its own `sk`, its
     /// `pk` must equal the backend's expanded encapsulation key, and
-    /// derandomized encapsulation from its `eseed` field must reproduce
-    /// `ct`/`ss`. (The shipped `eseed` values are read from the draft text
-    /// by the qualification run and held in the test constants below.)
-    /// `eseed` values from draft-11 Appendix C, in fixture order.
-    const ESEEDS: [&str; 3] = [
-        "3cb1eea988004b93103cfb0aeefd2a686e01fa4a58e8a3639ca8a1e3f9ae57e235b8cc873c23dc62b8d260169afa2f75ab916a58d974918835d25e6a435085b2",
-        "17cda7cfad765f5623474d368ccca8af0007cd9f5e4c849f167a580b14aabdefaee7eef47cb0fca9767be1fda69419dfb927e9df07348b196691abaeb580b32d",
-        "22a96188d032675c8ac850933c7aff1533b94c834adbb69c6115bad4692d8619f90b0cdf8a7b9c264029ac185b70b83f2801f2f4b3f70c593ea3aeeb613a7f1b",
-    ];
-
+    /// derandomized encapsulation from its own `eseed` field must reproduce
+    /// `ct`/`ss`. Each vector is self-contained: the fixture carries `sk` and
+    /// `eseed`, so the file alone is a reproducible KAT.
     #[test]
     fn draft11_vectors_match() {
         let vectors = shipped_vectors();
         assert_eq!(vectors.len(), 3, "expected the three Appendix C vectors");
-        for (vector, eseed_hex) in vectors.iter().zip(ESEEDS) {
+        for vector in &vectors {
+            let eseed_hex = vector
+                .eseed
+                .as_deref()
+                .expect("real vectors carry eseed for the encapsulation half");
             let sk: [u8; 32] = vector
                 .sk
                 .clone()
@@ -247,8 +244,10 @@ mod tests {
             );
             // Encapsulation side: EncapsulateDerand(pk, eseed) must reproduce
             // the draft's ct and ss exactly (draft §5.4.1).
-            let eseed_bytes = crate::decode_hex(eseed_hex).expect("eseed hex");
-            let eseed: [u8; 64] = eseed_bytes.try_into().unwrap();
+            let eseed: [u8; 64] = eseed_hex
+                .to_vec()
+                .try_into()
+                .expect("shape validation pins eseed at 64 bytes");
             let (ct, ss) = XWingBackend::encapsulate_derand(&vector.pk, &eseed);
             assert_eq!(ct, vector.ct, "derandomized encapsulation ct");
             assert_eq!(ss.to_vec(), vector.ss, "derandomized encapsulation ss");
