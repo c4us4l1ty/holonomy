@@ -101,7 +101,67 @@ process-kill level only. No power-loss sentence for any filesystem.
 
 ## C. X-Wing KAT at draft 11
 
-Not run yet.
+- Pinned revision: `draft-connolly-cfrg-xwing-kem-11` (23 September 2026 text),
+  label `5c2e2f2f5e5c`, `ss = SHA3-256(ss_M ‖ ss_X ‖ ct_X ‖ pk_X ‖ label)`,
+  sizes pk 1216 / ct 1120 / ss 32 (draft §5.1, §5.3, §5.4).
+- Vector source 1: Appendix C of the draft text fetched 2026-12-12 from
+  `https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-11.txt`
+  (3 vectors with seed/sk/pk/eseed/ct/ss).
+- Vector source 2 (cross-check): the datatracker copy of the same draft
+  revision (`datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/11/`),
+  fetched the same day; every `ss`/`sk` value and the pk/ct chunks are
+  present verbatim in both. The extracted values were additionally produced
+  by two independent parses of Appendix C (page-header-stripped re-parse)
+  with identical results — a transcription guard against the page-break
+  headers interleaved in the txt.
+- **`sk` size correction vs the runbook:** the runbook quoted 2464 bytes.
+  Draft-11 §5.1/§5.2 defines the packed decapsulation key as a **32-byte
+  seed** (`sk == seed` in Appendix C), expanded with `SHAKE256(sk, 96)`
+  into ML-KEM `KeyGen_internal` material and the X25519 secret. 2464 is
+  the expanded ML-KEM-768 decapsulation-key size — a different object.
+  The fixture/harness now carry `sk` at the draft's 32 bytes
+  (`XWING_SK_LEN`), preferred option from runbook §4 step 4.
+- Fixtures: `crates/wavefunction-kat/fixtures/xwing-draft-11-{1,2,3}.kat`
+  (one vector per file — the existing fixture format is one vector per
+  file, so the runbook's single suggested filename became three).
+- Backend (feature `xwing-backend`, test/qualification only; shipped
+  harness links none of this): combiner written from draft §5 text;
+  RustCrypto `ml-kem` 0.3.4 (its README states it implements ML-KEM as
+  described in FIPS 203 final), `x25519-dalek` 2.0.1, `sha3` 0.10.x
+  (0.12 removed SHAKE256), `chacha20poly1305` 0.10 for the AEAD trait
+  methods, `getrandom` 0.2 for randomized encapsulation entropy in tests.
+  No `x-wing` crate is used. `Cargo.lock` carries the new entries in this
+  commit; `check_offline.py` passes with them present.
+- Result JSON (`cargo run --release -p holonomy-v7-wavefunction-kat
+  --features xwing-backend --bin wavefunction-kat-report --
+  crates/wavefunction-kat/fixtures --pinned-draft 11`):
+
+  ```json
+  {"type":"vector","file":"crates/wavefunction-kat/fixtures/sample-aead-shapes.kat","kind":"aead","pt_len":100,"ct_len":116,"outcome":"shape_ok"}
+  {"type":"vector","file":"crates/wavefunction-kat/fixtures/sample-shapes.kat","kind":"xwing","draft":11,"pinned_draft_ok":true,"pk_len":1216,"ct_len":1120,"ss_len":32,"outcome":"shape_ok"}
+  {"type":"vector","file":"crates/wavefunction-kat/fixtures/xwing-draft-11-1.kat","kind":"xwing","draft":11,"pinned_draft_ok":true,"pk_len":1216,"ct_len":1120,"ss_len":32,"outcome":"match"}
+  {"type":"vector","file":"crates/wavefunction-kat/fixtures/xwing-draft-11-2.kat","kind":"xwing","draft":11,"pinned_draft_ok":true,"pk_len":1216,"ct_len":1120,"ss_len":32,"outcome":"match"}
+  {"type":"vector","file":"crates/wavefunction-kat/fixtures/xwing-draft-11-3.kat","kind":"xwing","draft":11,"pinned_draft_ok":true,"pk_len":1216,"ct_len":1120,"ss_len":32,"outcome":"match"}
+  {"type":"result","fixtures":5,"checked":5,"failures":0,"backend":"xwing-draft11-rustcrypto"}
+  ```
+
+  The same command without `--features xwing-backend` reports
+  `"outcome":"shape_ok"` for every fixture and `"backend":"none"` —
+  that is CI's mode and must never be described as a KAT pass. The
+  library test `backend_xwing::tests::draft11_vectors_match` additionally
+  asserts, per vector: pk derivation from `sk`, decapsulation `Match`,
+  and `EncapsulateDerand(pk, eseed)` reproducing `ct`/`ss` exactly.
+- The existing AEAD KAT (XChaCha20-Poly1305 draft A.3) is unchanged and
+  still passes in `wavefunction-crypto` tests; the shipped all-zero AEAD
+  fixture still mismatches through the backend by design (shape-only
+  placeholder, pinned by a test so the distinction cannot blur).
+
+Decision: **adopt the draft-11 construction** as the pinned KEM design —
+interoperability at the pinned revision is now proven against a backend
+built from the draft text, not against a crate's own X-Wing type.
+**Do not yet adopt any crate as the production KEM backend**: `ml-kem`
+0.3.4 is pre-1.0 and unaudited, and independent review (Task D) is
+outstanding. The format crates still implement no KEM slot.
 
 ## D. Independent review packet
 

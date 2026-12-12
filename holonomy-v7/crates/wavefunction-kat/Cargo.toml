@@ -6,8 +6,29 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Task C (LOCAL-QUALIFICATION-RUNBOOK.md §4): a test-only X-Wing/AEAD backend
+# behind a feature flag, so the shipped harness crate links no PQ dependency.
+# Enable with `--features xwing-backend`; CI's shape-only runs do not.
+xwing-backend = [
+    "dep:ml-kem",
+    "dep:x25519-dalek",
+    "dep:sha3",
+    "dep:chacha20poly1305",
+    "dep:getrandom",
+]
+
 [dependencies]
 holonomy-v7-wavefunction-size = { path = "../wavefunction-size" }
+# Versions pinned for the Task C backend (see LOCAL-QUALIFICATION.md §C for the
+# FIPS 203 revision each tracks; re-verify before trusting them further):
+# ml-kem 0.3.4 (RustCrypto, tracks FIPS 203), x25519-dalek 2.0.1, sha3 0.12.
+ml-kem = { version = "0.3.4", optional = true, default-features = false, features = ["alloc"] }
+x25519-dalek = { version = "2", optional = true, default-features = false, features = ["static_secrets"] }
+# sha3 0.10.x: 0.12 removed the SHAKE XOF this backend needs (draft §5.2).
+sha3 = { version = "0.10", optional = true, default-features = false }
+chacha20poly1305 = { version = "0.10", optional = true, default-features = false, features = ["alloc"] }
+getrandom = { version = "0.2", optional = true }
 
 [lib]
 path = "src/lib.rs"
