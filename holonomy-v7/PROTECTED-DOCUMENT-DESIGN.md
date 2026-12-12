@@ -206,13 +206,15 @@ The eight questions in the first version of this document have been resolved or 
 | # | Question | Resolution | Remaining work |
 | --- | --- | --- | --- |
 | 1 | Hybrid KEM combiner | **X-Wing**, adopted verbatim (§2) | verdict on audited-vs-pure-Rust impl (§2.1) |
-| 2 | Argon2id parameters | RFC 9106 second-recommended: t=3, p=4, m=64 MiB, 128-bit salt (§4) | same-device latency/RSS measurement |
+| 2 | Argon2id parameters | RFC 9106 second-recommended: t=3, p=4, m=64 MiB, 128-bit salt (§4) | owner-laptop latency/RSS measured 2026-12-12 (`LOCAL-QUALIFICATION.md` §A); measurement on the lowest supported device still owed |
 | 3 | Primary key model | passphrase-first; KEM recipient slots optional, zero in v1 (§3) | confirm zero-recipient v1 is acceptable |
 | 4 | AAD encoding & `file_id` | 84-byte fixed-layout AAD; random 32-byte per-file `file_id` (§5) | layout is now asserted in code (`crates/wavefunction-format` `aad_layout_is_84_bytes_and_offset_correct`); cross-impl KAT still open |
 | 5 | Record-type registry | reject-unknown-types; reserved ranges (§6) | confirm ranges |
 | 6 | Durability claim | software atomicity now; power-loss TBD (§8) | per-filesystem fault-injection |
 | 7 | External monotonic anchor | none in v1; rollback-to-prefix disclosed (§7) | confirm out of scope |
 | 8 | Crate selection & pinning | RustCrypto, Apache-2.0/MIT, but **pre-1.0 + unaudited**; `x-wing` on draft-06 vs current -11 (§2.1) | pin crate+draft, run KAT at matched revision (harness ready: `crates/wavefunction-kat`) |
+
+**Argon2id latency/RSS measured on the owner's laptop (2026-12-12).** Six 15-iteration runs of `crates/wavefunction-crypto/examples/argon2_profile.rs` on an i5-13420H laptop under load (load average 5.6–10.3, `powersave` governor) gave medians of 210–323 ms (p95 ≤ 397 ms) and a direct-binary peak RSS of 67,448–67,540 KiB (≈65.9 MiB, ≈64.5 MiB above a `/bin/true` baseline) — see `LOCAL-QUALIFICATION.md` §A for every run, including the discarded build-contaminated one. The ~10% run-to-run median stability criterion was not met under that load, so the figures are an upper bound for a busy laptop, not a quiet-machine cost. This retires the laptop half of question 2 only: the §4 measurement on the lowest supported Android device and the confined Linux target is still owed, and no parameter was changed.
 
 **Envelope-size measurement is now CI-gated.** `crates/wavefunction-size` computes and asserts the §10 size budgets on every run (non-cryptographic framing accounting; see §10). This closes the "does a 1 KiB note fit in ≤64 KiB / is overhead ≤5%+64 KiB" question at the accounting level. The remaining real-crypto cross-check waits on implementation.
 
