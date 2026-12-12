@@ -22,6 +22,10 @@ ACCESSIBILITY_LIMIT_PREFIX = "x" * (4 * 1024 - 1)
 EDITOR_NAME = "Markdown source editor"
 
 
+def utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
 def descendants(node):
     yield node
     try:
@@ -186,7 +190,7 @@ def main() -> int:
                 subprocess.run(["xdotool", "key", "--clearmodifiers", "End"], check=True)
                 wait_for(
                     lambda: text_selection_state(editor)
-                    == (0, None, len(ACCESSIBILITY_LIMIT_PREFIX)),
+                    == (0, None, utf16_len(ACCESSIBILITY_LIMIT_PREFIX)),
                     5,
                     "caret at the end of the AT-SPI limit fixture",
                 )
@@ -228,7 +232,7 @@ def main() -> int:
 
             subprocess.run(["xdotool", "key", "--clearmodifiers", "End"], check=True)
             wait_for(
-                lambda: text_selection_state(editor) == (0, None, len(EXPECTED_INITIAL_TEXT)),
+                lambda: text_selection_state(editor) == (0, None, utf16_len(EXPECTED_INITIAL_TEXT)),
                 5,
                 "native caret placement at the initial text end",
             )
@@ -240,12 +244,17 @@ def main() -> int:
                 stderr=subprocess.PIPE,
                 text=True,
             )
+            # The shell's marker reports counts and the selection, not the text
+            # itself — deliberately, so an app log never carries document
+            # content. Wait on the UTF-16 length changing, and let the AT-SPI
+            # value checks below be the assertion about the actual characters.
+            updated_utf16 = utf16_len(EXPECTED_UPDATED_TEXT)
             wait_for(
-                lambda: f"HOLONOMY_NATIVE_TEXT={EXPECTED_UPDATED_TEXT}" in log_path.read_text(
+                lambda: f"utf16={updated_utf16} " in log_path.read_text(
                     encoding="utf-8", errors="replace"
                 ),
                 10,
-                "native text edit marker",
+                f"native text edit marker (utf16={updated_utf16})",
             )
             updated_matches = wait_for(
                 lambda: [
@@ -256,7 +265,9 @@ def main() -> int:
                 10,
                 "AT-SPI TextRun value update after native editing",
             )
-            end_offset = len(EXPECTED_UPDATED_TEXT)
+            # AT-SPI text offsets are UTF-16 code units, not code points: the
+            # fixture's 🙂 is one character but two units.
+            end_offset = utf16_len(EXPECTED_UPDATED_TEXT)
             subprocess.run(["xdotool", "key", "--clearmodifiers", "Left"], check=True)
             wait_for(
                 lambda: text_selection_state(editor) == (0, None, end_offset - 1),
