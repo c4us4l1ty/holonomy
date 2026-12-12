@@ -6152,8 +6152,12 @@ fn main() {
         let window = cx
             .open_window(WindowOptions::default(), |_, cx| {
                 cx.new(|cx| {
+                    // The limit fixture is built, not a literal, so it needs to
+                    // outlive the `&str` the other arms produce.
+                    let limit_source;
                     let source = if accessibility_limit_smoke {
-                        "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1)
+                        limit_source = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1);
+                        limit_source.as_str()
                     } else if native_input_smoke {
                         "A🙂e\u{301}Z"
                     } else if file_picker_smoke.as_deref() == Some("import") {
