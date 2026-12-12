@@ -47,9 +47,57 @@ The current vector prototype is an evidence-gathering step, not the final data s
 2. **Bounded edits and history.** The prototype validates UTF-8/UTF-16 ranges and copies only replacement data except for explicit streaming compaction at the piece-budget threshold. Production history must add an explicit undo/composition budget and prove that retained plaintext remains within it. Adjacent references to the same leaf are coalesced.
 3. **Streaming exact search.** The prototype uses KMP across leaves with a prefix table bounded by the 4 KiB query cap and tests a no-match full scan. Backward and wrapping search semantics remain to be designed and tested before integration.
 4. **Sparse line index and viewport virtualization.** The prototype keeps one cumulative line-break entry per piece rather than one `usize` per line. It returns visible line ranges plus caller-selected overscan, capped at 512 descriptors; text for each row still has to be requested in bounded fragments. Long lines must remain segmented and UTF-8/grapheme safe rather than causing one unbounded layout string.
-5. **Thin GPUI adapter.** Not implemented. The adapter must supply render/query windows from the store, retain global selection separately, and keep native text-input/accessibility slices bounded. Instrument bytes requested/materialized by the adapter so tests can prove that painting a viewport does not flatten the document.
+5. **Thin GPUI adapter.** Contract written (below); not implemented. The adapter must supply render/query windows from the store, retain global selection separately, and keep native text-input/accessibility slices bounded. Instrument bytes requested/materialized by the adapter so tests can prove that painting a viewport does not flatten the document.
 
 The prototype does not prove that a vector of pieces meets interactive latency goals. A flat piece vector makes edits and index rebuilds O(number of pieces); measurements must decide whether the first integrated implementation needs a balanced tree immediately.
+
+## §5. The bounded adapter contract
+
+This is what integration must satisfy. It is written against the code that exists on `main` today, and its purpose is to name every place where the shell currently assumes it can hold the whole document.
+
+### What the shell actually asks for today
+
+`MarkdownDraft::as_markdown()` is called 87 times in `gpui-core-check`, but **73 of those are test assertions**. Only **14 production sites** exist, and they are the real contract surface. They fall into five kinds:
+
+| Kind | Sites | What they need | Bounded replacement |
+| --- | --- | --- | --- |
+| Bounded window | `PreviewWindow::from_start`/`ending_at_draft_tail`/`text`, `clamp_selection_to_preview_bytes`, newline-detection | A ≤4 KiB slice at absolute byte offsets, plus char-boundary adjustment at both ends | Already expressible: `ChunkedSource::copy_window` + `is_char_boundary` |
+| Geometry | `native_text_summary`, `text_input_length`, caret/selection bounds | Total UTF-16 length and offsets — counts only, never content | `len_utf16`, `byte_offset_to_utf16`, `utf16_range_to_bytes` |
+| Search | Find next/previous | Exact match over the document | `find_next_exact`, `find_previous_exact` |
+| **Transfer boundary** | `create_protected`, `save_protected`, `sync_protected_draft`, export, import | The whole document as one `String` | **Not eliminable without changing `Store`** (below) |
+| Equality/identity | import-confirmation, dirty comparison | "is the buffer still what it was" | A revision counter, not text comparison |
+
+The last two rows are why this is a contract and not a mechanical swap.
+
+### The four elements
+
+1. **A view accessor with a mandatory bound.** `fn window(&self, byte_range: Range<usize>, limit: usize) -> Result<&str, …>` and `fn nearest_boundary(&self, byte: usize, bias: Bias) -> usize`. No method may return the document as one `&str`. `copy_window` already does the first; `nearest_boundary` generalises the `while !source.is_char_boundary(…)` loops that appear at four call sites today.
+
+2. **Counts without content.** `len_bytes`, `len_utf16`, and offset conversions. These exist.
+
+3. **A revision counter, not text equality.** Today `is_dirty` and the import-confirmation both compare whole strings. The adapter must expose a monotonically increasing revision that changes on every accepted edit, so "unchanged since X" is a counter comparison. This also fixes a latent cost: the import confirmation currently allocates the entire document to answer a boolean.
+
+4. **An explicit, named transfer point.** Creating or saving a protected document hands the whole text to `Store`. The adapter must not pretend otherwise. Two options, and the choice is a product decision, not an implementation detail:
+   - **(a) Bounded-write API.** `Store` gains create/save paths that accept a chunk iterator with a known total length, so a 10 MiB save streams. This is the only option that keeps "no whole-document `String` in edit/search/paint paths" true end to end, and it is a change to the store, not the editor.
+   - **(b) Declare the transfer point.** `Store` keeps its `String` API; the adapter exposes `fn flatten_for_transfer(&self) -> String` whose doc comment says it is the single sanctioned full materialization, callable only on an explicit create/save, and instrumented so a test fails if it is called from a paint or edit path.
+   Option (a) is the honest long-term answer. Option (b) is acceptable **only** with the instrumentation, because without it the constraint becomes an unenforced comment.
+
+### Budgets the adapter must report
+
+Reusing `ViewportFrame`'s existing instrumentation (`requested_source_bytes`, `materialized_bytes`) and extending it to the native-text and accessibility paths:
+
+- every payload handed to GPUI or AccessKit is ≤4 KiB;
+- total bytes materialized for one paint is proportional to viewport plus overscan, not to document length;
+- a paint or edit path performs zero full-document materializations — asserted, not asserted-by-comment;
+- selection and composition are held globally as offsets and never derived by materializing text.
+
+### Sequencing
+
+1. Adapter interface + revision counter against `MarkdownDraft`, with the 14 production call sites converted and the 73 test sites untouched. This is a refactor with no behaviour change and no new capability, and it is the point at which "no whole-document accessor" becomes enforceable.
+2. Then swap the backing store to `ChunkedSource` behind the interface. If the interface is right this step does not touch the shell's logic.
+3. Only then decide option (a) versus (b) for the transfer boundary, because by that point the store change is a separate, measurable PR.
+
+The order matters: doing step 2 first is what produces the 66-site rewrite this contract exists to avoid.
 
 ## Required regression evidence
 
@@ -67,3 +115,4 @@ The prototype does not prove that a vector of pieces meets interactive latency g
 3. PR [#245](https://github.com/c4us4l1ty/holonomy/pull/245) added deterministic differential coverage for short mixed-UTF-8/CR/LF inputs, UTF-16 mapping, search, windows, edits, empty/trailing-newline/long-line cases, and Unicode/CRLF preservation through compaction. Hosted PR check [48729564796](https://github.com/c4us4l1ty/holonomy/actions/runs/48729564796) and post-merge `main` run [48730390316](https://github.com/c4us4l1ty/holonomy/actions/runs/48730390316) passed formatting, compilation, tests, and the existing Linux checks. These tests provide model-correctness evidence, not timing or GPUI-frame evidence. Decide from reviewed measurements—not these tests—whether the flat piece vector is adequate or needs a balanced tree.
 4. **Model-layer viewport adapter implemented; GPUI shell integration still open.** `crates/text-window/src/viewport_adapter.rs` adds a read-only `ViewportAdapter` over `ChunkedSource`. `frame(first_visible_line, visible_lines, overscan_lines)` requests only viewport-plus-overscan line ranges and materialises them as ordered segments, each strictly ≤4 KiB (`CHUNKED_SOURCE_QUERY_BYTES`). A long logical line is split across adjacent, contiguous, byte-range-tagged segments; blank lines survive as empty segments. It records `requested_source_bytes` and `materialized_bytes` per frame so tests assert a viewport read is proportional to viewport size, not document length: unit tests cover an empty source (one empty line), 20 000-byte and multi-byte long-line splitting at UTF-8 boundaries, blank-line preservation, the 512-descriptor budget rejection, multi-leaf line coverage, and a ~10 MiB source whose mid-document viewport asks for ≤ the 42-line byte span. The chunked-source baseline adds a `viewport_frame_copy` timing/allocation probe. Hosted run [48744693362](https://github.com/c4us4l1ty/holonomy/actions/runs/48744693362) passed formatting, `cargo test --locked`, benchmarks, and the existing Linux checks; its first attempt hit the known-flaky GTK `.txt`-selection portal smoke and passed on re-run. This is the model half only: the adapter is **not** wired into the GPUI shell, produces no laid-out/render payloads, and asserts no latency. Shell frame integration, GPUI-frame byte instrumentation, and reviewed timing values remain open.
 5. Close accessibility, scrolled IME, and additional platform gaps as separate evidence slices; do not expand X11/Xvfb claims.
+6. **Implement the §5 adapter interface against `MarkdownDraft` first**, converting the 14 production `as_markdown()` sites and leaving the 73 test sites alone. That refactor adds no capability; it makes "no whole-document accessor" enforceable and turns the eventual `ChunkedSource` swap into a backing-store change rather than a shell rewrite. Deciding option (a) versus (b) at the transfer boundary is a separate PR after it.
