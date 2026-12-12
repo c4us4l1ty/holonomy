@@ -6196,14 +6196,15 @@ fn main() {
                         SAMPLE_MARKDOWN_DRAFT
                     };
                     let mut draft = if native_scroll_smoke {
-                        let mut scroll_source = "line\n".repeat(
-                            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES / 5,
-                        );
-                        scroll_source.push('x');
-                        assert_eq!(
-                            scroll_source.len(),
-                            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
-                        );
+                        // Fill to the cap by construction. The old
+                        // `repeat(cap / 5) + push('x')` only summed to the cap
+                        // while `cap % 5 == 4`; at 10 MiB it is one byte over and
+                        // the app panics at startup, which the smoke reports as a
+                        // window-search timeout.
+                        let scroll_cap = holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES;
+                        let mut scroll_source = "line\n".repeat(scroll_cap / 5);
+                        scroll_source.push_str(&"x".repeat(scroll_cap - scroll_source.len()));
+                        assert_eq!(scroll_source.len(), scroll_cap);
                         MarkdownDraft::from_markdown(&scroll_source)
                     } else {
                         MarkdownDraft::from_markdown(source)
