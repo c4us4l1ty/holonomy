@@ -159,10 +159,27 @@ jobs:
           {
             echo '### `.wavefunction` KAT fixtures (shape validation, no crypto)'
             echo
-            echo 'Validates that every shipped KAT fixture parses and has the byte sizes fixed by the design (X-Wing pk 1216 / ct 1120 / ss 32; XChaCha key 32, nonce 24, ct = pt + 16-byte tag) and matches the pinned X-Wing draft revision. The fixtures are shape-only placeholders; real vectors arrive when a crypto backend is pinned. No cryptography is exercised.'
+            echo 'Validates that every shipped KAT fixture parses and has the byte sizes fixed by the design (X-Wing pk 1216 / ct 1120 / ss 32; XChaCha key 32, nonce 24, ct = pt + 16-byte tag) and matches the pinned X-Wing draft revision. No cryptography is exercised by this step. The real draft-11 X-Wing KAT runs in the next step, with the `xwing-backend` feature enabled.'
             echo
             echo '```jsonl'
             cat target/performance-baseline/wavefunction-kat.jsonl
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run the real draft-11 X-Wing KAT against the backend
+        # This is the gating crypto check. Without it the KAT vectors above are
+        # only shape-validated, so a combiner regression would be invisible.
+        run: |
+          cargo run --locked --quiet -p holonomy-v7-wavefunction-kat --features xwing-backend \
+            --bin wavefunction-kat-report -- \
+            crates/wavefunction-kat/fixtures --pinned-draft 11 \
+            | tee target/performance-baseline/wavefunction-kat-real.jsonl
+          {
+            echo '### `.wavefunction` draft-11 X-Wing KAT (real crypto)'
+            echo
+            echo 'Runs draft-11 Appendix C vectors through the feature-gated backend (`ml-kem` ML-KEM-768, `x25519-dalek`, hand-written draft §5 combiner). This step asserts `match` on key derivation, decapsulation, and `EncapsulateDerand`. It is qualification code, not a production backend selection.'
+            echo
+            echo '```jsonl'
+            cat target/performance-baseline/wavefunction-kat-real.jsonl
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Build Linux GPUI shell executable

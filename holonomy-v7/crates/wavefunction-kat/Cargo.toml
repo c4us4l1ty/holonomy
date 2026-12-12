@@ -22,7 +22,7 @@ xwing-backend = [
 holonomy-v7-wavefunction-size = { path = "../wavefunction-size" }
 # Versions pinned for the Task C backend (see LOCAL-QUALIFICATION.md §C for the
 # FIPS 203 revision each tracks; re-verify before trusting them further):
-# ml-kem 0.3.4 (RustCrypto, tracks FIPS 203), x25519-dalek 2.0.1, sha3 0.12.
+# ml-kem 0.3.4 (RustCrypto, tracks FIPS 203), x25519-dalek 2.0.1, sha3 0.10.
 ml-kem = { version = "0.3.4", optional = true, default-features = false, features = ["alloc"] }
 x25519-dalek = { version = "2", optional = true, default-features = false, features = ["static_secrets"] }
 # sha3 0.10.x: 0.12 removed the SHAKE XOF this backend needs (draft §5.2).

@@ -26,6 +26,8 @@
 //! pk: 00..  (1216 bytes)
 //! ct: 00..  (1120 bytes)
 //! ss: 00..  (32 bytes)
+//! sk: 00..  (32 bytes, optional: packed seed for a decapsulation KAT)
+//! eseed: 00..  (64 bytes, optional: deterministic encapsulation seed)
 //! ```
 
 use holonomy_v7_wavefunction_size as size;
@@ -162,6 +164,8 @@ pub fn encode_hex(bytes: &[u8]) -> String {
 /// the *expanded ML-KEM-768* decapsulation key size, not the packed X-Wing
 /// `sk` the draft defines, and draft-11 §5.1 is authoritative.
 pub const XWING_SK_LEN: usize = 32;
+/// Deterministic encapsulation seed length (draft §5.4.1 `EncapsulateDerand`).
+pub const XWING_ESEED_LEN: usize = 64;
 
 /// A validated X-Wing KAT vector.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -171,6 +175,10 @@ pub struct XWingVector {
     /// Shape-only placeholder fixtures omit it; real vectors include it, and a
     /// decapsulation KAT is impossible without it (see `run_xwing`).
     pub sk: Option<Vec<u8>>,
+    /// Deterministic encapsulation seed (`eseed`, 64 bytes) when the fixture
+    /// carries one. Optional, but without it the `EncapsulateDerand` half of
+    /// draft §5.4.1 cannot be checked from the fixture alone.
+    pub eseed: Option<Vec<u8>>,
     pub pk: Vec<u8>,
     pub ct: Vec<u8>,
     pub ss: Vec<u8>,
@@ -191,12 +199,21 @@ impl XWingVector {
             }
             None => None,
         };
+        let eseed = match fixture.raw("eseed") {
+            Some(_) => {
+                let eseed = fixture.require_hex("eseed")?;
+                check_len("eseed", &eseed, XWING_ESEED_LEN)?;
+                Some(eseed)
+            }
+            None => None,
+        };
         check_len("pk", &pk, size::XWING_CIPHERTEXT_LEN + 96)?; // 1216 = 1120 + 96
         check_len("ct", &ct, size::XWING_CIPHERTEXT_LEN)?;
         check_len("ss", &ss, size::XWING_SHARED_SECRET_LEN)?;
         Ok(Self {
             draft,
             sk,
+            eseed,
             pk,
             ct,
             ss,
@@ -454,6 +471,57 @@ mod tests {
         assert!(seen >= 2, "expected the shipped xwing and aead fixtures");
     }
 
+    /// A real vector is self-contained: `sk` and `eseed` are both present and
+    /// shape-checked even with no backend compiled in, so CI's shape-only run
+    /// still catches a truncated `eseed` (which would silently disable the
+    /// `EncapsulateDerand` half of the KAT).
+    #[test]
+    fn real_vectors_carry_sk_and_eseed_at_the_draft_lengths() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures");
+        let mut real = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.starts_with("xwing-draft-11-") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let vector = XWingVector::from_fixture(&Fixture::parse(&text).unwrap()).unwrap();
+            assert_eq!(
+                vector.sk.as_deref().map(<[u8]>::len),
+                Some(XWING_SK_LEN),
+                "{name}: packed sk must be the draft's {XWING_SK_LEN}-byte seed"
+            );
+            assert_eq!(
+                vector.eseed.as_deref().map(<[u8]>::len),
+                Some(XWING_ESEED_LEN),
+                "{name}: eseed must be {XWING_ESEED_LEN} bytes"
+            );
+            real += 1;
+        }
+        assert_eq!(real, 3, "expected the three real Appendix C vectors");
+    }
+
+    #[test]
+    fn an_eseed_of_the_wrong_length_is_rejected() {
+        let fixture = Fixture::parse(&format!(
+            "kind: xwing\ndraft: 11\npk: {}\nct: {}\nss: {}\neseed: {}\n",
+            "00".repeat(XWING_ENCAPSULATION_KEY_LEN),
+            "00".repeat(size::XWING_CIPHERTEXT_LEN),
+            "00".repeat(XWING_SHARED_SECRET_LEN),
+            "00".repeat(XWING_ESEED_LEN - 1),
+        ))
+        .unwrap();
+        assert_eq!(
+            XWingVector::from_fixture(&fixture).unwrap_err(),
+            KatError::WrongLength {
+                field: "eseed",
+                expected: XWING_ESEED_LEN,
+                actual: XWING_ESEED_LEN - 1,
+            }
+        );
+    }
+
     #[test]
     fn shape_only_when_no_backend() {
         let fixture = Fixture::parse(&format!(
@@ -494,6 +562,7 @@ mod tests {
         let good = XWingVector {
             draft: 11,
             sk: None,
+            eseed: None,
             pk: vec![0; XWING_ENCAPSULATION_KEY_LEN],
             ct: vec![0; size::XWING_CIPHERTEXT_LEN],
             ss: vec![7; 32],
