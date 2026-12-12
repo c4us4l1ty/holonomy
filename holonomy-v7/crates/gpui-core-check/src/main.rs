@@ -7,6 +7,9 @@ use gpui::{
     MouseUpEvent, PathPromptOptions, Pixels, PromptButton, PromptLevel, Render, Role, ScrollHandle,
     StyledText, TextLayout, UTF16Selection, Window, WindowOptions, canvas, div, px, rgb,
 };
+use holonomy_v7_text_window::draft_view::{
+    BoundaryBias, DraftView, contents_equal, flatten_for_transfer,
+};
 use holonomy_v7_text_window::{DraftError, MarkdownDraft};
 use holonomy_v7_wavefunction_store::{Lock, Store, StoreError};
 use std::ffi::OsString;
@@ -24,6 +27,16 @@ const TEXT: u32 = 0xe8ebf2;
 const MUTED: u32 = 0x929bad;
 const ACCENT: u32 = 0x8ac7b4;
 const MAX_NATIVE_TEXT_QUERY_BYTES: usize = 4 * 1024;
+
+/// Longest passphrase the entry field accepts, in bytes.
+///
+/// Two reasons this exists. First, correctness: the passphrase is read through a
+/// single bounded window, so a longer one would be silently truncated. Second,
+/// sanity: the field previously accepted up to the 10 MiB draft limit one
+/// keystroke at a time, and a 10 MiB passphrase is a hazard rather than a
+/// feature. 1 KiB is far past any real passphrase and fits one window with room
+/// to spare (`MAX_PASSPHRASE_BYTES` is asserted `<=` the window size).
+const MAX_PASSPHRASE_BYTES: usize = 1024;
 // Keep half of each preview window as overlap so boundary scrolling stays continuous.
 const PREVIEW_WINDOW_SCROLL_STEP_BYTES: usize = MAX_NATIVE_TEXT_QUERY_BYTES / 2;
 const MAX_MARKDOWN_FILE_BYTES: usize = holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES;
@@ -286,7 +299,7 @@ fn native_text_summary(draft: &MarkdownDraft) -> String {
     format!(
         "bytes={} utf16={} selection={}..{} marked={:?}",
         draft.len_bytes(),
-        draft.as_markdown().encode_utf16().count(),
+        draft.len_utf16(),
         selection.start,
         selection.end,
         draft.marked_range_utf16()
@@ -342,34 +355,27 @@ impl Default for PreviewWindow {
 
 impl PreviewWindow {
     fn from_start(draft: &MarkdownDraft, start_byte: usize) -> Result<Self, DraftError> {
-        let source = draft.as_markdown();
-        if start_byte > source.len() {
+        if start_byte > draft.len_bytes() {
             return Err(DraftError::RangeOutOfBounds);
         }
 
-        let mut start = start_byte;
-        while !source.is_char_boundary(start) {
-            start -= 1;
-        }
+        let start = draft.nearest_boundary(start_byte, BoundaryBias::Backward);
         let limit = start
             .saturating_add(MAX_NATIVE_TEXT_QUERY_BYTES)
-            .min(source.len());
-        let mut end = limit;
-        while !source.is_char_boundary(end) {
-            end -= 1;
-        }
+            .min(draft.len_bytes());
+        let end = draft.nearest_boundary(limit, BoundaryBias::Backward);
         let bytes = start..end;
         let utf16 = draft.byte_offset_to_utf16(start)?..draft.byte_offset_to_utf16(end)?;
         Ok(Self { bytes, utf16 })
     }
 
     fn ending_at_draft_tail(draft: &MarkdownDraft) -> Result<Self, DraftError> {
-        let source = draft.as_markdown();
-        let mut start = source.len().saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
-        while !source.is_char_boundary(start) {
-            start += 1;
-        }
-        Self::from_start(draft, start)
+        let start = draft
+            .len_bytes()
+            .saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
+        // Forward bias: the tail window should start inside the final 4 KiB
+        // rather than reach back past it.
+        Self::from_start(draft, draft.nearest_boundary(start, BoundaryBias::Forward))
     }
 
     fn for_global_range(
@@ -401,10 +407,15 @@ impl PreviewWindow {
         Err(DraftError::ExceedsLimit)
     }
 
-    fn text<'a>(&self, draft: &'a MarkdownDraft) -> &'a str {
+    /// The window's text, copied out of the document rather than borrowed.
+    ///
+    /// The borrow is gone on purpose: under the bounded-adapter contract there
+    /// is no whole-document `&str` to slice. The copy is bounded by the 4 KiB
+    /// query limit, and every caller either needed an owned `String` anyway
+    /// (accessibility, native query results) or reads under 4 KiB.
+    fn text(&self, draft: &MarkdownDraft) -> String {
         draft
-            .as_markdown()
-            .get(self.bytes.clone())
+            .window(self.bytes.start, self.bytes.len())
             .expect("preview window is always UTF-8 aligned")
     }
 
@@ -422,8 +433,8 @@ impl PreviewWindow {
         let local_utf16 =
             (range_utf16.start - self.utf16.start)..(range_utf16.end - self.utf16.start);
         let preview = self.text(draft);
-        let start = local_utf16_offset_to_byte(preview, local_utf16.start, false)?;
-        let end = local_utf16_offset_to_byte(preview, local_utf16.end, true)?;
+        let start = local_utf16_offset_to_byte(&preview, local_utf16.start, false)?;
+        let end = local_utf16_offset_to_byte(&preview, local_utf16.end, true)?;
         Some(start..end)
     }
 
@@ -672,14 +683,17 @@ fn apply_enter_key(
     let mut text_changed = false;
     if check_preview_edit_size(draft, preview_window, selection.clone(), "\n").is_ok() {
         let selected_bytes = draft.utf16_range_to_bytes(selection.clone())?;
-        text_changed = &draft.as_markdown()[selected_bytes] != "\n";
+        text_changed = draft
+            .window(selected_bytes.start, selected_bytes.len())
+            .map_err(|_| DraftError::RangeOutOfBounds)?
+            != "\n";
         draft.replace_utf16_range(selection, "\n")?;
     }
     Ok((true, text_changed))
 }
 
 fn accessibility_preview_value(draft: &MarkdownDraft, preview_window: &PreviewWindow) -> String {
-    preview_window.text(draft).to_owned()
+    preview_window.text(draft)
 }
 
 fn utf16_offset_to_character_index(text: &str, offset: usize) -> Option<usize> {
@@ -730,8 +744,8 @@ fn native_text_for_preview_window_range(
     let local_range = preview_window
         .global_utf16_range_to_local_bytes(draft, bounded_range)
         .ok_or(DraftError::RangeOutOfBounds)?;
-    let text = preview_window
-        .text(draft)
+    let window_text = preview_window.text(draft);
+    let text = window_text
         .get(local_range.clone())
         .ok_or(DraftError::NotCharBoundary)?;
     let actual_range = preview_window.local_byte_range_to_global_utf16(draft, local_range)?;
@@ -1070,22 +1084,18 @@ fn clamp_selection_to_preview_bytes(draft: &mut MarkdownDraft) -> Result<(), Dra
     }
 
     let reversed = draft.selection_reversed();
-    let source = draft.as_markdown();
     let (start, end) = if reversed {
-        let mut end = selection
-            .start
-            .saturating_add(MAX_NATIVE_TEXT_QUERY_BYTES)
-            .min(source.len());
-        while !source.is_char_boundary(end) {
-            end -= 1;
-        }
-        (selection.start, end)
+        let end = (selection.start + MAX_NATIVE_TEXT_QUERY_BYTES).min(draft.len_bytes());
+        (
+            selection.start,
+            draft.nearest_boundary(end, BoundaryBias::Backward),
+        )
     } else {
-        let mut start = selection.end.saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
-        while !source.is_char_boundary(start) {
-            start += 1;
-        }
-        (start, selection.end)
+        let start = selection.end.saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
+        (
+            draft.nearest_boundary(start, BoundaryBias::Forward),
+            selection.end,
+        )
     };
     let utf16 = draft.byte_offset_to_utf16(start)?..draft.byte_offset_to_utf16(end)?;
     draft.set_selection_utf16_oriented(utf16, reversed)
@@ -1369,7 +1379,8 @@ fn begin_import(view: Entity<OfflineShell>, window: &mut Window, app: &mut App) 
                                 async_cx,
                                 |shell, _| {
                                     !shell.draft.is_empty()
-                                        && shell.draft.as_markdown() != imported.as_markdown()
+                                        && !contents_equal(&shell.draft, &imported)
+                                            .expect("both drafts are in-memory and in range")
                                 },
                             ) {
                                 Ok(needs_confirmation) => needs_confirmation,
@@ -1533,7 +1544,9 @@ fn begin_export(view: Entity<OfflineShell>, window: &mut Window, app: &mut App) 
     let receiver = app.prompt_for_new_path(&directory, Some("Untitled.md"));
     let window_handle = window.window_handle();
     view.update(app, |shell, cx| {
-        let source = shell.draft.as_markdown().to_owned();
+        // Sanctioned transfer point: the whole document, once, to hand to the
+        // file. Bounded windows internally; not a paint or edit path.
+        let source = flatten_for_transfer(&shell.draft).expect("draft export is in range");
         shell.file_operation_in_progress = true;
         shell.document_status = "Choose a destination for the .md export.".into();
         cx.notify();
@@ -1777,7 +1790,8 @@ impl OfflineShell {
     /// `is_dirty`/`save_compacted` refusal reflect what the user sees.
     fn sync_protected_draft(&mut self) {
         if let Some(protected) = &mut self.protected {
-            let current = self.draft.as_markdown().to_owned();
+            let current =
+                flatten_for_transfer(&self.draft).expect("draft sync is in range");
             protected.store.set_draft(current);
         }
     }
@@ -1832,7 +1846,10 @@ impl OfflineShell {
     /// surfaced, never overwritten. The lock is taken immediately after
     /// creation and kept with the store.
     fn create_protected(&mut self, path: PathBuf, passphrase: &[u8]) -> String {
-        let text = self.draft.as_markdown().to_owned();
+        // Sanctioned transfer point: a new protected document needs the whole
+        // text. `Store::create_locked` still takes a `String`, so this is the
+        // §5 option (b) shape — named, single, and not reachable from paint.
+        let text = flatten_for_transfer(&self.draft).expect("draft create is in range");
         // One call claims the path and takes the lock: locking separately
         // after creation left a create-create race window (see
         // `Store::create_locked`).
@@ -1854,7 +1871,7 @@ impl OfflineShell {
         let Some(protected) = &mut self.protected else {
             return store_error_status(&StoreError::NoDocument);
         };
-        let current = self.draft.as_markdown().to_owned();
+        let current = flatten_for_transfer(&self.draft).expect("draft save is in range");
         let saved = protected.store.saved_text().to_owned();
         let Some(suffix) = current.strip_prefix(&saved) else {
             protected.store.set_draft(current);
@@ -1938,6 +1955,22 @@ impl OfflineShell {
             }
             _ if key.chars().count() == 1 => {
                 let selection = self.passphrase_input.selection_utf16();
+                let replaced_bytes = self
+                    .passphrase_input
+                    .utf16_range_to_bytes(selection.clone())
+                    .map(|range| range.len())
+                    .unwrap_or(0);
+                let projected =
+                    self.passphrase_input.len_bytes() - replaced_bytes + key.len();
+                if projected > MAX_PASSPHRASE_BYTES {
+                    // Refused, not truncated: silently dropping the tail of a
+                    // passphrase would produce a document nobody can reopen.
+                    self.document_status = format!(
+                        "The passphrase is limited to {MAX_PASSPHRASE_BYTES} bytes. \
+                         Nothing was added."
+                    );
+                    return true;
+                }
                 let _ = self.passphrase_input.replace_utf16_range(selection, key);
                 true
             }
@@ -1949,7 +1982,12 @@ impl OfflineShell {
         let Some(pending) = self.pending_protected.take() else {
             return;
         };
-        let entered = self.passphrase_input.as_markdown().to_owned();
+        // Bounded by `MAX_PASSPHRASE_BYTES`, so this is one window rather than a
+        // whole-document read that merely happens to be small.
+        let entered = self
+            .passphrase_input
+            .window(0, MAX_NATIVE_TEXT_QUERY_BYTES)
+            .expect("the passphrase field is capped below one window");
         self.passphrase_input = MarkdownDraft::new();
         match pending {
             PendingProtected::Open { path } => {
@@ -2194,7 +2232,7 @@ impl EntityInputHandler for OfflineShell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.draft.as_markdown().encode_utf16().count())
+        Some(self.draft.len_utf16())
     }
 
     fn text_input_editable_range(
@@ -2226,7 +2264,13 @@ impl Render for OfflineShell {
             format!(
                 "{}  Passphrase: {}",
                 self.document_status,
-                "●".repeat(self.passphrase_input.as_markdown().chars().count())
+                "●".repeat(
+                    self.passphrase_input
+                        .window(0, MAX_NATIVE_TEXT_QUERY_BYTES)
+                        .expect("the passphrase field is capped below one window")
+                        .chars()
+                        .count(),
+                )
             )
         } else {
             self.document_status.clone()
@@ -3671,6 +3715,50 @@ mod tests {
         });
         assert!(Store::open(&path, b"old pw").is_err());
         assert_eq!(Store::open(&path, b"new1").unwrap().text(), "change body");
+    }
+
+    #[test]
+    fn passphrase_entry_is_capped_so_one_window_always_holds_it() {
+        // The read at submit time is a single bounded window, so the cap must be
+        // provably inside it. Asserted rather than assumed.
+        assert!(
+            MAX_PASSPHRASE_BYTES <= MAX_NATIVE_TEXT_QUERY_BYTES,
+            "a capped passphrase must fit one query window"
+        );
+
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| {
+            test_shell(MarkdownDraft::from_markdown("capped body").unwrap(), cx.focus_handle())
+        });
+        cx.update(|_, app| {
+            view.update(app, |shell, _| {
+                shell.begin_passphrase_prompt(PendingProtected::Create {
+                    path: PathBuf::from("/nonexistent/capped.wavefunction"),
+                });
+                for _ in 0..MAX_PASSPHRASE_BYTES {
+                    assert!(shell.apply_passphrase_key("x"));
+                }
+                assert_eq!(shell.passphrase_input.len_bytes(), MAX_PASSPHRASE_BYTES);
+
+                // One more is refused, and says so instead of silently dropping it.
+                assert!(shell.apply_passphrase_key("y"));
+                assert_eq!(
+                    shell.passphrase_input.len_bytes(),
+                    MAX_PASSPHRASE_BYTES,
+                    "the over-cap keystroke must not be stored"
+                );
+                assert!(
+                    shell.document_status.contains("1024 bytes"),
+                    "the refusal must be visible: {}",
+                    shell.document_status
+                );
+
+                // Deleting frees room again — the cap is on length, not on keystrokes.
+                assert!(shell.apply_passphrase_key("backspace"));
+                assert!(shell.apply_passphrase_key("z"));
+                assert_eq!(shell.passphrase_input.len_bytes(), MAX_PASSPHRASE_BYTES);
+            })
+        });
     }
 
     #[test]

@@ -209,6 +209,33 @@ impl DraftView for ChunkedSource {
     }
 }
 
+/// Whether two views hold identical text, without materialising either.
+///
+/// This is the honest primitive for "is what I am about to load the same as
+/// what is already here". A revision counter cannot answer it: revisions count
+/// edits, so two independently-loaded documents with different text can share a
+/// revision, and two documents with identical text can differ. Length first,
+/// then equal-width windows, so the cost is O(n) allocations of 4 KiB rather
+/// than one allocation of the document.
+pub fn contents_equal(left: &dyn DraftView, right: &dyn DraftView) -> Result<bool, ViewError> {
+    if left.len_bytes() != right.len_bytes() {
+        return Ok(false);
+    }
+    let window = left.max_window_bytes().min(right.max_window_bytes());
+    let mut byte = 0;
+    while byte < left.len_bytes() {
+        let remaining = left.len_bytes() - byte;
+        let limit = window.min(remaining);
+        let a = left.window(byte, limit)?;
+        let b = right.window(byte, limit)?;
+        if a != b {
+            return Ok(false);
+        }
+        byte += a.len().max(1);
+    }
+    Ok(true)
+}
+
 /// Copy the full text through bounded windows.
 ///
 /// This is `LONG-DOCUMENT-DESIGN.md` §5's `flatten_for_transfer`: the single
@@ -335,6 +362,40 @@ mod tests {
                 source.len()
             );
         }
+    }
+
+    #[test]
+    fn contents_equal_is_exact_across_documents_and_piece_tables() {
+        let identical = format!("{}é🙂", "z".repeat(5000));
+        for source in [String::new(), "a".to_string(), identical.clone()] {
+            let draft_a = MarkdownDraft::from_markdown(&source).unwrap();
+            let draft_b = MarkdownDraft::from_markdown(&source).unwrap();
+            let chunked = ChunkedSource::from_text(&source).unwrap();
+            assert!(contents_equal(&draft_a, &draft_b).unwrap());
+            assert!(
+                contents_equal(&draft_a, &chunked).unwrap(),
+                "a draft and its piece-table split are the same text"
+            );
+        }
+
+        let left = MarkdownDraft::from_markdown("alpha").unwrap();
+        let right = MarkdownDraft::from_markdown("alphb").unwrap();
+        assert!(
+            !contents_equal(&left, &right).unwrap(),
+            "same length, last byte differs"
+        );
+        let shorter = MarkdownDraft::from_markdown("alph").unwrap();
+        assert!(!contents_equal(&left, &shorter).unwrap(), "length differs");
+
+        // The difference sits past the first window, so a comparison that only
+        // checked one window would wrongly report equal.
+        let mut long_left = "q".repeat(9000);
+        let mut long_right = long_left.clone();
+        long_left.push('x');
+        long_right.push('y');
+        let long_left = MarkdownDraft::from_markdown(&long_left).unwrap();
+        let long_right = MarkdownDraft::from_markdown(&long_right).unwrap();
+        assert!(!contents_equal(&long_left, &long_right).unwrap());
     }
 
     #[test]

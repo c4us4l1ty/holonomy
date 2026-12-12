@@ -69,9 +69,23 @@ This is what integration must satisfy. It is written against the code that exist
 
 The last two rows are why this is a contract and not a mechanical swap.
 
+**Correction, found while implementing this:** the two equality sites are *not*
+the same problem. The dirty check compares one buffer against its own earlier
+state, which a revision counter answers. The import confirmation compares two
+*different* documents, which a counter cannot answer — two independently loaded
+documents can share a revision number and differ, or differ in revision and be
+identical. That site needed a different primitive: `contents_equal`, which
+compares length and then equal-width bounded windows, so it is O(n) in 4 KiB
+allocations rather than one allocation of the document. Both primitives exist;
+`revision` is for "the same buffer changed", `contents_equal` is for "these are
+two buffers, are they the same text". A single counter would have been silently
+wrong at the import prompt.
+
 ### The four elements
 
-1. **A view accessor with a mandatory bound.** `fn window(&self, byte_range: Range<usize>, limit: usize) -> Result<&str, …>` and `fn nearest_boundary(&self, byte: usize, bias: Bias) -> usize`. No method may return the document as one `&str`. `copy_window` already does the first; `nearest_boundary` generalises the `while !source.is_char_boundary(…)` loops that appear at four call sites today.
+1. **A view accessor with a mandatory bound.** `fn window(&self, start: usize, limit: usize) -> Result<String, …>` and `fn nearest_boundary(&self, byte: usize, bias: BoundaryBias) -> usize`. No method may return the document as one `&str`. `copy_window` already does the first; `nearest_boundary` generalises the `while !source.is_char_boundary(…)` loops that appear at four call sites today.
+
+   The window returns an **owned `String`**, not `&str`, because a piece table cannot lend a contiguous slice across leaves. For `MarkdownDraft` — which holds one `String` — that is a throughput regression against the free `as_markdown()` borrow, paid knowingly in exchange for an interface both backings can satisfy. It is bounded by 4 KiB, not by document length.
 
 2. **Counts without content.** `len_bytes`, `len_utf16`, and offset conversions. These exist.
 
