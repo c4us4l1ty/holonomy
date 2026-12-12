@@ -1097,8 +1097,8 @@ mod tests {
         );
         // Nothing on disk changed, and the old passphrase still opens it.
         assert_eq!(
-            Store::open(&path, b"old pw").map(|s| s.text().to_string()),
-            Ok("someone else".to_string())
+            Store::open(&path, b"old pw").unwrap().text(),
+            "someone else"
         );
         // The store still believes it is on the old passphrase: its saved text is
         // the pre-change text, and reading it back does not need the new one.
