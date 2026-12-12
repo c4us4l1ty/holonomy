@@ -161,6 +161,9 @@ pub fn adjacent_grapheme_boundary(
         for (start, grapheme) in text.grapheme_indices(true) {
             let absolute_end = base + start + grapheme.len();
             if absolute_end > byte_offset {
+                if grapheme.len() > MAX_GRAPHEME_BYTES {
+                    return Err(NavigationError::GraphemeTooLong);
+                }
                 return Ok(absolute_end);
             }
         }
@@ -176,9 +179,12 @@ pub fn adjacent_grapheme_boundary(
     // cluster — those differ whenever a cluster ends exactly at `byte_offset`.
     let (base, text, _) = grapheme_context(source, byte_offset)?;
     let mut best = base;
-    for (start, _) in text.grapheme_indices(true) {
+    for (start, grapheme) in text.grapheme_indices(true) {
         let absolute_start = base + start;
         if absolute_start < byte_offset {
+            if grapheme.len() > MAX_GRAPHEME_BYTES {
+                return Err(NavigationError::GraphemeTooLong);
+            }
             best = absolute_start;
         } else {
             break;
@@ -227,31 +233,28 @@ pub fn expand_to_grapheme_boundaries(
     if range.start > range.end || range.end > source.len_bytes() {
         return Err(NavigationError::RangeOutOfBounds);
     }
-    // The `&str` helper tests both endpoints against *every* cluster and mutates
-    // them as it goes, so a single "which cluster is each endpoint in" lookup is
-    // not equivalent. Expand outward one cluster at a time until both endpoints
-    // are stable, which reaches the same fixed point.
+    // The `&str` helper only moves an endpoint that is **strictly inside** a
+    // cluster (`start < endpoint < cluster_end`). An endpoint that merely sits on
+    // a boundary must not move, which is why "the cluster touching this endpoint"
+    // is the wrong question: at a boundary it touches two.
+    //
+    // One step suffices for each endpoint. Moving it lands it on a boundary, and
+    // a boundary is never strictly inside a cluster, so it cannot move again —
+    // the loop in the reference reaches the same fixed point.
     let mut expanded = range;
-    loop {
-        let mut changed = false;
-        if expanded.start < source.len_bytes() {
-            let cluster = grapheme_range_at(source, expanded.start)?;
-            if cluster.start < expanded.start {
-                expanded.start = cluster.start;
-                changed = true;
-            }
-        }
-        if expanded.end < source.len_bytes() {
-            let cluster = grapheme_range_at(source, expanded.end)?;
-            if cluster.end > expanded.end {
-                expanded.end = cluster.end;
-                changed = true;
-            }
-        }
-        if !changed {
-            return Ok(expanded);
+    if expanded.start < source.len_bytes() {
+        let cluster = grapheme_range_at(source, expanded.start)?;
+        if cluster.start < expanded.start && expanded.start < cluster.end {
+            expanded.start = cluster.start;
         }
     }
+    if expanded.end < source.len_bytes() {
+        let cluster = grapheme_range_at(source, expanded.end)?;
+        if cluster.start < expanded.end && expanded.end < cluster.end {
+            expanded.end = cluster.end;
+        }
+    }
+    Ok(expanded)
 }
 
 /// Start and end byte offsets of the line containing `byte_offset`.
@@ -471,8 +474,11 @@ mod tests {
 
     #[test]
     fn an_over_long_cluster_is_reported_not_mis_measured() {
-        // 300 combining marks on one base character exceeds MAX_GRAPHEME_BYTES.
+        // 300 combining marks on one base character is 601 bytes, well past
+        // MAX_GRAPHEME_BYTES (256) and comfortably inside the 4 KiB window, so
+        // `GraphemeTooLong` cannot be confused with "the window ran out".
         let fixture = format!("a{}", "\u{301}".repeat(300));
+        assert!(fixture.len() > MAX_GRAPHEME_BYTES && fixture.len() < CHUNKED_SOURCE_QUERY_BYTES);
         let chunked = ChunkedSource::from_text(&fixture).unwrap();
         assert_eq!(
             adjacent_grapheme_boundary(&chunked, 0, true),
