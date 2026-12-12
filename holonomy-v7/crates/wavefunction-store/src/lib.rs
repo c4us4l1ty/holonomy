@@ -252,6 +252,11 @@ impl Store {
     ///
     /// Fails if the path already exists: creating a document must never clobber
     /// one, and the caller can [`Store::open`] instead.
+    ///
+    /// **Takes no lock.** A caller that locks afterwards leaves a
+    /// create-create race window spanning the derivation and write; editors
+    /// that hold a lock should use [`Store::create_locked`], which claims the
+    /// path exclusively before any KDF work.
     pub fn create(
         path: impl Into<PathBuf>,
         passphrase: &[u8],
@@ -278,6 +283,103 @@ impl Store {
             saved_text: text.to_string(),
             draft: None,
         })
+    }
+
+    /// Create a new document at `path` and take its exclusive lock in one step.
+    ///
+    /// `Store::create` alone takes no lock, so a caller that locks afterwards
+    /// leaves a window — spanning the whole Argon2id derivation and write —
+    /// in which a second process can also create (both pass the
+    /// must-not-exist check, and the later publish overwrites the earlier) or
+    /// open the half-created path. This method closes that window from the
+    /// caller's side: an exclusively-created placeholder is flocked *before*
+    /// any KDF work, the document then publishes atomically over it, and the
+    /// published path is locked before returning.
+    ///
+    /// Honest limit: publishing replaces the placeholder's inode, so between
+    /// the rename and the final flock a raw `open_locked` racer could still
+    /// slip in — the lock is advisory (see [`Lock`]), and the §8
+    /// expected-state conflict check on save remains the backstop, exactly as
+    /// for [`Store::open_locked`]. What is eliminated is the seconds-wide
+    /// create-versus-create window, which is the defect this method exists for.
+    ///
+    /// Fails with [`StoreError::Conflict`] if the path already exists
+    /// (including a racing creator's placeholder), and with
+    /// [`StoreError::Locked`] if the path is locked by another process. On
+    /// lock failure after publication the created file is left in place and
+    /// unlocked; the caller learns of the failure from the returned error.
+    pub fn create_locked(
+        path: impl Into<PathBuf>,
+        passphrase: &[u8],
+        text: &str,
+    ) -> Result<(Self, Lock), StoreError> {
+        let path = path.into();
+        // Claim the path exclusively first. `create_new` fails if anything —
+        // a document, or a racing creator's placeholder — is already there.
+        let placeholder = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|source| {
+                if source.kind() == std::io::ErrorKind::AlreadyExists {
+                    StoreError::Conflict {
+                        expected: None,
+                        found: persist::file_state(&path).ok().flatten(),
+                    }
+                } else {
+                    StoreError::Io {
+                        path: path.clone(),
+                        source,
+                    }
+                }
+            })?;
+        // Flock the placeholder before paying for Argon2id, so a second creator
+        // observes the claim (its own `create_new` fails) instead of racing
+        // the whole derivation.
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: `placeholder` outlives the call and its fd is valid.
+            let rc = unsafe { libc::flock(placeholder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                let source = std::io::Error::last_os_error();
+                drop(placeholder);
+                let _ = std::fs::remove_file(&path);
+                return Err(if source.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                    StoreError::Locked { path }
+                } else {
+                    StoreError::Io { path, source }
+                });
+            }
+        }
+        // Publish atomically over the placeholder (the placeholder made the
+        // path exist; `expected: None` is publish_atomically's
+        // overwrite-unconditionally mode, safe here because the placeholder
+        // is ours and exclusively claimed).
+        let bytes = format::write_document(passphrase, text)?;
+        if let Err(error) = persist::publish_atomically(&path, &bytes, None) {
+            drop(placeholder);
+            // Remove only a still-empty placeholder; if the rename already
+            // landed (e.g. only the directory sync failed) the path holds a
+            // complete document and must not be deleted on this error path.
+            if std::fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
+                let _ = std::fs::remove_file(&path);
+            }
+            return Err(error.into());
+        }
+        let lock = Lock::try_exclusive(&path)?;
+        let session = format::Session::unlock(passphrase, &bytes)?;
+        let state = persist::file_state(&path)?;
+        Ok((
+            Self {
+                path,
+                session,
+                state,
+                saved_text: text.to_string(),
+                draft: None,
+            },
+            lock,
+        ))
     }
 
     /// Open and authenticate an existing document.
@@ -432,6 +534,23 @@ impl Store {
         Ok(())
     }
 
+    /// Change the passphrase and publish (fresh salt; see
+    /// `Session::change_passphrase` for why every record is re-sealed).
+    ///
+    /// An unsaved draft is preserved across the change: only the saved state
+    /// is republished under the new passphrase, and the draft stays dirty
+    /// against it. The session self-verifies its output before this returns
+    /// `Ok`, and success is reported only after the atomic publish completes.
+    pub fn save_passphrase_changed(&mut self, new_passphrase: &[u8]) -> Result<(), StoreError> {
+        let draft = self.draft.clone();
+        let bytes = self.session.change_passphrase(new_passphrase)?;
+        persist::publish_atomically(&self.path, &bytes, self.state)?;
+        self.state = persist::file_state(&self.path)?;
+        self.saved_text = self.session.text().to_string();
+        self.draft = draft;
+        Ok(())
+    }
+
     /// Compact the document into fresh keys and publish it (design §9).
     ///
     /// Compaction rewrites the whole file from the *saved* text, so an unsaved
@@ -558,6 +677,46 @@ mod tests {
         let opened = Store::open(&path, b"pw").unwrap();
         assert_eq!(opened.text(), "hello disk");
         assert_eq!(opened.commit_hash(), store.commit_hash());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_locked_claims_the_path_and_blocks_a_second_creator() {
+        let scratch = Scratch::new("createlock");
+        let path = scratch.path("note.wavefunction");
+        let (store, lock) = Store::create_locked(&path, b"pw", "first creator").unwrap();
+        assert_eq!(store.text(), "first creator");
+        assert_eq!(lock.path(), path.as_path());
+
+        // A second creator sees the claimed path and is refused without
+        // touching the first document.
+        assert!(matches!(
+            Store::create_locked(&path, b"pw", "second creator"),
+            Err(StoreError::Conflict { expected: None, .. })
+        ));
+        // A second opener is refused by the lock the first creator holds.
+        assert!(matches!(
+            Store::open_locked(&path, b"pw"),
+            Err(StoreError::Locked { .. })
+        ));
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "first creator");
+
+        // Releasing the lock makes the path openable again, still intact.
+        drop(lock);
+        drop(store);
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "first creator");
+    }
+
+    #[test]
+    fn create_locked_refuses_an_existing_path_without_clobbering() {
+        let scratch = Scratch::new("createexists");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "already here").unwrap();
+        assert!(matches!(
+            Store::create_locked(&path, b"pw", "replacement"),
+            Err(StoreError::Conflict { expected: None, .. })
+        ));
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "already here");
     }
 
     #[test]
@@ -855,6 +1014,44 @@ mod tests {
             Ok(_) => panic!("expected TooLarge, got an open document"),
             Err(other) => panic!("expected TooLarge, got {other}"),
         }
+    }
+
+    #[test]
+    fn passphrase_change_switches_the_passphrase_and_keeps_editing() {
+        let scratch = Scratch::new("pwchange");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"old pw", "body").unwrap();
+        store.save_appended(" plus").unwrap();
+        store.save_passphrase_changed(b"new pw").unwrap();
+
+        // Old passphrase is refused; new one opens the same text.
+        assert!(matches!(
+            Store::open(&path, b"old pw"),
+            Err(StoreError::Format(_))
+        ));
+        assert_eq!(Store::open(&path, b"new pw").unwrap().text(), "body plus");
+
+        // The same store keeps appending under the new passphrase.
+        store.save_appended(" more").unwrap();
+        assert_eq!(
+            Store::open(&path, b"new pw").unwrap().text(),
+            "body plus more"
+        );
+    }
+
+    #[test]
+    fn passphrase_change_preserves_an_unsaved_draft() {
+        let scratch = Scratch::new("pwchange-draft");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"old pw", "saved").unwrap();
+        store.set_draft("saved and edited".to_string());
+        assert!(store.is_dirty());
+        store.save_passphrase_changed(b"new pw").unwrap();
+        // The draft was not silently saved or dropped.
+        assert!(store.is_dirty());
+        assert_eq!(store.text(), "saved and edited");
+        assert_eq!(store.saved_text(), "saved");
+        assert_eq!(Store::open(&path, b"new pw").unwrap().text(), "saved");
     }
 
     #[test]

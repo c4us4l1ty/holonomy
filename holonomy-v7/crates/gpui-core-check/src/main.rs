@@ -538,8 +538,14 @@ struct ProtectedDocument {
 /// create entries, `OfflineShell::first_passphrase`); neither is ever rendered
 /// in cleartext or put in the accessibility tree.
 enum PendingProtected {
-    Open { path: PathBuf },
-    Create { path: PathBuf },
+    Open {
+        path: PathBuf,
+    },
+    Create {
+        path: PathBuf,
+    },
+    /// Both entries required (confirm twice), like `Create`.
+    ChangePassphrase,
 }
 
 struct OfflineShell {
@@ -574,6 +580,7 @@ enum DocumentAction {
     ProtectedSave,
     ProtectedCompact,
     ProtectedRekey,
+    ProtectedPassphraseChange,
 }
 
 fn document_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<DocumentAction> {
@@ -586,6 +593,7 @@ fn document_action(key: &str, modifiers: gpui::Modifiers, cx: &App) -> Option<Do
         return match key {
             "o" => Some(DocumentAction::ProtectedOpen),
             "s" => Some(DocumentAction::ProtectedSave),
+            "p" => Some(DocumentAction::ProtectedPassphraseChange),
             _ => None,
         };
     }
@@ -1737,12 +1745,11 @@ impl OfflineShell {
     /// creation and kept with the store.
     fn create_protected(&mut self, path: PathBuf, passphrase: &[u8]) -> String {
         let text = self.draft.as_markdown().to_owned();
-        let store = match Store::create(&path, passphrase, &text) {
-            Ok(store) => store,
-            Err(error) => return store_error_status(&error),
-        };
-        let lock = match Lock::try_exclusive(&path) {
-            Ok(lock) => lock,
+        // One call claims the path and takes the lock: locking separately
+        // after creation left a create-create race window (see
+        // `Store::create_locked`).
+        let (store, lock) = match Store::create_locked(&path, passphrase, &text) {
+            Ok(pair) => pair,
             Err(error) => return store_error_status(&error),
         };
         self.protected = Some(ProtectedDocument { store, _lock: lock });
@@ -1789,11 +1796,21 @@ impl OfflineShell {
         }
     }
 
-    /// Advance the record-key epoch. Note the store has no passphrase-change
-    /// operation: `save_rekeyed` rotates record keys under the same file key
-    /// (the runbook's "passphrase change → save_rekeyed" mapping does not
-    /// match the API and is recorded as a discrepancy in
-    /// `LOCAL-QUALIFICATION.md` §E, not silently implemented).
+    /// Change the passphrase (fresh salt; every record re-sealed under the
+    /// new header by the store). Distinct from epoch rotation below, which
+    /// keeps the same passphrase.
+    fn change_protected_passphrase(&mut self, new_passphrase: &[u8]) -> String {
+        let Some(protected) = &mut self.protected else {
+            return store_error_status(&StoreError::NoDocument);
+        };
+        match protected.store.save_passphrase_changed(new_passphrase) {
+            Ok(()) => "Passphrase changed and saved.".into(),
+            Err(error) => store_error_status(&error),
+        }
+    }
+
+    /// Advance the record-key epoch under the same passphrase (`save_rekeyed`
+    /// rotates record keys only; it is not a passphrase change).
     fn rekey_protected(&mut self) -> String {
         let Some(protected) = &mut self.protected else {
             return store_error_status(&StoreError::NoDocument);
@@ -1852,6 +1869,12 @@ impl OfflineShell {
                 self.document_status = self.open_protected(path, entered.as_bytes());
             }
             PendingProtected::Create { path } => {
+                if entered.is_empty() {
+                    self.pending_protected = Some(PendingProtected::Create { path });
+                    self.document_status =
+                        "The passphrase must not be empty. Nothing was created.".into();
+                    return;
+                }
                 if self.first_passphrase.is_empty() {
                     self.first_passphrase = entered;
                     self.pending_protected = Some(PendingProtected::Create { path });
@@ -1866,6 +1889,29 @@ impl OfflineShell {
                     return;
                 }
                 self.document_status = self.create_protected(path, entered.as_bytes());
+            }
+            PendingProtected::ChangePassphrase => {
+                if entered.is_empty() {
+                    self.pending_protected = Some(PendingProtected::ChangePassphrase);
+                    self.document_status =
+                        "The new passphrase must not be empty. The passphrase is unchanged.".into();
+                    return;
+                }
+                if self.first_passphrase.is_empty() {
+                    self.first_passphrase = entered;
+                    self.pending_protected = Some(PendingProtected::ChangePassphrase);
+                    self.document_status =
+                        "Enter the same new passphrase again to change it.".into();
+                    return;
+                }
+                let first = std::mem::take(&mut self.first_passphrase);
+                if first != entered {
+                    self.document_status =
+                        "The two new passphrases did not match. The passphrase is unchanged."
+                            .into();
+                    return;
+                }
+                self.document_status = self.change_protected_passphrase(entered.as_bytes());
             }
         }
     }
@@ -2415,6 +2461,16 @@ fn document_action_button(
             DocumentAction::Export => begin_export(view.clone(), window, cx),
             DocumentAction::ProtectedOpen => begin_wavefunction_open(view.clone(), window, cx),
             DocumentAction::ProtectedCreate => begin_wavefunction_create(view.clone(), window, cx),
+            DocumentAction::ProtectedPassphraseChange => {
+                view.update(cx, |shell, cx| {
+                    if shell.protected.is_none() {
+                        shell.document_status = store_error_status(&StoreError::NoDocument);
+                    } else {
+                        shell.begin_passphrase_prompt(PendingProtected::ChangePassphrase);
+                    }
+                    cx.notify();
+                });
+            }
             DocumentAction::ProtectedSave
             | DocumentAction::ProtectedCompact
             | DocumentAction::ProtectedRekey => {
@@ -2620,6 +2676,16 @@ fn workspace(
                             DocumentAction::ProtectedRekey,
                             file_operation_in_progress,
                             view.clone(),
+                        ))
+                        .child(div().w(px(8.)))
+                        .child(document_action_button(
+                            "protected-passphrase-change-action",
+                            "Change passphrase",
+                            "Change the protected document passphrase",
+                            "Control+Shift+P Meta+Shift+P",
+                            DocumentAction::ProtectedPassphraseChange,
+                            file_operation_in_progress,
+                            view.clone(),
                         )),
                 )
                 .child(div().h(px(5.)))
@@ -2729,6 +2795,19 @@ fn workspace(
                                                 window,
                                                 cx,
                                             )
+                                        }
+                                        DocumentAction::ProtectedPassphraseChange => {
+                                            keyboard_view.update(cx, |shell, cx| {
+                                                if shell.protected.is_none() {
+                                                    shell.document_status =
+                                                        store_error_status(&StoreError::NoDocument);
+                                                } else {
+                                                    shell.begin_passphrase_prompt(
+                                                        PendingProtected::ChangePassphrase,
+                                                    );
+                                                }
+                                                cx.notify();
+                                            });
                                         }
                                         DocumentAction::ProtectedSave
                                         | DocumentAction::ProtectedCompact
@@ -3441,6 +3520,58 @@ mod tests {
         });
         assert_eq!(status, "Record keys rotated and saved.");
         assert_eq!(Store::open(&path, b"pw").unwrap().text(), "epoch body");
+    }
+
+    #[test]
+    fn passphrase_prompt_change_requires_matching_twice_and_switches() {
+        let directory = TestDirectory::new();
+        let path = directory.path("change-pw.wavefunction");
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| {
+            test_shell(
+                MarkdownDraft::from_markdown("change body").unwrap(),
+                cx.focus_handle(),
+            )
+        });
+        cx.update(|_, app| {
+            view.update(app, |shell, _| {
+                assert_eq!(
+                    shell.create_protected(path.clone(), b"old pw"),
+                    "Created and saved the protected document."
+                );
+                // Mismatched new passphrases: refused, old passphrase intact.
+                shell.begin_passphrase_prompt(PendingProtected::ChangePassphrase);
+                for ch in ["n", "e", "w", "1"] {
+                    assert!(shell.apply_passphrase_key(ch));
+                }
+                assert!(shell.apply_passphrase_key("enter"));
+                for ch in ["n", "e", "w", "2"] {
+                    assert!(shell.apply_passphrase_key(ch));
+                }
+                assert!(shell.apply_passphrase_key("enter"));
+                assert!(
+                    shell
+                        .document_status
+                        .contains("did not match. The passphrase is unchanged")
+                );
+                assert!(Store::open(&path, b"old pw").is_ok());
+
+                // Matching pair: changed, input cleared, new passphrase opens.
+                shell.begin_passphrase_prompt(PendingProtected::ChangePassphrase);
+                for ch in ["n", "e", "w", "1"] {
+                    assert!(shell.apply_passphrase_key(ch));
+                }
+                assert!(shell.apply_passphrase_key("enter"));
+                for ch in ["n", "e", "w", "1"] {
+                    assert!(shell.apply_passphrase_key(ch));
+                }
+                assert!(shell.apply_passphrase_key("enter"));
+                assert_eq!(shell.document_status, "Passphrase changed and saved.");
+                assert!(shell.passphrase_input.is_empty());
+            })
+        });
+        assert!(Store::open(&path, b"old pw").is_err());
+        assert_eq!(Store::open(&path, b"new1").unwrap().text(), "change body");
     }
 
     #[test]
