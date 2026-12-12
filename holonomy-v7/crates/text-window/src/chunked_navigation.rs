@@ -515,8 +515,10 @@ mod tests {
             adjacent_grapheme_boundary(&chunked, 4, true),
             Err(NavigationError::RangeOutOfBounds)
         );
+        // "a🙂b" is 6 bytes with the emoji at 1..5, so 2 sits inside a code point.
+        let with_emoji = ChunkedSource::from_text("a🙂b").unwrap();
         assert_eq!(
-            grapheme_range_at(&chunked, 1),
+            grapheme_range_at(&with_emoji, 2),
             Err(NavigationError::RangeOutOfBounds),
             "an offset inside a code point is not a boundary"
         );
