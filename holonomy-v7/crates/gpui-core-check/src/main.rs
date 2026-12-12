@@ -4225,11 +4225,14 @@ mod tests {
 
     #[test]
     fn preview_window_at_unicode_draft_tail_keeps_the_last_character_and_eof_caret() {
+        // Deliberately the same 64 KiB fixture this test has always used, and
+        // deliberately *not* sized from MAX_MARKDOWN_DRAFT_BYTES. Its subject is
+        // where a 4 KiB window boundary falls inside a multi-byte tail: the
+        // assertion below requires `draft_end - 4096` to land mid-character, so
+        // the fixture's geometry is load-bearing and must not scale with a
+        // constant that has nothing to do with window boundaries.
         let source = format!("{}é", "🙂éx".repeat(9362));
-        assert_eq!(
-            source.len(),
-            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
-        );
+        assert_eq!(source.len(), 64 * 1024, "the fixture geometry is load-bearing");
         let draft = MarkdownDraft::from_markdown(&source).unwrap();
         let draft_end = draft.len_bytes();
         let naive_start = draft_end.saturating_sub(MAX_NATIVE_TEXT_QUERY_BYTES);
@@ -4764,12 +4767,14 @@ mod tests {
     #[test]
     fn continuous_preview_scroll_shifts_overlapping_windows_without_moving_global_selection() {
         let mut app = TestAppContext::single();
-        let mut source = "line\n".repeat(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES / 5);
-        source.push('x');
-        assert_eq!(
-            source.len(),
-            holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
-        );
+        // A document several windows long, sized from the window budget rather
+        // than from the draft cap. This test walks the active window to the tail
+        // one scroll step at a time, re-deriving the window and re-shaping the
+        // preview at each step, so its cost is proportional to document size
+        // while its subject — overlapping window shifts and a preserved global
+        // selection — is not. Sixteen windows is enough to observe the shift,
+        // and it keeps the test at the same cost it had at a 64 KiB cap.
+        let source = "line\n".repeat(MAX_NATIVE_TEXT_QUERY_BYTES / 5 * 16);
         let original_source = source.clone();
         let (view, cx) = app.add_window_view(move |_, cx| {
             let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
@@ -4897,10 +4902,7 @@ mod tests {
         );
 
         let mut reached_tail = false;
-        for _ in 0..(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
-            / PREVIEW_WINDOW_SCROLL_STEP_BYTES
-            + 2)
-        {
+        for _ in 0..(original_source.len() / PREVIEW_WINDOW_SCROLL_STEP_BYTES + 2) {
             let (start, end, max_offset, offset, end_utf16, end_y) = cx.update(|_, app| {
                 let shell = view.read(app);
                 (
@@ -4975,10 +4977,7 @@ mod tests {
         );
 
         let mut returned_to_start = false;
-        for _ in 0..(holonomy_v7_text_window::MAX_MARKDOWN_DRAFT_BYTES
-            / PREVIEW_WINDOW_SCROLL_STEP_BYTES
-            + 2)
-        {
+        for _ in 0..(original_source.len() / PREVIEW_WINDOW_SCROLL_STEP_BYTES + 2) {
             let (start, offset) = cx.update(|_, app| {
                 let shell = view.read(app);
                 (
