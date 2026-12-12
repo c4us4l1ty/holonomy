@@ -190,7 +190,7 @@ def main() -> int:
                 subprocess.run(["xdotool", "key", "--clearmodifiers", "End"], check=True)
                 wait_for(
                     lambda: text_selection_state(editor)
-                    == (0, None, utf16_len(ACCESSIBILITY_LIMIT_PREFIX)),
+                    == (0, None, len(ACCESSIBILITY_LIMIT_PREFIX)),
                     5,
                     "caret at the end of the AT-SPI limit fixture",
                 )
@@ -232,7 +232,7 @@ def main() -> int:
 
             subprocess.run(["xdotool", "key", "--clearmodifiers", "End"], check=True)
             wait_for(
-                lambda: text_selection_state(editor) == (0, None, utf16_len(EXPECTED_INITIAL_TEXT)),
+                lambda: text_selection_state(editor) == (0, None, len(EXPECTED_INITIAL_TEXT)),
                 5,
                 "native caret placement at the initial text end",
             )
@@ -265,9 +265,10 @@ def main() -> int:
                 10,
                 "AT-SPI TextRun value update after native editing",
             )
-            # AT-SPI text offsets are UTF-16 code units, not code points: the
-            # fixture's 🙂 is one character but two units.
-            end_offset = utf16_len(EXPECTED_UPDATED_TEXT)
+            # The shell converts its internal UTF-16 offsets to AccessKit
+            # *character* indices before exposing them, so AT-SPI reports code
+            # points: the fixture's 🙂 counts once here, not twice.
+            end_offset = len(EXPECTED_UPDATED_TEXT)
             subprocess.run(["xdotool", "key", "--clearmodifiers", "Left"], check=True)
             wait_for(
                 lambda: text_selection_state(editor) == (0, None, end_offset - 1),
