@@ -221,6 +221,13 @@ jobs:
       - name: Report isolated Linux frame and syscall audit
         if: success()
         run: python3 scripts/report_shell_smoke.py /tmp/holonomy-smoke.log /tmp/holonomy-smoke.status /tmp/holonomy-network.trace
+      - name: Exercise the Linux AT-SPI accessibility tree in isolated network namespace
+        run: |
+          bash scripts/run_in_network_namespace.sh timeout --signal=TERM 90s \
+            xvfb-run -a -s "-screen 0 1280x900x24" \
+            bash scripts/native_x11_accessibility_smoke.sh \
+            target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check \
+            /tmp/holonomy-native-accessibility.log normal
       - name: Exercise Linux file pickers through xdg-desktop-portal and GTK
         run: |
           set +e
@@ -252,13 +259,6 @@ jobs:
         run: bash scripts/run_in_network_namespace.sh timeout --signal=TERM 45s xvfb-run -a bash scripts/native_x11_scroll_smoke.sh target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check /tmp/holonomy-native-scroll.log
       - name: Verify the seccomp socket guard denies Internet sockets while allowing AF_UNIX
         run: python3 scripts/test_offline_socket_guard.py
-      - name: Exercise the Linux AT-SPI accessibility tree in isolated network namespace
-        run: |
-          bash scripts/run_in_network_namespace.sh timeout --signal=TERM 90s \
-            xvfb-run -a -s "-screen 0 1280x900x24" \
-            bash scripts/native_x11_accessibility_smoke.sh \
-            target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check \
-            /tmp/holonomy-native-accessibility.log normal
       - name: Exercise external IBus XIM preedit, commit, and candidate placement
         run: |
           set +e
