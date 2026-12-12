@@ -2998,6 +2998,26 @@ mod tests {
     }
 
     #[test]
+    fn write_commit_record_matches_the_size_accounting() {
+        // Cross-crate guard: the §10 budget crate models a commit as
+        // `count + entries + witness link`. If the writer ever changes that
+        // layout, this fails rather than letting the budget drift silently.
+        let bytes = write_document(b"pw", "small").unwrap();
+        let records = records_of(&bytes);
+        let commit = records.last().unwrap();
+        let manifest = &records[0];
+        // manifest + one text segment are covered.
+        let expected = size::commit_len(2);
+        assert_eq!(commit.byte_len(), expected);
+        assert_eq!(manifest.plain_len, 0);
+        // And the count field the budget now accounts for is really there.
+        assert_eq!(
+            commit.plain_len as usize,
+            size::COMMIT_COUNT_LEN + 2 * 9 + COMMIT_HASH_LEN
+        );
+    }
+
+    #[test]
     fn aad_binds_header_hash_and_file_id() {
         // Two records with identical field bytes but different header hashes
         // must produce different AAD, hence fail cross-file swaps.

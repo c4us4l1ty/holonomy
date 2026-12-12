@@ -96,8 +96,13 @@ pub const AAD_RESERVED_OFFSET: usize = AAD_HEADER_HASH_OFFSET + SHA256_LEN;
 /// Total AAD length. The offset-after-last-field equals the total.
 pub const AAD_LEN: usize = AAD_RESERVED_OFFSET + 1;
 
-/// Content hash recorded in the manifest per record.
-pub const MANIFEST_ENTRY_LEN: usize = 8 + 1 + 4 + SHA256_LEN; // seq, type, plain_len, hash
+/// Bytes one covered record occupies in a commit payload.
+///
+/// `seq(u64) type(u8)` — 9 bytes. The content hash is *not* repeated per entry:
+/// the records' own AEAD tags authenticate them, and the commit's witness link
+/// covers the commit itself. The earlier model added a per-entry SHA-256, which
+/// over-counted every commit by 32 bytes per covered record.
+pub const MANIFEST_ENTRY_LEN: usize = 8 + 1; // seq, type
 
 /// A record type in the minimal registry (design §6).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,12 +150,18 @@ pub fn record_count_for_payload(payload: usize) -> usize {
     payload.div_ceil(TARGET_RECORD_PLAINTEXT)
 }
 
+/// Bytes of the commit plaintext's leading entry count (`u16`).
+pub const COMMIT_COUNT_LEN: usize = 2;
+
 /// Size of a commit record whose manifest covers `record_count` records.
 ///
-/// The commit payload is the manifest (entry per covered record) plus a
-/// previous-commit hash and the witness link. It is encrypted like any record.
+/// The commit plaintext is a `u16` entry **count**, then one entry per covered
+/// record, then the `previous_commit_hash` witness link (design §7). The count
+/// field was missing from this accounting until it was noticed that every §10
+/// budget was therefore understated by two bytes. It is encrypted like any other
+/// record, so the frame and tag are included.
 pub fn commit_len(record_count: usize) -> usize {
-    let payload = record_count * MANIFEST_ENTRY_LEN + SHA256_LEN + SHA256_LEN;
+    let payload = COMMIT_COUNT_LEN + record_count * MANIFEST_ENTRY_LEN + SHA256_LEN;
     record_len(payload)
 }
 
@@ -357,6 +368,37 @@ mod tests {
             (10 * 1024 * 1024) / TARGET_RECORD_PLAINTEXT
         );
         assert_eq!(record_count_for_payload(10 * 1024 * 1024), 640);
+    }
+
+    #[test]
+    fn commit_length_includes_the_count_field() {
+        // Regression: the accounting omitted the payload's leading `u16` count,
+        // understating every §10 budget by two bytes.
+        let entry = MANIFEST_ENTRY_LEN;
+        assert_eq!(
+            commit_len(1),
+            RECORD_FRAME_LEN + (COMMIT_COUNT_LEN + entry + SHA256_LEN) + AEAD_TAG_LEN
+        );
+        assert_eq!(
+            commit_len(0),
+            RECORD_FRAME_LEN + COMMIT_COUNT_LEN + SHA256_LEN + AEAD_TAG_LEN
+        );
+        // Growth per additional covered record is exactly one entry.
+        assert_eq!(commit_len(9) - commit_len(8), entry);
+    }
+
+    #[test]
+    fn a_save_append_budget_matches_the_implemented_commit_layout() {
+        // The commit record the implementation writes must fit the same bound the
+        // budget assumes, including the count field and the witness link.
+        for payload in [1024usize, 1024 * 1024, 10 * 1024 * 1024] {
+            let records = record_count_for_payload(payload);
+            let appended = record_len(64) + commit_len(records);
+            assert!(
+                appended <= MAX_SAVE_COMMIT_METADATA_BYTES,
+                "payload {payload} would append {appended} bytes"
+            );
+        }
     }
 
     #[test]
