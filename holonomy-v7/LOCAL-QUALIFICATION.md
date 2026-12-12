@@ -292,6 +292,11 @@ the code as measured:
   edits refused honestly); documents larger than the 64 KiB editor draft are
   refused whole; native `.wavefunction` picker smoke not run (TestPlatform
   coverage only); passphrase submission runs Argon2id on the UI thread.
+- **Screen-reader qualification pending:** the AT-SPI smoke now runs in CI
+  (`scripts/native_x11_accessibility_smoke.sh`), but it inspects the
+  accessibility tree and bounded value only. It launches no screen reader and
+  captures no speech, so no announcement or usability claim is made. The Orca
+  procedure is `SCREEN-READER-QUALIFICATION.md`; that gate stays open.
 - **Local build environment:** the GPUI shell built here only against a
   `/tmp` sysroot assembled from downloaded devel RPMs (no root available);
   CI's apt-installed packages remain the build of record.
