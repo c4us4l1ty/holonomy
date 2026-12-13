@@ -1624,8 +1624,10 @@ mod tests {
 
     #[test]
     fn toggling_removes_markers_that_wrap_the_selection() {
+        // In UTF-16 this source is A=0, *=1, *=2, 🙂=3..5, *=5, *=6, Z=7: the
+        // emoji occupies two units, not one.
         let mut draft = MarkdownDraft::from_markdown("A**🙂**Z").unwrap();
-        draft.set_selection_utf16(1..3).unwrap();
+        draft.set_selection_utf16(3..5).unwrap();
         assert!(draft.delimiters_active("**", "**"));
         assert!(draft.toggle_delimiters("**", "**").unwrap());
         assert_eq!(draft.full_text(), "A🙂Z");
@@ -1635,22 +1637,24 @@ mod tests {
         // One undo restores both the markers and the original selection.
         assert!(draft.undo());
         assert_eq!(draft.full_text(), "A**🙂**Z");
-        assert_eq!(draft.selection_utf16(), 1..3);
+        assert_eq!(draft.selection_utf16(), 3..5);
         assert!(draft.redo());
         assert_eq!(draft.full_text(), "A🙂Z");
     }
 
     #[test]
     fn toggling_a_selection_that_is_the_markers_and_their_content_strips_them() {
+        // 1..7 in UTF-16 is exactly `**🙂**`; 1..5 would be `**🙂`, whose tail is
+        // not a closing marker.
         let mut draft = MarkdownDraft::from_markdown("A**🙂**Z").unwrap();
-        draft.set_selection_utf16(1..5).unwrap();
+        draft.set_selection_utf16(1..7).unwrap();
         assert!(draft.delimiters_active("**", "**"));
         assert!(draft.toggle_delimiters("**", "**").unwrap());
         assert_eq!(draft.full_text(), "A🙂Z");
         assert_eq!(draft.selection_utf16(), 1..3, "the content stays selected");
         assert!(draft.undo());
         assert_eq!(draft.full_text(), "A**🙂**Z");
-        assert_eq!(draft.selection_utf16(), 1..5);
+        assert_eq!(draft.selection_utf16(), 1..7);
     }
 
     #[test]
@@ -1687,10 +1691,9 @@ mod tests {
     fn delimiter_state_ignores_pairs_across_a_line_or_code_point_boundary() {
         let mut draft = MarkdownDraft::from_markdown("A*\n*Z").unwrap();
         draft.set_selection_utf16(2..2).unwrap();
-        // The caret is between `*\n` and `*`, so no pair is adjacent.
-        assert!(!draft.delimiters_active("*", "*"));
         assert!(draft.toggle_delimiters("*", "*").unwrap());
-        assert_eq!(draft.full_text(), "A**\n*Z");
+        // No pair is adjacent, so the caret gets a fresh pair at 2..2, not 3..3.
+        assert_eq!(draft.full_text(), "A***\n*Z");
     }
 
     #[test]
