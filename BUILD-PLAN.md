@@ -70,6 +70,20 @@ Export is always an explicit path selection, appends `.md` when the selected nam
 
 This is plain-text interchange for the prototype, not protected `.wavefunction` storage, save-state tracking, recovery, a crash-durability contract, or a claim about every GPUI/OS copy of plaintext. It uses a 64 KiB per-file/draft cap and the file-picker/portal path. The qualification above is limited to the exercised Linux GTK FileChooser portal flow; other portal backends, untested portal failure paths, and network-mounted locations remain unqualified. Confirmed replacement is a user-facing safeguard, not a security boundary.
 
+## Parked source: `arena/dd4aafab-holonomy` (do not merge, do not delete)
+
+A second agent session ran from 4–7 December and stopped at `d581761`. It is **parked by decision on 2026-12-11**, not forgotten and not abandoned. Two things are true about it at once:
+
+- **It cannot be merged or rebased.** Against `main` it is **84 commits ahead and 327 behind**, diverged at `15d394b` (2026-12-06 11:28 UTC). Its `gpui-core-check/src/main.rs` is 1,497 lines where `main` has 6,808; its `text-window/src/lib.rs` is 884 where `main` has 2,102. Porting is rewriting, not merging.
+- **It holds two things `main` does not have**, and one thing that only *looks* like it does:
+  - a native **Wayland text-input-v3** smoke — `scripts/native_wayland_text_input_v3_smoke.sh`, a hand-written 301-line `scripts/wayland_text_input_v3_ime.c`, and two vendored protocol XMLs. It runs headless Sway with a virtual keyboard and asserts preedit, preedit *cancellation*, commit, caret movement, a non-empty candidate rectangle, and grapheme deletion. `main` has **no Wayland smoke at all**. This is the source for the "Wayland text-input-v3 … unqualified" gap above.
+  - an XIM change asking for `C.UTF-8` instead of `C` (`vendor/zed/crates/gpui_linux/src/linux/x11/xim_handler.rs`), because the C locale returns bytes that cannot be decoded as UTF-8. `main` still opens `"C"`. Plus roughly 25 lines of compound-text decoder recovery, which would have to be re-applied where the decoder actually lives now, `vendor/xim-ctext`.
+  - **not** the RTL caret geometry: `pure_rtl_line_x_for_index` and `rtl_caret_position` are already on `main`. Re-adding them from that branch would be a regression, not a port.
+
+**Why it is parked rather than extracted.** Wayland qualification that matters needs a real Wayland session and a person at a keyboard; the branch only ever reached headless Sway. Extracting the smoke spends several PRs of 15–20 minute CI runs to produce a claim the project still could not make, and its own history shows the cost — four commits named "Retry", "Stabilize", "Repeat", and "wait for globals" inside two days. Extraction is a reasonable future choice if Wayland qualification becomes real work; it is 3–4 PRs and the IME client is the only genuinely unrecoverable part, since the protocol XMLs come from upstream `wayland-protocols`.
+
+**Do not delete it** without re-reading this section. The branch is the only copy of that IME client.
+
 ## Current build boundary
 
 `holonomy-v7/` is a new, isolated workspace. It does not change `holonomy-old/`, `holonomy-v5-1-0/`, or `holonomy-v6/`. Block 1's window primitive and the Block 3 `MarkdownDraft` are engineering spikes, not the final secure scroll lease: a Rust callback or GPUI adapter can still copy plaintext, and neither primitive integrates a production editor, encryption, or document storage. The 64 KiB draft cap applies only to its own source buffer; GPUI/OS copies and allocation behavior elsewhere are not covered. No complete v7 application or end-to-end security control is yet proven. The Linux shell binary now rejects ordinary direct launches unless network isolation checks pass; this startup gate is not a product release mechanism and does not qualify Unix-domain IPC or non-Linux platforms.
