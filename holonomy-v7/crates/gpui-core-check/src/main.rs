@@ -2254,7 +2254,8 @@ impl OfflineShell {
                 true
             }
             "end" => {
-                self.search_input.move_selection_to_line_boundary(true, shift);
+                self.search_input
+                    .move_selection_to_line_boundary(true, shift);
                 cx.notify();
                 true
             }
@@ -2931,7 +2932,11 @@ fn search_field_button(
         })
         .px_2()
         .py_1()
-        .bg(rgb(if search_open { ACCENT } else { SURFACE_HIGHLIGHT }))
+        .bg(rgb(if search_open {
+            ACCENT
+        } else {
+            SURFACE_HIGHLIGHT
+        }))
         .border_1()
         .border_color(rgb(LINE))
         .text_color(rgb(TEXT))
@@ -2979,8 +2984,9 @@ fn search_field(
                     let mut block = gpui::accesskit::Node::new(Role::TextRun);
                     block.set_value(query.clone());
                     builder.parent_node().set_children(vec![block.id()]);
-                    builder.parent_node().set_text_selection(
-                        gpui::accesskit::TextSelection {
+                    builder
+                        .parent_node()
+                        .set_text_selection(gpui::accesskit::TextSelection {
                             anchor: gpui::accesskit::TextPosition {
                                 node: block.id(),
                                 character_index: anchor,
@@ -2989,8 +2995,7 @@ fn search_field(
                                 node: block.id(),
                                 character_index: focus,
                             },
-                        },
-                    );
+                        });
                 })
                 .track_focus(&focus_handle)
                 .on_key_down({
@@ -3026,7 +3031,10 @@ fn search_field(
                 .text_color(rgb(TEXT))
                 .text_size(px(12.))
                 .child(if query.is_empty() {
-                    div().text_color(rgb(MUTED)).child("Find…").into_any_element()
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child("Find…")
+                        .into_any_element()
                 } else {
                     div().child(query).into_any_element()
                 }),
@@ -6665,7 +6673,10 @@ mod tests {
             let shell = view.read(app);
             (shell.search_query(), shell.draft.full_text())
         });
-        assert_eq!(query, "cattwo", "typed text lands in the query, not the draft");
+        assert_eq!(
+            query, "cattwo",
+            "typed text lands in the query, not the draft"
+        );
         assert_eq!(document, "one cat two cat", "the document is untouched");
 
         let update = cx
@@ -6730,7 +6741,10 @@ mod tests {
         cx.simulate_keystrokes("e");
         cx.run_until_parked();
         let status = cx.update(|_, app| view.update(app, |shell, _| shell.search_match_status()));
-        assert_eq!(status, format!("At least {SEARCH_MATCH_DISPLAY_LIMIT} matches"));
+        assert_eq!(
+            status,
+            format!("At least {SEARCH_MATCH_DISPLAY_LIMIT} matches")
+        );
     }
 
     #[test]
