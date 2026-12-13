@@ -2278,6 +2278,13 @@ impl Render for OfflineShell {
         let focus_handle = self.focus_handle.clone();
         let preview_scroll_handle = self.preview_scroll_handle.clone();
         let source = accessibility_preview_value(&self.draft, &self.preview_window);
+        // The toolbar's pressed state is computed from the same snapshot the rest
+        // of this render pass reads; `self` is not available inside the element
+        // closures below.
+        let bold_active =
+            format_action_active(&self.draft, &self.preview_window, FormatAction::Bold);
+        let italic_active =
+            format_action_active(&self.draft, &self.preview_window, FormatAction::Italic);
         let global_selection = self.draft.selection_utf16();
         let selection = self
             .preview_window
@@ -2665,11 +2672,9 @@ fn document_action_button(
 fn formatting_toolbar(
     view: Entity<OfflineShell>,
     focus_handle: FocusHandle,
-    draft: &MarkdownDraft,
-    preview_window: &PreviewWindow,
+    bold_active: bool,
+    italic_active: bool,
 ) -> impl IntoElement {
-    let bold_active = format_action_active(draft, preview_window, FormatAction::Bold);
-    let italic_active = format_action_active(draft, preview_window, FormatAction::Italic);
     div()
         .w_full()
         .flex()
@@ -2875,8 +2880,8 @@ fn workspace(
                 .child(formatting_toolbar(
                     view.clone(),
                     focus_handle.clone(),
-                    &self.draft,
-                    &self.preview_window,
+                    bold_active,
+                    italic_active,
                 ))
                 .child(div().h(px(8.)))
                 .child(
@@ -6000,7 +6005,7 @@ mod tests {
 
         // Pressing the same shortcut again removes the markers instead of
         // stacking a second pair, and the toolbar reports the state.
-        let bold_pressed = |cx: &TestAppContext| {
+        let bold_pressed = |cx: &VisualTestContext| {
             let update = cx.accessibility_tree_update()?;
             let (_, node) = update.nodes.iter().find(|(_, node)| {
                 node.role() == Role::Button && node.label() == Some("Bold Markdown source")
