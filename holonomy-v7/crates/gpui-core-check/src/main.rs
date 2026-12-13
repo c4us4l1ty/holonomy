@@ -6615,10 +6615,16 @@ mod tests {
         let forward_update = cx
             .accessibility_tree_update()
             .expect("Find next must update the accessible selection");
+        // Two TextInputs now exist while the field is open, so match on the
+        // editor's label rather than taking the first one -- which would be the
+        // Find field, whose selection is the query's own caret.
         let forward_selection = forward_update
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == Role::TextInput)
+            .find(|(_, node)| {
+                node.role() == Role::TextInput
+                    && node.label() == Some("Markdown source editor")
+            })
             .and_then(|(_, node)| node.text_selection())
             .expect("focused editor must expose the found range");
         assert_eq!(forward_selection.anchor.character_index, 12);
@@ -6639,7 +6645,10 @@ mod tests {
         let backward_selection = backward_update
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == Role::TextInput)
+            .find(|(_, node)| {
+                node.role() == Role::TextInput
+                    && node.label() == Some("Markdown source editor")
+            })
             .and_then(|(_, node)| node.text_selection())
             .expect("TextInput must expose the previous found range");
         assert_eq!(backward_selection.anchor.character_index, 4);
