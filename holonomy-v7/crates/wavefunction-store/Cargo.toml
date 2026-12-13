@@ -9,6 +9,10 @@ publish.workspace = true
 [dependencies]
 holonomy-v7-wavefunction-format = { path = "../wavefunction-format" }
 
+[dev-dependencies]
+# Bench/example-only (protected_bench component ops); not shipped.
+holonomy-v7-wavefunction-crypto = { path = "../wavefunction-crypto" }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

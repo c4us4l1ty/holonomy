@@ -143,6 +143,59 @@ fn main() {
             });
             report(op, text_bytes, &path, &samples);
         }
+        // Component ops for the 2026-12-13 breakdown (corrections pass):
+        // each isolates one ingredient of the composite ops above so the
+        // full-file verification scan can be estimated by subtraction
+        // (open ~= argon + scan; edit ~= seal + layout + scan) instead of
+        // being asserted.
+        "argon" => {
+            let samples = time_each(3, || {
+                std::hint::black_box(
+                    holonomy_v7_wavefunction_crypto::argon2id_derive(PASSPHRASE, &[3u8; 16])
+                        .expect("argon2id"),
+                );
+            });
+            report(op, text_bytes, &path, &samples);
+        }
+        "publish" => {
+            let bytes = std::fs::read(&path).expect("read doc");
+            let dest = path.with_extension("publish-bench");
+            let samples = time_each(5, || {
+                holonomy_v7_wavefunction_format::persist::publish_atomically(&dest, &bytes, None)
+                    .expect("publish_atomically");
+            });
+            let _ = std::fs::remove_file(&dest);
+            report(op, text_bytes, &path, &samples);
+        }
+        "clone" => {
+            let bytes = std::fs::read(&path).expect("read doc");
+            let samples = time_each(20, || {
+                // Black-box the buffer itself, not its length: observing only
+                // `.len()` lets the optimizer elide the copy entirely.
+                std::hint::black_box(bytes.clone());
+            });
+            report(op, text_bytes, &path, &samples);
+        }
+        "seal" => {
+            let file_key =
+                holonomy_v7_wavefunction_crypto::FileKey::from_bytes(&[7u8; 32]).expect("fk");
+            let record_key = file_key.derive_record_key(0).expect("record key");
+            let aad = [0u8; 84]; // size::AAD_LEN, fixed by design §5
+            let start = Instant::now();
+            for _ in 0..200 {
+                std::hint::black_box(
+                    holonomy_v7_wavefunction_format::seal_record(&record_key, 0, 0, 2, &aad, b"x")
+                        .expect("seal_record")
+                        .to_bytes()
+                        .len(),
+                );
+            }
+            let per_seal_ms = start.elapsed().as_secs_f64() * 1_000.0 / 200.0;
+            println!(
+                "RESULT op=seal text_bytes={text_bytes} file_bytes={} n=200 median_ms={per_seal_ms:.4} max_ms={per_seal_ms:.4}",
+                std::fs::metadata(&path).map_or(0, |m| m.len())
+            );
+        }
         other => panic!("unknown op {other}"),
     }
 }

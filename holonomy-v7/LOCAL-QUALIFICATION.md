@@ -278,7 +278,9 @@ release build (`cargo +1.99.1 build --release`), deterministic generated
 text (paragraphs with mixed-width Unicode + CRLF, one 8 KiB unbroken line,
 ASCII end-padding to the exact byte length). Sizes are plaintext text
 bytes; file bytes are the encrypted record stream. `edit` = in-memory
-`Session::append("x")` only (no publish); `save` = `Store::save_appended`
+`Session::append("x")` only (no publish) — the protected-save path's
+in-memory component, **not** a UI keystroke (draft-model edits are
+measured separately in the corrected Reading below); `save` = `Store::save_appended`
 (append + whole-file atomic publish); `compact`/`passphrase` are medians
 of 3 on one open store; `save`/`edit` medians of 5.
 
@@ -326,57 +328,93 @@ File sizes: 65,536 → 65,909 bytes; 1,048,576 → 1,049,939; 10,444,864 →
 | 10,444,864 | save | 58.2 | 77,828 |
 | 10,444,864 | compact | 89.3 | 77,912 |
 
-### Reading
+### Reading (corrected 2026-12-13, same day, after review)
 
-- **Argon2id dominates fixed cost.** Create/open are ~0.5–0.65 s at every
-  size (create pays it twice: write + unlock scan). Passphrase change
-  includes one derivation plus a full decrypt/re-seal pass.
-- **Peak RSS floor is the 64 MiB Argon2 arena.** Even the 64 KiB document
-  peaks at ~67.6 MiB process RSS. At 10 MiB, open/edit/save/compact peak
-  at ~78 MiB (+~10 MiB over the small-doc floor: resident text + resident
-  file bytes). Passphrase change peaks at 108,720 KiB (~106 MiB) at
-  10 MiB: old bytes + new output bytes + verification scan text coexist
-  transiently.
-- **Edit cost is O(file size), from verification, not from transfer.**
-  In-memory append is 0.34 ms at 64 KiB, 4.6 ms at 1 MiB, 41–47 ms at
-  10 MiB (−4 KiB from the cap). `Session::append` ends in
-  `commit_appended`, which re-scans (decrypts and authenticates) the
-  *entire* file after every append. Against the design's provisional
-  ≤8 ms single-edit budget, a 10 MiB append misses by ~5× on this
-  machine; the shell's own draft edit is not the bottleneck, the
-  session's re-verification is. Ordinary save adds whole-file publish
-  (write + fsync + rename): on tmpfs it is lost in that noise
-  (~39 ms), on btrfs it adds ~10–20 ms at 10 MiB (58 ms median).
-- **Compact** re-encrypts from resident text without the per-append scan:
-  56 ms tmpfs / 89 ms btrfs at 10 MiB — cheaper than the scan it replaces
-  would suggest, and the only op whose cost is purely seal+write.
-- **Passphrase change** at 10 MiB: 316 ms median (incl. ~0.2–0.3 s
-  Argon2id) and the highest RSS (above). Acceptable as an explicit,
-  rare user action; unacceptable as a per-save path. It is not one.
+The first version of this section overclaimed in four places. Corrected
+statements, with the additional measurements taken to support them:
+
+- **"Edit" is the protected-save path, not a keystroke.** The `edit` op
+  times in-memory `Session::append` in the format crate. It says nothing
+  directly about editor input latency. Measured separately with the
+  existing draft baseline (`cargo bench -p holonomy-v7-text-window
+  --bench draft_baseline`, 200 iterations after warmup, same machine,
+  release): `single_byte_edit` on `MarkdownDraft` at 10 MiB is
+  **p50 0.183 ms / p95 0.254 ms**, and at 16 KiB p50 0.0013 ms — inside
+  the design's provisional ≤8 ms budget by a wide margin. So ordinary
+  editor input is *not* shown to miss any budget; the 41–47 ms figure
+  belongs to the save path (deferred to explicit save/autosave), and
+  the earlier "misses by ~5×" sentence is withdrawn.
+- **The scan is a measured component estimate, not an isolated proof.**
+  Component ops added to `protected_bench` (same machine, release):
+  Argon2id derive alone 225–264 ms median; `publish_atomically` of the
+  whole file 5.3 ms (tmpfs) / 44.9 ms (btrfs) at 10 MiB; one-byte
+  `seal_record` 0.004 ms; whole-file `Vec` clone 1.05 ms at 10 MiB.
+  `Session::append` (41–47 ms at 10 MiB) is layout walk + 2 seals +
+  `commit_appended`'s full `scan_with_key`. Sealing (~0.01 ms) and
+  cloning (~1 ms, and current code no longer clones in
+  `commit_appended`) cannot explain the remainder, so a whole-file
+  decrypt-and-authenticate scan is the plausible major cost — by
+  subtraction, not by direct isolation. Cross-check by subtraction:
+  `Store::open` (591 ms, single sample) pays Argon2 twice
+  (recover scan, then unlock) plus two scans; (591 − 2×~240)/2 ≈
+  55 ms per scan, the same order as the append remainder. The
+  previously claimed "~5× payoff from incremental verification" is
+  **withdrawn as unestablished**: it assumed the scan is the whole
+  remainder and that incremental verification would cost ~0. Neither
+  is measured. What is established: publish (directly measured) is
+  5 ms tmpfs / 45 ms btrfs at 10 MiB, so `save` ≈ append-path +
+  publish within cross-process noise, and any optimization decision
+  needs the scan isolated (e.g. an instrumented build) first.
+- **RSS is a process-lifetime high-water mark.** Every op process here
+  opens the document first, so the 64 MiB Argon2 arena peak is already
+  in the high-water mark before any later phase runs, and allocator
+  retention means later phases may reuse that heap without raising
+  RSS. Per-op RSS above therefore bounds, but does not attribute,
+  phase memory. In particular the passphrase-change peak (108,720 KiB
+  at 10 MiB) shows the process *reached* that high-water mark during
+  the run; how much of the excess over the ~78 MiB open/edit/save
+  peaks is old+new bytes coexisting vs. arena retention is **not**
+  separated by this experiment. The earlier "removing the copies
+  saves ≤20 MiB" was an arithmetic bound from buffer sizes, not a
+  measurement; a direct comparison (same op with/without the copy) or
+  phase-specific RSS sampling would be needed to claim a saving.
+- **Argon2id dominates fixed cost** (unchanged): create/open ~0.5–0.65 s
+  at every size; create pays it twice (write + unlock), open pays it
+  twice (recover scan + unlock) — see breakdown above. Passphrase
+  change includes one derivation plus a full decrypt/re-seal pass.
+- **Compact** re-encrypts from resident text without the per-append
+  scan: 56 ms tmpfs / 89 ms btrfs at 10 MiB. Its cost is seal-all +
+  publish, both now measured components above.
+- **Passphrase change** at 10 MiB: 316 ms median incl. one Argon2id
+  derivation. Fine as an explicit rare action; not a per-save path
+  (it never was one).
 
 ### Transfer-boundary recommendation (LONG-DOCUMENT-DESIGN §5, option (a) vs (b))
 
-Measured materializations at 10 MiB: session text (~10 MiB) + session
-file bytes (~10 MiB) resident in the store; shell-side
-`flatten_for_transfer` adds one full `String` (~10 MiB) transiently on
-create/save/sync; passphrase change transiently holds old bytes + new
-bytes + scan text (~30 MiB over floor). Removing the flatten/text copies
-(option (a), streaming store input + chunked session text) would save at
-most ~10–20 MiB of a ~78–106 MiB peak that is already dominated by the
-64 MiB Argon2 arena, and ~0 ms of the 41–47 ms edit path, whose cost is
-the verification scan — which (a) does not remove.
+Structural materializations at 10 MiB (by construction, not RSS
+measurement): session text (~10 MiB) + session file bytes (~10 MiB)
+resident in the store; shell-side `flatten_for_transfer` adds one full
+`String` (~10 MiB) transiently on create/save/sync. Whether removing
+them lowers *peak RSS* by that amount is unproven for the high-water
+reasons above; what is proven is that the flatten is one bounded copy
+on an explicit transfer path, while the measured save-path costs are
+the Argon2 derivations, the per-append scan (estimated, above), and
+whole-file publish (measured: 5 ms tmpfs / 45 ms btrfs at 10 MiB).
 
-**Recommendation: do not do Part B (option (a)) now.** The measured
-bottleneck is `commit_appended`'s whole-file re-scan per append, which
-is a cheaper, correctness-contained fix (verify only the appended
-records incrementally; keep the full scan on open/recovery) with a
-~5× edit-latency payoff at 10 MiB. Revisit (a) only if the draft cap
-rises well past 10 MiB — at which point the scan cost, not the copy,
-is what must be fixed first anyway. Option (b) (declared
-`flatten_for_transfer` + `transfer_boundary_tests` guard) remains the
-right boundary at this scale.
+**Recommendation: keep Part B parked.** The deferral no longer rests
+on a quantified "~5×" or "~20 MiB saved" claim — those are withdrawn.
+It rests on: (1) UI draft edits measure 0.18 ms p50 at 10 MiB, so no
+interactive-latency problem is demonstrated; (2) the dominant measured
+save costs are Argon2id, publish, and (by subtraction) the append scan,
+none of which option (a) removes; (3) option (a) is a
+correctness-sensitive change to the crypto-adjacent write path
+(design §5 sequencing item 3). Before choosing any optimization, in
+order: isolate the scan cost directly, measure actual UI-path edits
+end-to-end in the shell (draft baseline covers the model op only),
+and only then decide. Option (b) (declared `flatten_for_transfer` +
+`transfer_boundary_tests` guard) stands meanwhile.
 
-### Accessibility 4 KiB limit: intentional bound, preview-window presentation
+### Accessibility 4 KiB limit: intentional bound; boundary typing now tested
 
 `MAX_NATIVE_TEXT_QUERY_BYTES` (4 KiB) in `gpui-core-check` is the native
 text-query bound by design (design §5 budget: every payload handed to
@@ -384,12 +422,22 @@ GPUI/AccessKit ≤4 KiB). The AT-SPI value is `accessibility_preview_value`
 = `preview_window.text(draft)` — the current ≤4 KiB preview window, with
 window-local selection offsets — never the whole document. The limit
 smoke's fixture (4,095 bytes + caret at end) fits exactly one preview
-window, so the AT-SPI value equals the whole fixture and an over-window
-keystroke is refused by the native replacement window checks; that is
-why the script reads like a "4 KiB editor limit". It is not the draft
-cap (10 MiB) and not a defect: the bound is intentional, the smoke's
-phrasing is the artifact. One constant serves both preview size and
-query cap, which is why the two look like one limit.
+window, so the AT-SPI value equals the whole fixture and an
+over-window keystroke is refused by the native replacement window
+checks; that is why the script reads like a "4 KiB editor limit". It
+is not the draft cap (10 MiB).
+
+The earlier "not a defect" dismissal was stronger than the evidence:
+a refusal at the preview-window boundary *could* be a user-visible
+limitation even with a correct bound. A focused test now covers the
+end-to-end behaviour at the keystroke level:
+`typing_across_the_4k_preview_boundary_inserts_and_advances_the_caret`
+(dispatcher keystrokes through the shell at a >8 KiB draft: two inserts
+crossing byte 4096 land at the right global offsets, the global caret
+advances past the boundary, the preview window contains the caret,
+and backspace crosses back). Typing across the boundary works in the
+TestPlatform path; the native AT-SPI smoke remains a window-value
+exercise, and no claim is made here about a real screen reader.
 
 ## Open findings
 
