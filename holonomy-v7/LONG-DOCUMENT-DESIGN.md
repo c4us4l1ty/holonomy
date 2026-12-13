@@ -119,7 +119,15 @@ Reusing `ViewportFrame`'s existing instrumentation (`requested_source_bytes`, `m
 
    **No benchmark is claimed.** Removing the reservation should cut resident cost at rest substantially, but the hosted performance artifacts remain uninspected and unreachable from this sandbox (items 1-2 above), so the numbers are not evidence.
 
-3. Then decide option (a) versus (b) for the transfer boundary, because by that point the store change is a separate, measurable PR.
+3. **Costed, not decided.** With the store now holding one saved copy plus at most one draft, option (a) was examined against the actual format code rather than in the abstract:
+
+   - `Store::text()` returns `&str` borrowed from `format::Session`, which keeps `text: String`. That single copy is structural: `verify_unchanged` compares against `self.state`, but `save_appended` compares the draft to `session.text()`, so the text must be resident to answer "did anything change". It is already the session's own state, not a second materialisation, so (a) would not remove it.
+   - `format::write_document` already walks `split_segments(text)` — bounded segments — and seals one record per segment. The **writer is already streaming over a `&str`**. What (a) changes is the *input*: `write_document(passphrase, text: &str)` becomes a chunk iterator, and `Session`'s internal `String` becomes a `ChunkedSource`.
+   - `Session::append` takes `more: &str` and re-seals; the append path is already incremental where it matters.
+
+   So (a) is a real but contained change: two crate-internal signatures plus the session's backing store, with `Store`'s public API unchanged. It is **not** done here, and the reason is evidential rather than technical — it buys nothing observable that (b) plus the `transfer_boundary_tests` guard does not already buy, and it cannot be justified without the resident-cost numbers that items 1–2 still cannot produce from this sandbox. Doing it blind would be a large correctness-sensitive change to the crypto-adjacent write path in exchange for an unmeasured claim.
+
+   What *was* done, because it needed no measurement: the store stopped holding the document three times. `saved_text: String` was always `session.text().to_string()`, so it was deleted outright rather than narrowed.
 
 The order still matters for the same reason: doing the swap first would have produced the 66-site rewrite this contract exists to avoid, and the 87-site count above shows it was even larger than estimated.
 
