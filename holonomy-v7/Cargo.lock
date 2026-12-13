@@ -2236,6 +2236,7 @@ version = "0.1.0"
 name = "holonomy-v7-wavefunction-store"
 version = "0.1.0"
 dependencies = [
+ "holonomy-v7-wavefunction-crypto",
  "holonomy-v7-wavefunction-format",
  "libc",
 ]

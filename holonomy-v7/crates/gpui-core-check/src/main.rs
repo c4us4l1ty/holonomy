@@ -5216,6 +5216,95 @@ mod tests {
         assert_eq!(deleted.full_text(), without_emoji);
     }
 
+    /// Typing across the 4 KiB preview/native-query boundary must keep working:
+    /// the bound is a window, not a wall. Caret starts one byte before the
+    /// boundary of a >8 KiB draft; two dispatched `q` keystrokes must insert,
+    /// advance the global caret past the boundary, and leave the preview
+    /// window containing the caret. This pins the accessibility smoke's
+    /// over-limit refusal to the *window* (where the refusal is by design)
+    /// rather than to editing in general.
+    #[test]
+    fn typing_across_the_4k_preview_boundary_inserts_and_advances_the_caret() {
+        let mut app = TestAppContext::single();
+        let source = "x".repeat(2 * MAX_NATIVE_TEXT_QUERY_BYTES + 16);
+        let original_len = source.len();
+        let (view, cx) = app.add_window_view(move |_, cx| {
+            let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+            draft
+                .set_selection_utf16(
+                    (MAX_NATIVE_TEXT_QUERY_BYTES - 1)..(MAX_NATIVE_TEXT_QUERY_BYTES - 1),
+                )
+                .unwrap();
+            OfflineShell {
+                draft,
+                focus_handle: cx.focus_handle(),
+                preview_layout: TextLayout::default(),
+                preview_scroll_handle: ScrollHandle::new(),
+                preview_window: PreviewWindow::default(),
+                preview_scroll_state: PreviewScrollState::default(),
+                last_preview_reveal: None,
+                selection_drag_anchor_utf16: None,
+                document_status: "In-memory draft".into(),
+                file_operation_in_progress: false,
+                protected: None,
+                pending_protected: None,
+                passphrase_input: MarkdownDraft::new(),
+                first_passphrase: String::new(),
+                search_input: MarkdownDraft::new(),
+                search_open: false,
+                search_focus_handle: cx.focus_handle(),
+                search_match_count: None,
+            }
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.refresh_preview_window();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("q");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("q");
+        cx.run_until_parked();
+
+        let (len_bytes, caret, window, at_boundary, window_contains_caret) = cx.update(|_, app| {
+            let shell = view.read(app);
+            let text = shell.draft.full_text();
+            (
+                shell.draft.len_bytes(),
+                shell.draft.selection_utf16(),
+                shell.preview_window.clone(),
+                text[MAX_NATIVE_TEXT_QUERY_BYTES - 1..MAX_NATIVE_TEXT_QUERY_BYTES + 1].to_owned(),
+                shell
+                    .preview_window
+                    .contains_global_range(&shell.draft, shell.draft.selection_utf16()),
+            )
+        });
+        assert_eq!(len_bytes, original_len + 2, "both keystrokes must insert");
+        assert_eq!(at_boundary, "qq");
+        assert_eq!(
+            caret,
+            (MAX_NATIVE_TEXT_QUERY_BYTES + 1)..(MAX_NATIVE_TEXT_QUERY_BYTES + 1),
+            "global caret advances past the boundary"
+        );
+        assert!(
+            window_contains_caret,
+            "preview window must contain the caret after crossing"
+        );
+        assert!(window.bytes.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
+
+        // Backspace across the boundary deletes back into the first window.
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        let len_after = cx.update(|_, app| view.read(app).draft.len_bytes());
+        assert_eq!(len_after, original_len + 1);
+    }
+
     #[test]
     fn shell_moves_a_64k_preview_and_keeps_global_accessibility_selection_local() {
         let mut app = TestAppContext::single();
