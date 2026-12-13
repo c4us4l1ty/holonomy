@@ -6003,8 +6003,7 @@ mod tests {
         let bold_pressed = |cx: &TestAppContext| {
             let update = cx.accessibility_tree_update()?;
             let (_, node) = update.nodes.iter().find(|(_, node)| {
-                node.role() == Role::Button
-                    && node.label() == Some("Bold Markdown source")
+                node.role() == Role::Button && node.label() == Some("Bold Markdown source")
             })?;
             node.toggled()
         };

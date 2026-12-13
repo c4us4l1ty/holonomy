@@ -802,14 +802,11 @@ impl MarkdownDraft {
 
         // The selection carries its own markers.
         if selection.len() >= prefix.len() + suffix.len()
-            && self
-                .probe_range_head(&selection, width)
-                .starts_with(prefix)
+            && self.probe_range_head(&selection, width).starts_with(prefix)
             && self.probe_range_tail(&selection, width).ends_with(suffix)
         {
-            let inner = self.window_or_empty(
-                &(selection.start + prefix.len()..selection.end - suffix.len()),
-            );
+            let inner = self
+                .window_or_empty(&(selection.start + prefix.len()..selection.end - suffix.len()));
             if inner.len() != selection.len() - prefix.len() - suffix.len() {
                 return None;
             }
@@ -863,7 +860,9 @@ impl MarkdownDraft {
             return String::new();
         }
         let available = (self.source.len_bytes() - offset).min(width);
-        self.source.copy_window(offset, available).unwrap_or_default()
+        self.source
+            .copy_window(offset, available)
+            .unwrap_or_default()
     }
 
     /// At most `width` bytes from the start of `range`.
