@@ -6023,7 +6023,10 @@ mod tests {
             (draft.full_text(), draft.selection_utf16())
         });
         assert_eq!(source, "A**🙂**Z");
-        assert_eq!(selection, 1..2);
+        // Wrapping moved the selection from `A` to the `A` inside `_A_`; removing
+        // the pair puts it back on `A` at 0..1. The round trip is symmetric, and
+        // asserting the wrapped offset here would have been asserting a bug.
+        assert_eq!(selection, 0..1);
 
         cx.update(|_, app| {
             view.update(app, |shell, cx| {
