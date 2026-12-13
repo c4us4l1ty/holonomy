@@ -2960,6 +2960,9 @@ fn search_field(
 ) -> impl IntoElement {
     let query = query.to_owned();
     let value = query.clone();
+    // The synthetic TextRun closure below takes ownership of the query, so the
+    // visible text gets its own copy rather than borrowing across a move.
+    let visible = query.clone();
     let selection_reversed = selection.start > selection.end;
     let (anchor, focus) = if selection_reversed {
         (selection.end, selection.start)
@@ -3032,13 +3035,13 @@ fn search_field(
                 .border_color(rgb(LINE))
                 .text_color(rgb(TEXT))
                 .text_size(px(12.))
-                .child(if query.is_empty() {
+                .child(if visible.is_empty() {
                     div()
                         .text_color(rgb(MUTED))
                         .child("Find…")
                         .into_any_element()
                 } else {
-                    div().child(query).into_any_element()
+                    div().child(visible).into_any_element()
                 }),
         )
         .child(div().w(px(6.)))
