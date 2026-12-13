@@ -2939,10 +2939,7 @@ fn document_action_button(
 }
 
 /// Opens (or re-focuses) the Find query field.
-fn search_field_button(
-    view: Entity<OfflineShell>,
-    search_open: bool,
-) -> impl IntoElement {
+fn search_field_button(view: Entity<OfflineShell>, search_open: bool) -> impl IntoElement {
     div()
         .id("markdown-search-field-action")
         .role(Role::Button)
