@@ -251,26 +251,22 @@ def main() -> int:
                     "post-input draft snapshot before End navigation",
                 )
                 length, utf16, start, end = map(int, snapshot.groups())
-                if (length, utf16, start, end) == (4096, 4096, 4096, 4096):
-                    outcome = "unchanged"
-                    expected_value = accepted_value
-                elif (length, utf16, start, end) == (4097, 4097, 4097, 4097):
-                    outcome = "inserted"
-                    expected_value = (accepted_value + "z")[-4096:]
-                else:
+                if (length, utf16, start, end) != (4097, 4097, 4097, 4097):
                     raise AssertionError(
-                        f"unexpected draft/caret after native input: "
+                        f"native input did not insert at the window boundary: "
                         f"{length=} {utf16=} {start=} {end=}"
                     )
+                expected_value = (accepted_value + "z")[-4096:]
                 wait_for(
-                    lambda: editor.queryText().getText(0, -1) == expected_value,
+                    lambda: editor.queryText().getText(0, -1) == expected_value
+                    and text_selection_state(editor) == (0, None, 4096),
                     10,
-                    "AT-SPI value matching the observed draft window",
+                    "AT-SPI value and window-local caret matching the draft",
                 )
                 print(
-                    f"::notice title=Native boundary observation::draft={outcome}, "
+                    f"::notice title=Native boundary observation::draft=inserted, "
                     f"bytes={length}, caret={start}..{end}; "
-                    "AT-SPI value matches the bounded window"
+                    "AT-SPI value and local caret match the bounded window"
                 )
                 return 0
 
