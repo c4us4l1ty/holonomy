@@ -6592,7 +6592,19 @@ mod tests {
         });
         cx.run_until_parked();
 
+        // Ctrl+F now opens the query field, seeded from the selection, instead of
+        // jumping straight to the next match. The keyboard then belongs to the
+        // field, so the match is stepped to with Enter -- which is the flow a user
+        // actually gets, and what this test should pin.
         cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        let (open, seeded) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (shell.search_open, shell.search_query())
+        });
+        assert!(open, "Ctrl+F opens the query field");
+        assert_eq!(seeded, "cat", "the selection seeds the query");
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         let (selection, reversed) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
@@ -6612,7 +6624,8 @@ mod tests {
         assert_eq!(forward_selection.anchor.character_index, 12);
         assert_eq!(forward_selection.focus.character_index, 15);
 
-        cx.simulate_keystrokes("ctrl-shift-f");
+        // Shift+Enter in the field walks backwards through the same query.
+        cx.simulate_keystrokes("shift-enter");
         cx.run_until_parked();
         let (selection, reversed) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
