@@ -337,9 +337,99 @@ fn utf8_width(lead: u8) -> usize {
 mod tests {
     use super::*;
     use crate::chunked_source::ChunkedSource;
-    // The reference implementations these are checked against. They stay private
-    // to the crate; the differential tests are what justify that they agree.
-    use crate::{adjacent_grapheme_boundary as str_adjacent, line_bounds as str_line_bounds};
+
+    /// Reference implementations, written directly against `&str`.
+    ///
+    /// These used to delegate to the helpers in `lib.rs`, but those were deleted
+    /// once `MarkdownDraft` moved onto the chunked ones — there is no longer a
+    /// second implementation in the crate to compare against. Re-deriving them
+    /// here from `unicode_segmentation` and `str` primitives is deliberately the
+    /// weaker-but-honest arrangement: the reference is obviously correct by
+    /// inspection, and it cannot drift with the code under test.
+    mod reference {
+        use std::ops::Range;
+        use unicode_segmentation::UnicodeSegmentation;
+
+        pub fn adjacent(text: &str, offset: usize, forward: bool) -> usize {
+            let boundaries = text
+                .grapheme_indices(true)
+                .map(|(start, _)| start)
+                .chain([text.len()]);
+            if forward {
+                boundaries
+                    .filter(|boundary| *boundary > offset)
+                    .min()
+                    .unwrap_or(text.len())
+            } else {
+                boundaries
+                    .filter(|boundary| *boundary < offset)
+                    .max()
+                    .unwrap_or(0)
+            }
+        }
+
+        pub fn deletion_range(text: &str, offset: usize, backward: bool) -> Range<usize> {
+            let mut previous = offset..offset;
+            for (start, grapheme) in text.grapheme_indices(true) {
+                let end = start + grapheme.len();
+                if offset > start && offset < end {
+                    return start..end;
+                }
+                if backward {
+                    if offset < end {
+                        return previous;
+                    }
+                    previous = start..end;
+                } else if offset <= start {
+                    return start..end;
+                }
+            }
+            if backward {
+                previous
+            } else {
+                text.len()..text.len()
+            }
+        }
+
+        pub fn expand(text: &str, range: Range<usize>) -> Range<usize> {
+            let mut expanded = range;
+            for (start, grapheme) in text.grapheme_indices(true) {
+                let end = start + grapheme.len();
+                if expanded.start > start && expanded.start < end {
+                    expanded.start = start;
+                }
+                if expanded.end > start && expanded.end < end {
+                    expanded.end = end;
+                }
+            }
+            expanded
+        }
+
+        pub fn line(text: &str, offset: usize) -> (usize, usize) {
+            let bytes = text.as_bytes();
+            let mut line_start = 0;
+            let mut cursor = 0;
+            while cursor < bytes.len() {
+                if matches!(bytes[cursor], b'\r' | b'\n') {
+                    let break_len =
+                        if bytes[cursor] == b'\r' && bytes.get(cursor + 1) == Some(&b'\n') {
+                            2
+                        } else {
+                            1
+                        };
+                    let break_end = cursor + break_len;
+                    if offset < break_end {
+                        return (line_start, cursor);
+                    }
+                    line_start = break_end;
+                    cursor = break_end;
+                } else {
+                    cursor += 1;
+                }
+            }
+            (line_start, text.len())
+        }
+    }
 
     /// Fixtures chosen so that every interesting shape straddles a 4 KiB leaf
     /// edge at least once: the leaf boundary is where a chunked implementation
@@ -384,7 +474,7 @@ mod tests {
                     if !fixture.is_char_boundary(offset) {
                         continue;
                     }
-                    let expected = str_adjacent(&fixture, offset, forward);
+                    let expected = reference::adjacent(&fixture, offset, forward);
                     let actual = adjacent_grapheme_boundary(&chunked, offset, forward)
                         .unwrap_or_else(|error| panic!("{name} offset {offset}: {error:?}"));
                     assert_eq!(
@@ -405,7 +495,7 @@ mod tests {
                     if !fixture.is_char_boundary(offset) {
                         continue;
                     }
-                    let expected = crate::grapheme_deletion_range(&fixture, offset, backward);
+                    let expected = reference::deletion_range(&fixture, offset, backward);
                     let actual = grapheme_deletion_range(&chunked, offset, backward)
                         .unwrap_or_else(|error| panic!("{name} offset {offset}: {error:?}"));
                     assert_eq!(
@@ -425,7 +515,7 @@ mod tests {
                 if !fixture.is_char_boundary(offset) {
                     continue;
                 }
-                let expected = str_line_bounds(&fixture, offset);
+                let expected = reference::line(&fixture, offset);
                 let (start, end, _) = line_bounds(&chunked, offset)
                     .unwrap_or_else(|error| panic!("{name} offset {offset}: {error:?}"));
                 assert_eq!((start, end), expected, "{name}: offset {offset}");
@@ -466,7 +556,7 @@ mod tests {
             let offsets = expand_offsets(&fixture);
             for (index, start) in offsets.iter().enumerate() {
                 for end in &offsets[index..] {
-                    let expected = crate::expand_to_grapheme_boundaries(&fixture, *start..*end);
+                    let expected = reference::expand(&fixture, *start..*end);
                     let actual = expand_to_grapheme_boundaries(&chunked, *start..*end)
                         .unwrap_or_else(|error| panic!("{name} {start}..{end}: {error:?}"));
                     assert_eq!(actual, expected, "{name}: {start}..{end}");
