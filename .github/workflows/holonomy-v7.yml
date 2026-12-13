@@ -231,6 +231,13 @@ jobs:
             bash scripts/native_x11_accessibility_smoke.sh \
             target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check \
             /tmp/holonomy-native-accessibility.log normal
+      - name: Observe native input at the accessibility window boundary
+        run: |
+          bash scripts/run_in_network_namespace.sh timeout --signal=TERM 90s \
+            xvfb-run -a -s "-screen 0 1280x900x24" \
+            bash scripts/native_x11_accessibility_smoke.sh \
+            target/x86_64-unknown-linux-gnu/debug/holonomy-v7-gpui-core-check \
+            /tmp/holonomy-native-accessibility-limit.log limit
       - name: Exercise Linux file pickers through xdg-desktop-portal and GTK
         run: |
           set +e
