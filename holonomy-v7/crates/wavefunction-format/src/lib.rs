@@ -1432,24 +1432,30 @@ impl Session {
         Ok(())
     }
 
-    /// Append `more` to the document without paying for Argon2id again.
+    /// Append text and return the verified session bytes.
     ///
-    /// Returns the new bytes; the session's saved state advances only when this
-    /// succeeds, so a caller that fails to publish can keep editing and retry.
-    pub fn append(&mut self, more: &str) -> Result<Vec<u8>, FormatError> {
-        let out = self.append_bytes(more)?;
-        self.commit_appended(out)
+    /// On error the original session bytes remain intact. The returned slice
+    /// borrows the session; callers that need ownership may explicitly copy it.
+    pub fn append(&mut self, more: &str) -> Result<&[u8], FormatError> {
+        let mut out = std::mem::take(&mut self.bytes);
+        let original_len = out.len();
+        let result = self
+            .append_bytes(more, &mut out)
+            .and_then(|()| self.commit_appended(&out));
+        if result.is_err() {
+            out.truncate(original_len);
+        }
+        self.bytes = out;
+        result?;
+        Ok(&self.bytes)
     }
 
-    fn append_bytes(&self, more: &str) -> Result<Vec<u8>, FormatError> {
+    fn append_bytes(&self, more: &str, out: &mut Vec<u8>) -> Result<(), FormatError> {
         let header = &self.header;
         let header_hash = header.hash();
         let record_key = self.file_key.derive_record_key(self.epoch)?;
-        // Keep every record already in the file (including its commits, which the
-        // chain links through) and continue the numbering.
-        let (mut seq, mut covered) = layout(&self.bytes)?;
+        let (mut seq, mut covered) = layout(out)?;
         let previous_commit_hash = self.commit_hash;
-        let mut out = self.bytes.clone();
 
         for segment in split_segments(more) {
             let aad = build_aad(
@@ -1493,14 +1499,14 @@ impl Session {
             &commit_plain,
         )?;
         out.extend_from_slice(&commit.to_bytes());
-        Ok(out)
+        Ok(())
     }
 
-    fn commit_appended(&mut self, out: Vec<u8>) -> Result<Vec<u8>, FormatError> {
+    fn commit_appended(&mut self, out: &[u8]) -> Result<(), FormatError> {
         // Re-verify what we just produced: a writer that cannot read back its
         // own output has a bug, and publishing it would be worse than failing.
-        let (_, header_len) = Header::parse(&out)?;
-        let scan = scan_with_key(&self.header, header_len, &self.file_key, &out)?;
+        let (_, header_len) = Header::parse(out)?;
+        let scan = scan_with_key(&self.header, header_len, &self.file_key, out)?;
         if let Some(fault) = scan.fault {
             return Err(fault);
         }
@@ -1508,12 +1514,25 @@ impl Session {
         self.epoch = scan.scanned.epoch;
         self.commits = scan.scanned.commits;
         self.commit_hash = scan.scanned.commit_hash;
-        self.bytes = out.clone();
-        Ok(out)
+        Ok(())
     }
 
     /// Advance the record-key epoch without re-running Argon2id (design §3).
-    pub fn rekey(&mut self) -> Result<Vec<u8>, FormatError> {
+    pub fn rekey(&mut self) -> Result<&[u8], FormatError> {
+        let mut out = std::mem::take(&mut self.bytes);
+        let original_len = out.len();
+        let result = self
+            .rekey_bytes(&mut out)
+            .and_then(|()| self.commit_appended(&out));
+        if result.is_err() {
+            out.truncate(original_len);
+        }
+        self.bytes = out;
+        result?;
+        Ok(&self.bytes)
+    }
+
+    fn rekey_bytes(&self, out: &mut Vec<u8>) -> Result<(), FormatError> {
         let next_epoch = self
             .epoch
             .checked_add(1)
@@ -1521,8 +1540,7 @@ impl Session {
         let header = &self.header;
         let header_hash = header.hash();
         let old_key = self.file_key.derive_record_key(self.epoch)?;
-        let (seq, mut covered) = layout(&self.bytes)?;
-        let mut out = self.bytes.clone();
+        let (seq, mut covered) = layout(out)?;
 
         let marker_plain = next_epoch.to_le_bytes();
         let r_aad = build_aad(
@@ -1566,7 +1584,7 @@ impl Session {
             &commit_plain,
         )?;
         out.extend_from_slice(&commit.to_bytes());
-        self.commit_appended(out)
+        Ok(())
     }
 }
 
@@ -1648,9 +1666,10 @@ impl Session {
     /// match the pre-change state accounting for re-sealing); on any
     /// mismatch the session is left untouched and an error returned, so the
     /// caller can refuse to publish.
-    pub fn change_passphrase(&mut self, new_passphrase: &[u8]) -> Result<Vec<u8>, FormatError> {
+    pub fn change_passphrase(&mut self, new_passphrase: &[u8]) -> Result<&[u8], FormatError> {
         let prepared = self.prepare_passphrase_change(new_passphrase)?;
-        Ok(self.adopt_prepared_passphrase_change(prepared))
+        self.adopt_prepared_passphrase_change(prepared);
+        Ok(&self.bytes)
     }
 
     /// Compute the re-sealed bytes for a passphrase change **without adopting
@@ -1777,21 +1796,12 @@ impl Session {
         })
     }
 
-    /// Adopt bytes produced by [`Session::prepare_passphrase_change`].
-    ///
-    /// Call this **only** after the bytes have been published successfully. It
-    /// returns the same bytes it adopts, so a caller can pass the return value
-    /// straight to `publish_atomically`.
-    #[must_use]
-    pub fn adopt_prepared_passphrase_change(
-        &mut self,
-        prepared: PreparedPassphraseChange,
-    ) -> Vec<u8> {
+    /// Adopt prepared bytes after they have been published successfully.
+    pub fn adopt_prepared_passphrase_change(&mut self, prepared: PreparedPassphraseChange) {
         self.header = prepared.header;
         self.master = prepared.master;
         self.commit_hash = prepared.commit_hash;
-        self.bytes = prepared.bytes.clone();
-        prepared.bytes
+        self.bytes = prepared.bytes;
     }
 
     /// Compact the document with fresh keys, without the passphrase (design §9).
@@ -1805,7 +1815,7 @@ impl Session {
     ///
     /// The session keeps working under the new keys afterwards, so an editor can
     /// compact and carry on saving.
-    pub fn compact(&mut self) -> Result<Vec<u8>, FormatError> {
+    pub fn compact(&mut self) -> Result<&[u8], FormatError> {
         let previous_file_id = self.header.file_id;
         let previous_commit_hash = self.commit_hash;
 
@@ -1918,8 +1928,8 @@ impl Session {
         self.epoch = 0;
         self.commits = 1;
         self.commit_hash = commit_hash(&commit);
-        self.bytes = out.clone();
-        Ok(out)
+        self.bytes = out;
+        Ok(&self.bytes)
     }
 }
 
@@ -2950,7 +2960,7 @@ mod tests {
         assert_eq!(session.text(), "one");
         assert_eq!(session.epoch(), 0);
 
-        let grown = session.append(" two").unwrap();
+        let grown = session.append(" two").unwrap().to_vec();
         assert_eq!(session.text(), "one two");
         // The bytes the session reports are exactly what a fresh reader sees, so
         // a caller can persist `session.bytes()` without re-reading.
@@ -2958,7 +2968,7 @@ mod tests {
         assert_eq!(session.bytes(), &grown[..]);
 
         // Further appends keep working from the retained key.
-        let grown = session.append(" three").unwrap();
+        let grown = session.append(" three").unwrap().to_vec();
         assert_eq!(session.text(), "one two three");
         assert_eq!(read_document(b"pw", &grown).unwrap().text, "one two three");
         assert_eq!(session.commits(), 3);
@@ -2970,16 +2980,26 @@ mod tests {
     }
 
     #[test]
+    fn session_rekey_failure_keeps_original_bytes() {
+        let bytes = write_document(b"pw", "text").unwrap();
+        let mut session = Session::unlock(b"pw", &bytes).unwrap();
+        session.epoch = u32::MAX;
+        assert!(matches!(session.rekey(), Err(FormatError::EpochExhausted)));
+        assert_eq!(session.bytes(), bytes);
+        assert_eq!(session.text(), "text");
+    }
+
+    #[test]
     fn session_rekey_advances_the_epoch_without_the_passphrase() {
         let bytes = write_document(b"pw", "text").unwrap();
         let mut session = Session::unlock(b"pw", &bytes).unwrap();
-        let rekeyed = session.rekey().unwrap();
+        let rekeyed = session.rekey().unwrap().to_vec();
         assert_eq!(session.epoch(), 1);
         let doc = read_document(b"pw", &rekeyed).unwrap();
         assert_eq!(doc.epoch, 1);
         assert_eq!(doc.text, "text");
         // Appending after a rekey continues in the new epoch.
-        let grown = session.append(" more").unwrap();
+        let grown = session.append(" more").unwrap().to_vec();
         let doc = read_document(b"pw", &grown).unwrap();
         assert_eq!(doc.text, "text more");
         assert_eq!(doc.epoch, 1);
@@ -2991,12 +3011,12 @@ mod tests {
         let mut session = Session::unlock(b"old pw", &bytes).unwrap();
         // Build history across two epochs first: the change must preserve it.
         let _ = session.append(" plus more").unwrap();
-        let rekeyed = session.rekey().unwrap();
+        let rekeyed = session.rekey().unwrap().to_vec();
         let before = read_document(b"old pw", &rekeyed).unwrap();
         assert_eq!(before.epoch, 1);
         assert_eq!(before.commits, 3);
 
-        let changed = session.change_passphrase(b"new pw").unwrap();
+        let changed = session.change_passphrase(b"new pw").unwrap().to_vec();
         // Old passphrase fails; new one opens with identical text, epoch,
         // commit count, and file_id (only salt/wrap/nonces/ciphertexts moved).
         assert!(read_document(b"old pw", &changed).is_err());
@@ -3008,13 +3028,13 @@ mod tests {
         assert_ne!(after.header.salt, before.header.salt);
 
         // The session keeps working under the new passphrase.
-        let grown = session.append(" even more").unwrap();
+        let grown = session.append(" even more").unwrap().to_vec();
         assert_eq!(
             read_document(b"new pw", &grown).unwrap().text,
             "secret body plus more even more"
         );
         // And a second change back also works.
-        let changed_back = session.change_passphrase(b"old pw").unwrap();
+        let changed_back = session.change_passphrase(b"old pw").unwrap().to_vec();
         assert_eq!(
             read_document(b"old pw", &changed_back).unwrap().text,
             "secret body plus more even more"
@@ -3025,7 +3045,7 @@ mod tests {
     fn session_reload_rejects_an_externally_replaced_file() {
         let bytes = write_document(b"pw", "mine").unwrap();
         let mut session = Session::unlock(b"pw", &bytes).unwrap();
-        let mine = session.append(" grows").unwrap();
+        let mine = session.append(" grows").unwrap().to_vec();
 
         // A different file (different file_id) must not be accepted.
         let other = write_document(b"pw", "theirs").unwrap();
@@ -3198,11 +3218,11 @@ mod tests {
     fn session_compaction_needs_no_passphrase_and_rotates_the_file_key() {
         let bytes = write_document(b"pw", "first").unwrap();
         let mut session = Session::unlock(b"pw", &bytes).unwrap();
-        let grown = session.append(" second").unwrap();
+        let grown = session.append(" second").unwrap().to_vec();
         assert!(grown.len() > bytes.len());
 
         let before_file_id = session.file_id();
-        let compacted = session.compact().unwrap();
+        let compacted = session.compact().unwrap().to_vec();
         // The result opens with the same passphrase: the salt was retained, so
         // the wrap key is still derivable.
         let doc = read_document(b"pw", &compacted).unwrap();
@@ -3232,7 +3252,7 @@ mod tests {
         // the `compact` call below needs mutably.
         let master_before = session.master.as_bytes().to_owned();
 
-        let compacted = session.compact().expect("compaction");
+        let compacted = session.compact().expect("compaction").to_vec();
         assert_eq!(
             session.master.as_bytes(),
             master_before.as_slice(),
@@ -3240,7 +3260,10 @@ mod tests {
         );
         assert!(!compacted.is_empty());
 
-        let grown = session.append("b").expect("append after compaction");
+        let grown = session
+            .append("b")
+            .expect("append after compaction")
+            .to_vec();
         let doc = read_document(b"pw", &grown).expect("the file still opens with the passphrase");
         assert_eq!(doc.text, "ab");
     }
@@ -3249,10 +3272,10 @@ mod tests {
     fn a_session_keeps_working_after_compaction() {
         let bytes = write_document(b"pw", "a").unwrap();
         let mut session = Session::unlock(b"pw", &bytes).unwrap();
-        let compacted = session.compact().unwrap();
+        let compacted = session.compact().unwrap().to_vec();
         // The session adopted the new keys, so further writes still verify and
         // are openable by a fresh reader.
-        let grown = session.append("b").unwrap();
+        let grown = session.append("b").unwrap().to_vec();
         assert!(grown.starts_with(&compacted));
         let doc = read_document(b"pw", &grown).unwrap();
         assert_eq!(doc.text, "ab");

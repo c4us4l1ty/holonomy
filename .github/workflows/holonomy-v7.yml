@@ -114,6 +114,9 @@ jobs:
           cargo bench --locked -p holonomy-v7-text-window --features allocation-probe \
             --bench chunked_source_baseline \
             | tee target/performance-baseline/chunked-source-allocation.jsonl
+          cargo bench --locked -p holonomy-v7-wavefunction-format --bench session_save_allocations \
+            | tee target/performance-baseline/session-save-allocation.jsonl
+          echo "::notice title=Session save allocation probe::$(cat target/performance-baseline/session-save-allocation.jsonl)"
           {
             echo '### Bounded-draft performance baseline (exploratory)'
             echo
