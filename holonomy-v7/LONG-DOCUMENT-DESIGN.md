@@ -131,6 +131,10 @@ Reusing `ViewportFrame`'s existing instrumentation (`requested_source_bytes`, `m
 
    What *was* done, because it needed no measurement: the store stopped holding the document three times. `saved_text: String` was always `session.text().to_string()`, so it was deleted outright rather than narrowed.
 
+**Measured 2026-12-13 (owner hardware; full tables in `LOCAL-QUALIFICATION.md`).** At 10 MiB−4 KiB: in-memory append (edit) 41–47 ms, dominated by `commit_appended`'s whole-file re-verification scan — not by any full-text copy; ordinary save 39 ms (tmpfs) / 58 ms (btrfs); compaction 56/89 ms; passphrase change 316 ms at 106 MiB peak RSS. Process RSS floor at every size is ~67.6 MiB (the Argon2id arena); open/edit/save/compact peak ~78 MiB at 10 MiB. Removing the transfer copy (option (a)) would save ≤~20 MiB of that peak and ~0 ms of the edit path, because the scan remains. **Decision: not (a) now.** Fix the per-append scan first (incremental verification); revisit (a) only if the cap rises well past 10 MiB. Option (b) stands.
+
+**Accessibility 4 KiB, investigated the same day:** intentional bound, preview-window presentation. `MAX_NATIVE_TEXT_QUERY_BYTES` caps every GPUI/AccessKit payload (the §5 budget above); the AT-SPI value is the current preview window's text with window-local offsets, never the document. The limit smoke's 4,095-byte fixture fits exactly one window, which is why it presents as a document limit; the refusal it exercises comes from the native replacement window checks, not the 10 MiB draft cap. No defect; the smoke's "4 KiB editor limit" phrasing is the only misleading part.
+
 The order still matters for the same reason: doing the swap first would have produced the 66-site rewrite this contract exists to avoid, and the 87-site count above shows it was even larger than estimated.
 
 ## Required regression evidence
