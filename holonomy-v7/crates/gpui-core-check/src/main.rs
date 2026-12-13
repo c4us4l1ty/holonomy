@@ -2983,19 +2983,21 @@ fn search_field(
                 .a11y_synthetic_children(move |builder| {
                     let mut block = gpui::accesskit::Node::new(Role::TextRun);
                     block.set_value(query.clone());
-                    builder.parent_node().set_children(vec![block.id()]);
-                    builder
-                        .parent_node()
-                        .set_text_selection(gpui::accesskit::TextSelection {
-                            anchor: gpui::accesskit::TextPosition {
-                                node: block.id(),
-                                character_index: anchor,
-                            },
-                            focus: gpui::accesskit::TextPosition {
-                                node: block.id(),
-                                character_index: focus,
-                            },
-                        });
+                    let run_id = builder.synthetic_node_id("markdown-search-field");
+                    if builder.push_child(run_id, block) {
+                        builder
+                            .parent_node()
+                            .set_text_selection(gpui::accesskit::TextSelection {
+                                anchor: gpui::accesskit::TextPosition {
+                                    node: run_id,
+                                    character_index: anchor,
+                                },
+                                focus: gpui::accesskit::TextPosition {
+                                    node: run_id,
+                                    character_index: focus,
+                                },
+                            });
+                    }
                 })
                 .track_focus(&focus_handle)
                 .on_key_down({
@@ -3870,6 +3872,7 @@ mod tests {
     }
 
     fn test_shell(draft: MarkdownDraft, focus_handle: FocusHandle) -> OfflineShell {
+        let focus_handle_for_search = focus_handle.clone();
         OfflineShell {
             draft,
             focus_handle,
@@ -3887,7 +3890,11 @@ mod tests {
             first_passphrase: String::new(),
             search_input: MarkdownDraft::new(),
             search_open: false,
-            search_focus_handle: cx.focus_handle(),
+            // No `cx` here, so the Find field reuses the editor's focus handle.
+            // These tests drive model methods directly and never open the field,
+            // so sharing the handle is not observable; the TestPlatform tests
+            // that do open it build the shell with a real second handle.
+            search_focus_handle: focus_handle_for_search,
             search_match_count: None,
         }
     }
