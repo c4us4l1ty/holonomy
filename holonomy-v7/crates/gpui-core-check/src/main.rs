@@ -2127,9 +2127,24 @@ impl OfflineShell {
             }
             self.search_open = true;
         }
-        self.search_match_count = None;
+        // Opening is the other moment the query can change (seeding from the
+        // selection), so the count is refreshed here too rather than in render.
+        self.refresh_search_match_count();
         window.focus(&self.search_focus_handle, cx);
         cx.notify();
+    }
+
+    /// Recompute the cached match count from the current query.
+    ///
+    /// The only two callers are the ones that can change the query: opening the
+    /// field and pressing a key in it. Nothing on the paint path calls this.
+    fn refresh_search_match_count(&mut self) {
+        let query = self.search_query();
+        self.search_match_count = if self.search_open && !query.is_empty() {
+            Some(self.draft.count_matches(&query, SEARCH_MATCH_DISPLAY_LIMIT))
+        } else {
+            None
+        };
     }
 
     /// Close the field and hand the keyboard back to the editor.
@@ -2149,13 +2164,16 @@ impl OfflineShell {
             .unwrap_or_default()
     }
 
-    /// The count to show beside the field, computing it at most once per query.
+    /// The count to show beside the field. A pure cache read.
     ///
-    /// The scan is O(document), so it is deliberately *not* run from `render`:
-    /// it runs here, on the keystroke that changed the query, and the result is
-    /// cached. `SEARCH_MATCH_DISPLAY_LIMIT` caps the scan so a query of "e" in a
-    /// 10 MiB document does not walk the whole document on every keypress.
-    fn search_match_status(&mut self) -> String {
+    /// This is called from `render`, so it must not scan. The scan is O(document)
+    /// and runs in [`Self::apply_search_key`] on the keystroke that changed the
+    /// query — `SEARCH_MATCH_DISPLAY_LIMIT` caps it so a query of "e" in a 10 MiB
+    /// document does not walk the whole file on every keypress. An earlier
+    /// version filled this cache lazily from here, which meant the scan really did
+    /// happen inside `render`; the transfer-boundary guard is what caught the
+    /// discrepancy between the comment and the code.
+    fn search_match_status(&self) -> String {
         if !self.search_open {
             return String::new();
         }
@@ -2163,9 +2181,7 @@ impl OfflineShell {
         if query.is_empty() {
             return String::new();
         }
-        let (hits, capped) = *self
-            .search_match_count
-            .get_or_insert_with(|| self.draft.count_matches(&query, SEARCH_MATCH_DISPLAY_LIMIT));
+        let (hits, capped) = self.search_match_count.unwrap_or((0, false));
         if hits == 0 {
             return "No matches".into();
         }
@@ -2209,6 +2225,23 @@ impl OfflineShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let query_before = self.search_query();
+        let consumed = self.apply_search_key_inner(key, shift, window, cx);
+        // Recount here and only here. Doing it lazily from `render` would put the
+        // scan on the paint path, which is the one thing this field must not do.
+        if consumed && self.search_open && self.search_query() != query_before {
+            self.refresh_search_match_count();
+        }
+        consumed
+    }
+
+    fn apply_search_key_inner(
+        &mut self,
+        key: &str,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.search_open {
             return false;
         }
@@ -2227,13 +2260,11 @@ impl OfflineShell {
             }
             "backspace" => {
                 let _ = self.search_input.delete_backward();
-                self.search_match_count = None;
                 cx.notify();
                 true
             }
             "delete" => {
                 let _ = self.search_input.delete_forward();
-                self.search_match_count = None;
                 cx.notify();
                 true
             }
@@ -2277,7 +2308,6 @@ impl OfflineShell {
                     return true;
                 }
                 let _ = self.search_input.replace_utf16_range(selection, key);
-                self.search_match_count = None;
                 cx.notify();
                 true
             }
@@ -2909,11 +2939,7 @@ fn document_action_button(
 }
 
 /// Opens (or re-focuses) the Find query field.
-fn search_field_button(
-    view: Entity<OfflineShell>,
-    focus_handle: FocusHandle,
-    search_open: bool,
-) -> impl IntoElement {
+fn search_field_button(view: Entity<OfflineShell>, search_open: bool) -> impl IntoElement {
     div()
         .id("markdown-search-field-action")
         .role(Role::Button)
@@ -2927,8 +2953,10 @@ fn search_field_button(
         })
         .cursor_pointer()
         .on_click(move |_, window, cx| {
+            // `open_search` already focuses the Find field. Focusing the editor
+            // afterwards, as an earlier version did, reopened the field and then
+            // handed the keyboard straight back to the document.
             view.update(cx, |shell, cx| shell.open_search(window, cx));
-            window.focus(&focus_handle, cx);
         })
         .px_2()
         .py_1()
@@ -3119,7 +3147,7 @@ fn formatting_toolbar(
             focus_handle.clone(),
         ))
         .child(div().w(px(5.)))
-        .child(search_field_button(view, focus_handle, search_open))
+        .child(search_field_button(view, search_open))
         .child(div().w(px(8.)))
         .child(
             div()
@@ -6770,7 +6798,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("e");
         cx.run_until_parked();
-        let status = cx.update(|_, app| view.update(app, |shell, _| shell.search_match_status()));
+        let status = cx.update(|_, app| view.read(app).search_match_status());
         assert_eq!(
             status,
             format!("At least {SEARCH_MATCH_DISPLAY_LIMIT} matches")
@@ -7345,7 +7373,7 @@ fn main() {
 /// difference matters when reading the claim in §5 — this catches the mistake
 /// people actually make (reaching for the whole document inside an event
 /// handler), not a determined attempt to evade it.
-const WHOLE_DOCUMENT_ALLOWLIST: [&str; 5] = [
+const WHOLE_DOCUMENT_ALLOWLIST: [&str; 6] = [
     // Named transfer points: the document is being created or saved.
     "create_protected",
     "save_protected",
@@ -7353,6 +7381,9 @@ const WHOLE_DOCUMENT_ALLOWLIST: [&str; 5] = [
     "begin_export",
     // A comparison of two buffers at a prompt, not a materialisation of one.
     "begin_import",
+    // The one deliberate O(document) scan: run when the Find query changes and
+    // cached, so `render` never reaches it.
+    "refresh_search_match_count",
 ];
 
 const PER_EVENT_ENTRY_POINTS: [&str; 8] = [
@@ -7362,14 +7393,25 @@ const PER_EVENT_ENTRY_POINTS: [&str; 8] = [
     "fn selected_text_range",
     "fn text_length_utf16",
     "fn text_input_editable_range",
-    // The Find field's count and the field's own key handler are per-event paths
-    // too. `search_match_status` caches, but a future "just recount here" edit is
-    // exactly the mistake this list exists to catch.
+    // The Find field's own key handler and the recount it performs are per-event
+    // paths too. A future "just recount it in the getter" edit is exactly the
+    // mistake this list exists to catch.
     "fn search_match_status",
     "fn apply_search_key",
 ];
 
-const WHOLE_DOCUMENT_ACCESSORS: [&str; 3] = ["flatten_for_transfer", "full_text", "contents_equal"];
+/// Methods that cost O(document), whether or not they return the text.
+///
+/// `count_matches` is here because a scan is a whole-document access in every way
+/// that matters for a paint path: it reads every leaf. Leaving it out was the
+/// guard's own blind spot — the first version protected three *accessors* and so
+/// could not see a scan at all.
+const WHOLE_DOCUMENT_ACCESSORS: [&str; 4] = [
+    "flatten_for_transfer",
+    "full_text",
+    "contents_equal",
+    "count_matches",
+];
 
 #[cfg(test)]
 mod transfer_boundary_tests {

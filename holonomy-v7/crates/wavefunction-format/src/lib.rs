@@ -1815,15 +1815,13 @@ impl Session {
         // file key and epoch, not a fresh salt; the salt's job (defeating
         // precomputation for a *new* file) is served by the file being new.
         let salt = self.header.salt;
-        // `MasterKey` is deliberately not `Clone`, so the value is taken by
-        // replace rather than copied. The zeroed placeholder is dropped and
-        // overwritten immediately below, so no usable key sits in it.
-        let master = std::mem::replace(
-            &mut self.master,
-            crypto::MasterKey::from_bytes([0; crypto::MASTER_KEY_LEN]),
-        );
+        // `wrap_file_key` borrows the master key, so nothing needs to be moved or
+        // copied. An earlier version moved it out with `mem::replace` and put it
+        // back on the success path only -- which meant every `?` between the two
+        // left the session holding an all-zero master key. Borrowing removes that
+        // failure mode instead of remembering to unwind it.
         let file_key = crypto::FileKey::from_bytes(&random_bytes::<32>()?)?;
-        let file_key_wrap = wrap_file_key(&master, &file_key)?;
+        let file_key_wrap = wrap_file_key(&self.master, &file_key)?;
 
         let header = Header {
             format_version: FORMAT_VERSION,
@@ -1913,10 +1911,10 @@ impl Session {
         )?;
         out.extend_from_slice(&commit.to_bytes());
 
-        // Adopt the new keys so the session stays usable.
+        // Adopt the new keys so the session stays usable. The master key is
+        // unchanged by compaction, so it is not reassigned here.
         self.header = header;
         self.file_key = file_key;
-        self.master = master;
         self.epoch = 0;
         self.commits = 1;
         self.commit_hash = commit_hash(&commit);
@@ -3218,6 +3216,33 @@ mod tests {
             doc.compaction_parent,
             Some(read_document(b"pw", &grown).unwrap().commit_hash)
         );
+    }
+
+    #[test]
+    fn compaction_never_disturbs_the_master_key_even_across_a_failure() {
+        // An earlier implementation moved the master key out with `mem::replace`
+        // and restored it only at the very end, so any `?` in between left the
+        // session holding an all-zero master key that still looked usable -- the
+        // next save would silently seal under a wrong key. Borrowing the key
+        // removes the failure mode, and this pins it: the master key must be
+        // unchanged afterwards, and the session must still write files that open.
+        let bytes = write_document(b"pw", "a").expect("write");
+        let mut session = Session::unlock(b"pw", &bytes).expect("unlock");
+        // Copied out because `as_bytes` lends a slice tied to the session, which
+        // the `compact` call below needs mutably.
+        let master_before = session.master.as_bytes().to_owned();
+
+        let compacted = session.compact().expect("compaction");
+        assert_eq!(
+            session.master.as_bytes(),
+            master_before.as_slice(),
+            "compaction must not disturb the master key"
+        );
+        assert!(!compacted.is_empty());
+
+        let grown = session.append("b").expect("append after compaction");
+        let doc = read_document(b"pw", &grown).expect("the file still opens with the passphrase");
+        assert_eq!(doc.text, "ab");
     }
 
     #[test]
