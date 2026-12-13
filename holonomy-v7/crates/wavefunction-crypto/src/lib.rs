@@ -66,6 +66,41 @@ impl std::fmt::Display for CryptoError {
 
 impl std::error::Error for CryptoError {}
 
+/// The 32-byte passphrase-derived master key.
+///
+/// Zeroised on drop, redacted in `Debug`, and not `Clone` — the same rules as
+/// [`FileKey`] and [`RecordKey`]. It exists because the master key used to
+/// travel as a bare `[u8; MASTER_KEY_LEN]` through `format::Session`,
+/// `PreparedPassphraseChange`, and several free functions, so every one of those
+/// copies was left in memory after use and any of them could be printed by
+/// accident.
+pub struct MasterKey([u8; MASTER_KEY_LEN]);
+
+impl MasterKey {
+    /// Wrap already-derived key bytes.
+    pub fn from_bytes(bytes: [u8; MASTER_KEY_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Borrow the raw bytes, for wrapping the file key. Not for logging.
+    pub fn as_bytes(&self) -> &[u8; MASTER_KEY_LEN] {
+        &self.0
+    }
+}
+
+impl Drop for MasterKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+/// Redacting `Debug`: key material must never appear in logs or panics.
+impl fmt::Debug for MasterKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MasterKey(<redacted>)")
+    }
+}
+
 /// The 32-byte file key. Zeroised on drop.
 #[derive(Clone)]
 pub struct FileKey([u8; FILE_KEY_LEN]);
@@ -229,10 +264,7 @@ pub const MASTER_KEY_LEN: usize = 32;
 
 /// Derive a 32-byte master key from a passphrase with Argon2id at the profile
 /// fixed by design §4. `salt` must be [`ARGON2_SALT_LEN`] bytes.
-pub fn argon2id_derive(
-    passphrase: &[u8],
-    salt: &[u8],
-) -> Result<[u8; MASTER_KEY_LEN], CryptoError> {
+pub fn argon2id_derive(passphrase: &[u8], salt: &[u8]) -> Result<MasterKey, CryptoError> {
     if salt.len() != ARGON2_SALT_LEN {
         return Err(CryptoError::WrongKeyLength);
     }
@@ -243,7 +275,7 @@ pub fn argon2id_derive(
     argon
         .hash_password_into(passphrase, salt, &mut out)
         .map_err(|_| CryptoError::KdfFailed)?;
-    Ok(out)
+    Ok(MasterKey(out))
 }
 
 #[cfg(test)]
@@ -394,9 +426,13 @@ mod tests {
         let k1 = argon2id_derive(b"correct horse battery staple", &salt_a).unwrap();
         let k2 = argon2id_derive(b"correct horse battery staple", &salt_a).unwrap();
         let k3 = argon2id_derive(b"correct horse battery staple", &salt_b).unwrap();
-        assert_eq!(k1, k2);
-        assert_ne!(k1, k3);
-        assert_eq!(k1.len(), MASTER_KEY_LEN);
+        // Compared through the borrowed bytes, because `MasterKey` deliberately
+        // implements neither `PartialEq` nor `Clone`: an equality operator on key
+        // material invites non-constant-time comparison, and a `Clone` invites
+        // copies nobody tracks for zeroisation.
+        assert_eq!(k1.as_bytes(), k2.as_bytes());
+        assert_ne!(k1.as_bytes(), k3.as_bytes());
+        assert_eq!(k1.as_bytes().len(), MASTER_KEY_LEN);
         // Wrong salt length is rejected.
         assert_eq!(
             argon2id_derive(b"x", &[0u8; 8]).unwrap_err(),
@@ -417,6 +453,14 @@ mod tests {
         assert!(!fk_text.contains("171"));
         assert!(!fk_text.contains("abab"));
         assert!(!rk_text.contains(&format!("{:02x}", rk.as_bytes()[0])));
+
+        // The master key previously travelled as a bare array, which printed its
+        // bytes with `{:?}`. It is now redacted like the other two.
+        let mk_text = format!("{:?}", MasterKey::from_bytes([0xcd; MASTER_KEY_LEN]));
+        assert!(mk_text.contains("redacted"));
+        assert_eq!(mk_text, "MasterKey(<redacted>)");
+        assert!(!mk_text.contains("205"));
+        assert!(!mk_text.contains("cdcd"));
     }
 
     #[test]
