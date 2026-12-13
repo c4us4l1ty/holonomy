@@ -577,6 +577,21 @@ fn apply_format_action(
     draft.toggle_delimiters(prefix, suffix)
 }
 
+/// Longest Find query accepted, in UTF-8 bytes.
+///
+/// The piece table's search rejects anything longer than one 4 KiB window, so a
+/// longer query cannot work. This const is the field's *own* limit so the widget
+/// refuses the keystroke and says so, instead of accepting text it will never
+/// act on.
+const MAX_SEARCH_QUERY_BYTES: usize = 4 * 1024;
+
+/// How many matches the Find field counts before it stops and says "at least".
+///
+/// The count is an O(document) scan. Stopping is what keeps a one-character query
+/// in a 10 MiB document from walking the whole file on every keystroke; reporting
+/// the stop is what keeps the number honest.
+const SEARCH_MATCH_DISPLAY_LIMIT: usize = 1_000;
+
 /// A `.wavefunction` document held by the shell: the store plus the lock that
 /// must outlive it (the lock is released when the `Lock` drops, so dropping the
 /// store first would silently unlock a still-open document).
@@ -621,6 +636,22 @@ struct OfflineShell {
     passphrase_input: MarkdownDraft,
     /// First create passphrase, held between the two entries for confirmation.
     first_passphrase: String,
+    /// The Find query, shared by Find next/previous and the query field.
+    ///
+    /// Separate from `draft` on purpose: the draft owns the document, and a
+    /// query must survive moving the selection through the document. Capped at
+    /// [`MAX_SEARCH_QUERY_BYTES`] because the piece table rejects a longer query
+    /// anyway, and a field that silently refuses to search is worse than one
+    /// that refuses the keystroke.
+    search_input: MarkdownDraft,
+    /// Whether the Find field is showing. Held separately from focus so that a
+    /// query can be recalled after the field closes.
+    search_open: bool,
+    /// Focus target for the Find field, distinct from the editor's.
+    search_focus_handle: FocusHandle,
+    /// Cached `(hits, capped)` for the current query, recomputed when the query
+    /// changes and never in a frame. `None` means "not computed".
+    search_match_count: Option<(usize, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -2077,6 +2108,184 @@ impl OfflineShell {
     }
 }
 
+impl OfflineShell {
+    /// Open the Find field with focus, seeding it from a non-empty selection.
+    ///
+    /// Seeding is what keeps the old selection-driven flow working: select a
+    /// phrase, press Ctrl+F, and the field starts with that phrase. A dragged
+    /// selection longer than the query limit is not seeded — it would be refused
+    /// by the field on the first keystroke anyway.
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search_open {
+            let selection = self.draft.selection_bytes();
+            if !selection.is_empty()
+                && selection.len() <= MAX_SEARCH_QUERY_BYTES
+                && let Ok(text) = self.draft.window(selection.start, selection.len())
+            {
+                self.search_input = MarkdownDraft::new();
+                let _ = self.search_input.replace_range(0..0, &text);
+            }
+            self.search_open = true;
+        }
+        self.search_match_count = None;
+        window.focus(&self.search_focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Close the field and hand the keyboard back to the editor.
+    ///
+    /// The query is kept so reopening recalls it; the match count is dropped
+    /// because it belongs to a field that is no longer visible.
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        self.search_match_count = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn search_query(&self) -> String {
+        self.search_input
+            .window(0, MAX_NATIVE_TEXT_QUERY_BYTES)
+            .unwrap_or_default()
+    }
+
+    /// The count to show beside the field, computing it at most once per query.
+    ///
+    /// The scan is O(document), so it is deliberately *not* run from `render`:
+    /// it runs here, on the keystroke that changed the query, and the result is
+    /// cached. `SEARCH_MATCH_DISPLAY_LIMIT` caps the scan so a query of "e" in a
+    /// 10 MiB document does not walk the whole document on every keypress.
+    fn search_match_status(&mut self) -> String {
+        if !self.search_open {
+            return String::new();
+        }
+        let query = self.search_query();
+        if query.is_empty() {
+            return String::new();
+        }
+        let (hits, capped) = *self
+            .search_match_count
+            .get_or_insert_with(|| self.draft.count_matches(&query, SEARCH_MATCH_DISPLAY_LIMIT));
+        if hits == 0 {
+            return "No matches".into();
+        }
+        if capped {
+            // A capped scan knows a lower bound, not a total. Saying "at least"
+            // is the difference between a helpful indicator and a wrong one.
+            format!("At least {hits} matches")
+        } else {
+            format!("{hits} matches")
+        }
+    }
+
+    /// Find the next/previous match for the current query, or the selection's
+    /// text when the query field has never been used.
+    fn find_with_query(&mut self, previous: bool) -> bool {
+        let query = self.search_query();
+        let found = if query.is_empty() {
+            if previous {
+                self.draft.find_previous_selected_text()
+            } else {
+                self.draft.find_next_selected_text()
+            }
+        } else {
+            self.draft.find_query(&query, previous)
+        };
+        if found {
+            self.refresh_preview_window();
+        }
+        found
+    }
+
+    /// Apply one keystroke to the Find field. Returns `true` when consumed.
+    ///
+    /// `Enter` steps to the next match and `Shift+Enter` to the previous one;
+    /// `Escape` closes the field. Both keep the query so the user can keep
+    /// pressing Enter.
+    fn apply_search_key(
+        &mut self,
+        key: &str,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.search_open {
+            return false;
+        }
+        match key {
+            "escape" => {
+                self.close_search(window, cx);
+                true
+            }
+            "enter" => {
+                let changed = self.find_with_query(shift);
+                if changed {
+                    window.notify_text_selection_changed(&self.focus_handle);
+                }
+                cx.notify();
+                true
+            }
+            "backspace" => {
+                let _ = self.search_input.delete_backward();
+                self.search_match_count = None;
+                cx.notify();
+                true
+            }
+            "delete" => {
+                let _ = self.search_input.delete_forward();
+                self.search_match_count = None;
+                cx.notify();
+                true
+            }
+            "left" => {
+                self.search_input.move_selection_by_grapheme(false, shift);
+                cx.notify();
+                true
+            }
+            "right" => {
+                self.search_input.move_selection_by_grapheme(true, shift);
+                cx.notify();
+                true
+            }
+            "home" => {
+                self.search_input
+                    .move_selection_to_line_boundary(false, shift);
+                cx.notify();
+                true
+            }
+            "end" => {
+                self.search_input
+                    .move_selection_to_line_boundary(true, shift);
+                cx.notify();
+                true
+            }
+            _ if key.chars().count() == 1 => {
+                let selection = self.search_input.selection_utf16();
+                let replaced_bytes = self
+                    .search_input
+                    .utf16_range_to_bytes(selection.clone())
+                    .map(|range| range.len())
+                    .unwrap_or(0);
+                let projected = self.search_input.len_bytes() - replaced_bytes + key.len();
+                if projected > MAX_SEARCH_QUERY_BYTES {
+                    // Refused, not truncated: a silently shortened query would
+                    // search for something the user did not type.
+                    self.document_status = format!(
+                        "The Find query is limited to {MAX_SEARCH_QUERY_BYTES} bytes. \
+                         Nothing was added."
+                    );
+                    return true;
+                }
+                let _ = self.search_input.replace_utf16_range(selection, key);
+                self.search_match_count = None;
+                cx.notify();
+                true
+            }
+            _ => true,
+        }
+    }
+}
+
 impl EntityInputHandler for OfflineShell {
     fn text_for_range(
         &mut self,
@@ -2285,6 +2494,23 @@ impl Render for OfflineShell {
             format_action_active(&self.draft, &self.preview_window, FormatAction::Bold);
         let italic_active =
             format_action_active(&self.draft, &self.preview_window, FormatAction::Italic);
+        // The Find field's visible state, snapshotted for the same reason: the
+        // element closures cannot borrow `self`. The match count is *read* from
+        // the cache here and never computed here — it is recomputed only when
+        // the query changes.
+        let search_open = self.search_open;
+        let search_query = if search_open {
+            self.search_query()
+        } else {
+            String::new()
+        };
+        let search_caret = self.search_input.selection_head_utf16();
+        let search_selection = if search_open {
+            self.search_input.selection_utf16()
+        } else {
+            0..0
+        };
+        let search_match_status = self.search_match_status();
         let global_selection = self.draft.selection_utf16();
         let selection = self
             .preview_window
@@ -2384,6 +2610,12 @@ impl Render for OfflineShell {
                 file_operation_in_progress,
                 bold_active,
                 italic_active,
+                search_open,
+                search_query,
+                search_match_status,
+                search_caret,
+                search_selection,
+                self.search_focus_handle.clone(),
             )))
             .child(status_bar())
     }
@@ -2592,10 +2824,15 @@ fn find_action_button(
         .aria_keyshortcuts(shortcuts)
         .cursor_pointer()
         .on_click(move |_, window, cx| {
+            // The query, when present, wins over the selection: a search field
+            // that gets ignored as soon as the document has a selection would
+            // be worse than no field.
             let changed = view.update(cx, |shell, cx| {
-                let changed = apply_find_action(&mut shell.draft, action);
+                let changed = match action {
+                    FindAction::Next => shell.find_with_query(false),
+                    FindAction::Previous => shell.find_with_query(true),
+                };
                 if changed {
-                    shell.refresh_preview_window();
                     cx.notify();
                 }
                 changed
@@ -2671,11 +2908,170 @@ fn document_action_button(
         .child(label)
 }
 
+/// Opens (or re-focuses) the Find query field.
+fn search_field_button(
+    view: Entity<OfflineShell>,
+    focus_handle: FocusHandle,
+    search_open: bool,
+) -> impl IntoElement {
+    div()
+        .id("markdown-search-field-action")
+        .role(Role::Button)
+        .accessibility_id("markdown-search-field-action")
+        .aria_label("Find in document")
+        .aria_keyshortcuts("Control+F Meta+F")
+        .aria_toggled(if search_open {
+            gpui::accesskit::Toggled::True
+        } else {
+            gpui::accesskit::Toggled::False
+        })
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            view.update(cx, |shell, cx| shell.open_search(window, cx));
+            window.focus(&focus_handle, cx);
+        })
+        .px_2()
+        .py_1()
+        .bg(rgb(if search_open {
+            ACCENT
+        } else {
+            SURFACE_HIGHLIGHT
+        }))
+        .border_1()
+        .border_color(rgb(LINE))
+        .text_color(rgb(TEXT))
+        .font_weight(FontWeight(700.))
+        .child("Find…")
+}
+
+/// The Find query field.
+///
+/// It is a real focusable text surface, not a label: without its own
+/// `track_focus` and input handler the keystrokes go to the document and typing a
+/// query would edit the file. The editor's `on_key_down` also checks
+/// `search_open` before doing anything, so focus is not the only guard.
+fn search_field(
+    view: Entity<OfflineShell>,
+    focus_handle: FocusHandle,
+    query: &str,
+    match_status: String,
+    caret: usize,
+    selection: Range<usize>,
+) -> impl IntoElement {
+    let query = query.to_owned();
+    let value = query.clone();
+    // The synthetic TextRun closure below takes ownership of the query, so the
+    // visible text gets its own copy rather than borrowing across a move.
+    let visible = query.clone();
+    let selection_reversed = selection.start > selection.end;
+    let (anchor, focus) = if selection_reversed {
+        (selection.end, selection.start)
+    } else {
+        (selection.start, selection.end)
+    };
+    div()
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .id("markdown-search-field")
+                .role(Role::TextInput)
+                .accessibility_id("markdown-search-field")
+                .aria_label("Find in document")
+                .aria_description(
+                    "Exact, case-sensitive search over Markdown source. Enter finds the \
+                     next match, Shift+Enter the previous, Escape returns to the editor.",
+                )
+                .aria_value(value)
+                .a11y_synthetic_children(move |builder| {
+                    let mut block = gpui::accesskit::Node::new(Role::TextRun);
+                    block.set_value(query.clone());
+                    let run_id = builder.synthetic_node_id("markdown-search-field");
+                    if builder.push_child(run_id, block) {
+                        builder
+                            .parent_node()
+                            .set_text_selection(gpui::accesskit::TextSelection {
+                                anchor: gpui::accesskit::TextPosition {
+                                    node: run_id,
+                                    character_index: anchor,
+                                },
+                                focus: gpui::accesskit::TextPosition {
+                                    node: run_id,
+                                    character_index: focus,
+                                },
+                            });
+                    }
+                })
+                .track_focus(&focus_handle)
+                .on_key_down({
+                    let key_view = view.clone();
+                    let key_focus = focus_handle.clone();
+                    move |event, window, cx| {
+                        let key = event.keystroke.key.as_str();
+                        let shift = event.keystroke.modifiers.shift;
+                        // Modifier combinations belong to the shortcuts, not to
+                        // the query text; only plain and shifted keys type here.
+                        if event.keystroke.modifiers.control
+                            || event.keystroke.modifiers.alt
+                            || event.keystroke.modifiers.platform
+                            || event.keystroke.modifiers.function
+                        {
+                            return;
+                        }
+                        let consumed = key_view.update(cx, |shell, cx| {
+                            shell.apply_search_key(key, shift, window, cx)
+                        });
+                        if consumed {
+                            window.notify_text_input_changed(&key_focus);
+                            cx.stop_propagation();
+                        }
+                    }
+                })
+                .px_2()
+                .py_1()
+                .min_w(px(180.))
+                .bg(rgb(CANVAS))
+                .border_1()
+                .border_color(rgb(LINE))
+                .text_color(rgb(TEXT))
+                .text_size(px(12.))
+                .child(if visible.is_empty() {
+                    div()
+                        .text_color(rgb(MUTED))
+                        .child("Find…")
+                        .into_any_element()
+                } else {
+                    div().child(visible).into_any_element()
+                }),
+        )
+        .child(div().w(px(6.)))
+        .child(
+            div()
+                .text_color(rgb(MUTED))
+                .text_size(px(10.))
+                .child(match_status),
+        )
+        .child(div().w(px(4.)))
+        .child(div().w(px(1.)).h(px(16.)).bg(rgb(LINE)))
+        .child(div().w(px(6.)))
+        .child(formatting_note(caret))
+}
+
+/// Caret position, shown so the field has a visible cursor without a full text
+/// layout. Bounded to the field's own 4 KiB query.
+fn formatting_note(caret: usize) -> impl IntoElement {
+    div()
+        .text_color(rgb(MUTED))
+        .text_size(px(10.))
+        .child(format!("cursor {caret}"))
+}
+
 fn formatting_toolbar(
     view: Entity<OfflineShell>,
     focus_handle: FocusHandle,
     bold_active: bool,
     italic_active: bool,
+    search_open: bool,
 ) -> impl IntoElement {
     div()
         .w_full()
@@ -2719,9 +3115,11 @@ fn formatting_toolbar(
             "Find previous occurrence of selected text",
             "Control+Shift+F Meta+Shift+F",
             FindAction::Previous,
-            view,
-            focus_handle,
+            view.clone(),
+            focus_handle.clone(),
         ))
+        .child(div().w(px(5.)))
+        .child(search_field_button(view, focus_handle, search_open))
         .child(div().w(px(8.)))
         .child(
             div()
@@ -2743,6 +3141,12 @@ fn workspace(
     file_operation_in_progress: bool,
     bold_active: bool,
     italic_active: bool,
+    search_open: bool,
+    search_query: String,
+    search_match_status: String,
+    search_caret: usize,
+    search_selection: Range<usize>,
+    search_focus_handle: FocusHandle,
 ) -> impl IntoElement {
     let file_action_label = if file_operation_in_progress {
         "Working…"
@@ -2881,11 +3285,28 @@ fn workspace(
                         .child(document_status),
                 )
                 .child(div().h(px(8.)))
+                .child(if search_open {
+                    div()
+                        .w_full()
+                        .pb_2()
+                        .child(search_field(
+                            view.clone(),
+                            search_focus_handle.clone(),
+                            &search_query,
+                            search_match_status.clone(),
+                            search_caret,
+                            search_selection.clone(),
+                        ))
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                })
                 .child(formatting_toolbar(
                     view.clone(),
                     focus_handle.clone(),
                     bold_active,
                     italic_active,
+                    search_open,
                 ))
                 .child(div().h(px(8.)))
                 .child(
@@ -2949,6 +3370,18 @@ fn workspace(
                                     .read(cx)
                                     .pending_protected
                                     .is_some();
+                                // An open Find field owns ordinary keystrokes; only
+                                // the Find shortcuts (handled below) still reach
+                                // this handler. Without this the query would be
+                                // typed into the document.
+                                if keyboard_view.read(cx).search_open
+                                    && !modifiers.control
+                                    && !modifiers.platform
+                                    && !modifiers.alt
+                                    && !modifiers.function
+                                {
+                                    return;
+                                }
                                 if passphrase_pending {
                                     let consumed = keyboard_view.update(cx, |shell, cx| {
                                         let handled = shell.apply_passphrase_key(key);
@@ -3039,10 +3472,26 @@ fn workspace(
                                     return;
                                 }
                                 if let Some(action) = find_action(key, modifiers, cx) {
+                                    // Ctrl/Cmd+F with the field closed opens it;
+                                    // with it open, the shortcut steps to the next
+                                    // match like Enter does.
+                                    let opened = keyboard_view.update(cx, |shell, cx| {
+                                        if shell.search_open {
+                                            return false;
+                                        }
+                                        shell.open_search(window, cx);
+                                        true
+                                    });
+                                    if opened {
+                                        cx.stop_propagation();
+                                        return;
+                                    }
                                     let changed = keyboard_view.update(cx, |shell, cx| {
-                                        let changed = apply_find_action(&mut shell.draft, action);
+                                        let changed = match action {
+                                            FindAction::Next => shell.find_with_query(false),
+                                            FindAction::Previous => shell.find_with_query(true),
+                                        };
                                         if changed {
-                                            shell.refresh_preview_window();
                                             cx.notify();
                                         }
                                         changed
@@ -3426,6 +3875,7 @@ mod tests {
     }
 
     fn test_shell(draft: MarkdownDraft, focus_handle: FocusHandle) -> OfflineShell {
+        let focus_handle_for_search = focus_handle.clone();
         OfflineShell {
             draft,
             focus_handle,
@@ -3441,6 +3891,14 @@ mod tests {
             pending_protected: None,
             passphrase_input: MarkdownDraft::new(),
             first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            // No `cx` here, so the Find field reuses the editor's focus handle.
+            // These tests drive model methods directly and never open the field,
+            // so sharing the handle is not observable; the TestPlatform tests
+            // that do open it build the shell with a real second handle.
+            search_focus_handle: focus_handle_for_search,
+            search_match_count: None,
         }
     }
 
@@ -4584,6 +5042,10 @@ mod tests {
                 pending_protected: None,
                 passphrase_input: MarkdownDraft::new(),
                 first_passphrase: String::new(),
+                search_input: MarkdownDraft::new(),
+                search_open: false,
+                search_focus_handle: cx.focus_handle(),
+                search_match_count: None,
             }
         });
         cx.update(|_, app| view.update(app, |shell, _| shell.refresh_preview_window()));
@@ -4749,6 +5211,10 @@ mod tests {
                 pending_protected: None,
                 passphrase_input: MarkdownDraft::new(),
                 first_passphrase: String::new(),
+                search_input: MarkdownDraft::new(),
+                search_open: false,
+                search_focus_handle: cx.focus_handle(),
+                search_match_count: None,
             }
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -4946,6 +5412,10 @@ mod tests {
                 pending_protected: None,
                 passphrase_input: MarkdownDraft::new(),
                 first_passphrase: String::new(),
+                search_input: MarkdownDraft::new(),
+                search_open: false,
+                search_focus_handle: cx.focus_handle(),
+                search_match_count: None,
             }
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -5015,6 +5485,10 @@ mod tests {
                 pending_protected: None,
                 passphrase_input: MarkdownDraft::new(),
                 first_passphrase: String::new(),
+                search_input: MarkdownDraft::new(),
+                search_open: false,
+                search_focus_handle: cx.focus_handle(),
+                search_match_count: None,
             }
         });
         assert!(cx.simulate_accessibility_activation().is_some());
@@ -5390,6 +5864,10 @@ mod tests {
             pending_protected: None,
             passphrase_input: MarkdownDraft::new(),
             first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            search_focus_handle: cx.focus_handle(),
+            search_match_count: None,
         });
         assert!(cx.simulate_accessibility_activation().is_some());
 
@@ -5525,6 +6003,10 @@ mod tests {
             pending_protected: None,
             passphrase_input: MarkdownDraft::new(),
             first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            search_focus_handle: cx.focus_handle(),
+            search_match_count: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -5616,6 +6098,10 @@ mod tests {
             pending_protected: None,
             passphrase_input: MarkdownDraft::new(),
             first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            search_focus_handle: cx.focus_handle(),
+            search_match_count: None,
         });
         assert!(cx.simulate_accessibility_activation().is_some());
 
@@ -5710,6 +6196,10 @@ mod tests {
             pending_protected: None,
             passphrase_input: MarkdownDraft::new(),
             first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            search_focus_handle: cx.focus_handle(),
+            search_match_count: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -5833,6 +6323,10 @@ mod tests {
             pending_protected: None,
             passphrase_input: MarkdownDraft::new(),
             first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            search_focus_handle: cx.focus_handle(),
+            search_match_count: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -5931,6 +6425,10 @@ mod tests {
             pending_protected: None,
             passphrase_input: MarkdownDraft::new(),
             first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            search_focus_handle: cx.focus_handle(),
+            search_match_count: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -6075,6 +6573,10 @@ mod tests {
             pending_protected: None,
             passphrase_input: MarkdownDraft::new(),
             first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            search_focus_handle: cx.focus_handle(),
+            search_match_count: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -6090,7 +6592,19 @@ mod tests {
         });
         cx.run_until_parked();
 
+        // Ctrl+F now opens the query field, seeded from the selection, instead of
+        // jumping straight to the next match. The keyboard then belongs to the
+        // field, so the match is stepped to with Enter -- which is the flow a user
+        // actually gets, and what this test should pin.
         cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        let (open, seeded) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (shell.search_open, shell.search_query())
+        });
+        assert!(open, "Ctrl+F opens the query field");
+        assert_eq!(seeded, "cat", "the selection seeds the query");
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         let (selection, reversed) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
@@ -6101,16 +6615,22 @@ mod tests {
         let forward_update = cx
             .accessibility_tree_update()
             .expect("Find next must update the accessible selection");
+        // Two TextInputs now exist while the field is open, so match on the
+        // editor's label rather than taking the first one -- which would be the
+        // Find field, whose selection is the query's own caret.
         let forward_selection = forward_update
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == Role::TextInput)
+            .find(|(_, node)| {
+                node.role() == Role::TextInput && node.label() == Some("Markdown source editor")
+            })
             .and_then(|(_, node)| node.text_selection())
             .expect("focused editor must expose the found range");
         assert_eq!(forward_selection.anchor.character_index, 12);
         assert_eq!(forward_selection.focus.character_index, 15);
 
-        cx.simulate_keystrokes("ctrl-shift-f");
+        // Shift+Enter in the field walks backwards through the same query.
+        cx.simulate_keystrokes("shift-enter");
         cx.run_until_parked();
         let (selection, reversed) = cx.update(|_, app| {
             let draft = &view.read(app).draft;
@@ -6124,11 +6644,137 @@ mod tests {
         let backward_selection = backward_update
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == Role::TextInput)
+            .find(|(_, node)| {
+                node.role() == Role::TextInput && node.label() == Some("Markdown source editor")
+            })
             .and_then(|(_, node)| node.text_selection())
             .expect("TextInput must expose the previous found range");
         assert_eq!(backward_selection.anchor.character_index, 4);
         assert_eq!(backward_selection.focus.character_index, 7);
+    }
+
+    #[test]
+    fn opening_the_find_field_takes_the_keyboard_and_typing_does_not_edit_the_document() {
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown("one cat two cat").unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            preview_window: PreviewWindow::default(),
+            preview_scroll_state: PreviewScrollState::default(),
+            last_preview_reveal: None,
+            selection_drag_anchor_utf16: None,
+            document_status: "In-memory draft".into(),
+            file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            search_focus_handle: cx.focus_handle(),
+            search_match_count: None,
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft.set_selection_utf16(4..7).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        let (open, seeded) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (shell.search_open, shell.search_query())
+        });
+        assert!(open, "Ctrl+F opens the field");
+        assert_eq!(seeded, "cat", "a selection seeds the query");
+
+        // Type into the field. The document must not change.
+        cx.simulate_keystrokes("t w o");
+        cx.run_until_parked();
+        let (query, document) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (shell.search_query(), shell.draft.full_text())
+        });
+        assert_eq!(
+            query, "cattwo",
+            "typed text lands in the query, not the draft"
+        );
+        assert_eq!(document, "one cat two cat", "the document is untouched");
+
+        let update = cx
+            .accessibility_tree_update()
+            .expect("the Find field must be in the accessibility tree");
+        let field = update
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == Role::TextInput && node.label() == Some("Find in document")
+            })
+            .map(|(_, node)| node)
+            .expect("Find field exposes a labelled TextInput");
+        assert_eq!(field.value(), Some("cattwo"));
+
+        // Enter finds the next match for the query and keeps the field open.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (open, selection) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (shell.search_open, shell.draft.selection_utf16())
+        });
+        assert!(open, "Enter must not close the field");
+        assert_eq!(selection, 4..7);
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let open = cx.update(|_, app| view.read(app).search_open);
+        assert!(!open, "Escape closes the field");
+    }
+
+    #[test]
+    fn the_find_field_reports_a_capped_count_as_a_lower_bound() {
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| OfflineShell {
+            draft: MarkdownDraft::from_markdown(&"e".repeat(SEARCH_MATCH_DISPLAY_LIMIT + 5))
+                .unwrap(),
+            focus_handle: cx.focus_handle(),
+            preview_layout: TextLayout::default(),
+            preview_scroll_handle: ScrollHandle::new(),
+            preview_window: PreviewWindow::default(),
+            preview_scroll_state: PreviewScrollState::default(),
+            last_preview_reveal: None,
+            selection_drag_anchor_utf16: None,
+            document_status: "In-memory draft".into(),
+            file_operation_in_progress: false,
+            protected: None,
+            pending_protected: None,
+            passphrase_input: MarkdownDraft::new(),
+            first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            search_focus_handle: cx.focus_handle(),
+            search_match_count: None,
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("e");
+        cx.run_until_parked();
+        let status = cx.update(|_, app| view.update(app, |shell, _| shell.search_match_status()));
+        assert_eq!(
+            status,
+            format!("At least {SEARCH_MATCH_DISPLAY_LIMIT} matches")
+        );
     }
 
     #[test]
@@ -6150,6 +6796,10 @@ mod tests {
             pending_protected: None,
             passphrase_input: MarkdownDraft::new(),
             first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            search_focus_handle: cx.focus_handle(),
+            search_match_count: None,
         });
         let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
         cx.update(|window, app| window.focus(&focus_handle, app));
@@ -6586,6 +7236,10 @@ fn main() {
             pending_protected: None,
             passphrase_input: MarkdownDraft::new(),
             first_passphrase: String::new(),
+            search_input: MarkdownDraft::new(),
+            search_open: false,
+            search_focus_handle: cx.focus_handle(),
+            search_match_count: None,
                     }
                 })
             })
@@ -6701,13 +7355,18 @@ const WHOLE_DOCUMENT_ALLOWLIST: [&str; 5] = [
     "begin_import",
 ];
 
-const PER_EVENT_ENTRY_POINTS: [&str; 6] = [
+const PER_EVENT_ENTRY_POINTS: [&str; 8] = [
     "fn render",
     "fn text_for_range",
     "fn replace_and_mark_text_in_range",
     "fn selected_text_range",
     "fn text_length_utf16",
     "fn text_input_editable_range",
+    // The Find field's count and the field's own key handler are per-event paths
+    // too. `search_match_status` caches, but a future "just recount here" edit is
+    // exactly the mistake this list exists to catch.
+    "fn search_match_status",
+    "fn apply_search_key",
 ];
 
 const WHOLE_DOCUMENT_ACCESSORS: [&str; 3] = ["flatten_for_transfer", "full_text", "contents_equal"];

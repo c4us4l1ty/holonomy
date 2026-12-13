@@ -384,6 +384,101 @@ impl MarkdownDraft {
         self.find_selected_text_occurrence(true)
     }
 
+    /// Select the next occurrence of an arbitrary query.
+    ///
+    /// Unlike [`Self::find_next_selected_text`] the query does not have to be in
+    /// the document — it usually is not, which is the point of a search field.
+    /// The same three properties hold: the scan covers the bounded in-memory
+    /// draft, it wraps once, and a miss leaves the selection and composition
+    /// unchanged. Search is over Markdown **source**, and it does not fold case.
+    ///
+    /// `previous` walks backwards from the active end of the selection. An empty
+    /// query never matches: the piece table rejects it, and treating it as
+    /// "everything" would make an empty field jump the caret on every keystroke.
+    ///
+    /// A query longer than [`CHUNKED_SOURCE_QUERY_BYTES`] (4 KiB) returns `false`
+    /// rather than searching for a prefix of itself.
+    pub fn find_query(&mut self, query: &str, previous: bool) -> bool {
+        if query.is_empty() {
+            return false;
+        }
+        let selection = self.selection.clone();
+        // Search away from the selection first, then wrap. `find_*_exact` takes
+        // an exclusive bound on the side it searches toward, so repeated calls
+        // walk without revisiting the hit they just produced. The wrap branch
+        // has to filter the occurrence it started from, exactly as
+        // `find_selected_text_occurrence` does.
+        let found = if previous {
+            self.source
+                .find_previous_exact(query, selection.start)
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    self.source
+                        .find_previous_exact(query, self.source.len_bytes())
+                        .ok()
+                        .flatten()
+                        .filter(|found| found.end > selection.end)
+                })
+        } else {
+            self.source
+                .find_next_exact(query, selection.end)
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    self.source
+                        .find_next_exact(query, 0)
+                        .ok()
+                        .flatten()
+                        .filter(|found| found.start < selection.start)
+                })
+        };
+        let Some(found) = found else {
+            return false;
+        };
+        self.set_selection_bytes(found, false);
+        true
+    }
+
+    /// Count occurrences of `query` in the document, stopping at `limit`.
+    ///
+    /// Returns `(hits, capped)`. `capped` means the scan stopped because it
+    /// reached `limit` rather than the end of the document, so the count is a
+    /// lower bound and the caller must present it as "at least N" instead of
+    /// pretending to know the total.
+    ///
+    /// This is O(document) per call and must not run on a paint path. It exists
+    /// for a match indicator that is computed when the query changes, not when a
+    /// frame is drawn. A `limit` of 0 means "unlimited" and is the caller's way
+    /// of asking for an exact count.
+    pub fn count_matches(&self, query: &str, limit: usize) -> (usize, bool) {
+        if query.is_empty() {
+            return (0, false);
+        }
+        let unlimited = limit == 0;
+        let mut hits = 0;
+        let mut cursor = 0;
+        // Each `find_next_exact` restarts its own KMP prefix table, so this is
+        // O(hits × query) of setup on top of the O(document) scan. Bounded by
+        // `limit` in the common case, which is what makes it usable.
+        while let Ok(Some(found)) = self.source.find_next_exact(query, cursor) {
+            hits += 1;
+            if !unlimited && hits >= limit {
+                return (hits, true);
+            }
+            // Advance one byte past this hit rather than to its end, so
+            // overlapping matches count the same way the search that selects
+            // them would find them. Snapping forward to a character boundary
+            // keeps the next query on a valid start; at the document end the
+            // scan simply returns no further match.
+            cursor = found.start + 1;
+            while cursor < self.source.len_bytes() && !self.source.is_char_boundary(cursor) {
+                cursor += 1;
+            }
+        }
+        (hits, false)
+    }
+
     fn find_selected_text_occurrence(&mut self, previous: bool) -> bool {
         let selection = self.selection.clone();
         if selection.is_empty() {
@@ -1719,6 +1814,87 @@ mod tests {
         assert!(draft.toggle_delimiters("**", "**").unwrap());
         assert_eq!(draft.full_text(), "x");
         assert_eq!(draft.selection_utf16(), 0..1);
+    }
+
+    #[test]
+    fn query_search_wraps_once_and_reports_utf16_ranges() {
+        let mut draft = MarkdownDraft::from_markdown("one cat two cat").unwrap();
+        draft.set_selection_utf16(4..7).unwrap();
+        assert!(draft.find_query("cat", false));
+        assert_eq!(draft.selection_utf16(), 12..15, "forward search");
+        // From the last hit the next one wraps to the start, which is the
+        // behaviour a search field needs: pressing Enter never gets stuck.
+        assert!(draft.find_query("cat", false));
+        assert_eq!(draft.selection_utf16(), 4..7, "forward search wraps");
+        assert!(!draft.selection_reversed());
+        assert!(draft.find_query("cat", true));
+        assert_eq!(draft.selection_utf16(), 12..15, "backward search wraps");
+    }
+
+    #[test]
+    fn query_search_leaves_the_selection_alone_on_a_miss_or_empty_query() {
+        let mut draft = MarkdownDraft::from_markdown("one cat two").unwrap();
+        draft.set_selection_utf16(4..7).unwrap();
+        assert!(!draft.find_query("", false), "an empty query never matches");
+        assert!(!draft.find_query("", true));
+        assert_eq!(draft.selection_utf16(), 4..7);
+        assert!(!draft.find_query("dog", false));
+        assert_eq!(draft.selection_utf16(), 4..7, "a miss does not move");
+        assert_eq!(draft.full_text(), "one cat two");
+    }
+
+    #[test]
+    fn query_search_never_returns_a_range_that_splits_a_code_point() {
+        // In UTF-16 this source is 🙂=0..2, x=2..3, 🙂=3..5. Searching forward
+        // from the start finds the first emoji; searching forward from inside
+        // that hit starts after it, so the next call finds the second one. Every
+        // returned range covers a whole code point.
+        let mut draft = MarkdownDraft::from_markdown("🙂x🙂").unwrap();
+        draft.set_selection_utf16(0..0).unwrap();
+        assert!(draft.find_query("🙂", false));
+        assert_eq!(draft.selection_utf16(), 0..2);
+        assert_eq!(draft.window_or_empty(&draft.selection_bytes()), "🙂");
+        assert!(draft.find_query("🙂", false));
+        assert_eq!(draft.selection_utf16(), 3..5);
+        assert_eq!(draft.window_or_empty(&draft.selection_bytes()), "🙂");
+        // And a wrap back to the start rather than a third, imaginary match.
+        assert!(draft.find_query("🙂", false));
+        assert_eq!(draft.selection_utf16(), 0..2);
+        assert_eq!(draft.window_or_empty(&(draft.selection_bytes())), "🙂");
+    }
+
+    #[test]
+    fn a_query_longer_than_one_window_declines_instead_of_searching_a_prefix() {
+        let mut draft = MarkdownDraft::from_markdown("ab").unwrap();
+        let long = "x".repeat(CHUNKED_SOURCE_QUERY_BYTES + 1);
+        draft.set_selection_utf16(1..1).unwrap();
+        assert!(!draft.find_query(&long, false));
+        assert_eq!(draft.selection_utf16(), 1..1);
+    }
+
+    #[test]
+    fn match_counting_reports_a_capped_lower_bound_rather_than_a_wrong_total() {
+        let draft = MarkdownDraft::from_markdown("one cat two cat").unwrap();
+        assert_eq!(draft.count_matches("cat", 0), (2, false));
+        assert_eq!(draft.count_matches("dog", 0), (0, false));
+        assert_eq!(draft.count_matches("", 0), (0, false));
+        // A limit stops the scan and says so, so the caller can print "at least".
+        assert_eq!(draft.count_matches("cat", 1), (1, true));
+        assert_eq!(draft.count_matches("cat", 2), (2, true));
+        assert_eq!(draft.count_matches("cat", 3), (2, false));
+
+        // Overlapping occurrences count, which is what makes the number agree
+        // with what repeated search actually visits.
+        let overlapping = MarkdownDraft::from_markdown("aaaa").unwrap();
+        assert_eq!(overlapping.count_matches("aa", 0), (3, false));
+    }
+
+    #[test]
+    fn match_counting_survives_supplementary_and_line_break_queries() {
+        let draft = MarkdownDraft::from_markdown("🙂\r\n🙂\n🙂").unwrap();
+        assert_eq!(draft.count_matches("🙂", 0), (3, false));
+        assert_eq!(draft.count_matches("\n", 0), (2, false));
+        assert_eq!(draft.count_matches("\r\n", 0), (1, false));
     }
 
     #[test]
