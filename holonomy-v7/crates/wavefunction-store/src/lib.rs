@@ -239,9 +239,6 @@ pub struct Store {
     session: format::Session,
     /// The file as this store last observed it, for conflict detection.
     state: Option<FileState>,
-    /// Text as of the last successful save, so `is_dirty` compares the editor
-    /// buffer against what is actually on disk rather than against itself.
-    saved_text: String,
     /// The editor's buffer when it has unsaved edits. `None` means the buffer is
     /// identical to the saved text.
     draft: Option<String>,
@@ -282,7 +279,6 @@ impl Store {
             path,
             session,
             state,
-            saved_text: text.to_string(),
             draft: None,
         })
     }
@@ -400,7 +396,6 @@ impl Store {
                 path,
                 session,
                 state,
-                saved_text: text.to_string(),
                 draft: None,
             },
             lock,
@@ -433,13 +428,11 @@ impl Store {
             Err(error) => return Err(error.into()),
         }
         let session = format::Session::unlock(passphrase, &bytes)?;
-        let saved_text = session.text().to_string();
         let state = persist::file_state(&path)?;
         Ok(Self {
             path,
             session,
             state,
-            saved_text,
             draft: None,
         })
     }
@@ -459,14 +452,12 @@ impl Store {
         // file: rebuilding from text would silently drop history and rotate keys
         // just because a crash left a tail behind.
         let discarded = session.recover(&bytes)?;
-        let saved_text = session.text().to_string();
         let state = persist::file_state(&path)?;
         Ok((
             Self {
                 path,
                 session,
                 state,
-                saved_text,
                 draft: None,
             },
             discarded,
@@ -503,16 +494,18 @@ impl Store {
 
     /// Whether the editor buffer differs from what is on disk.
     ///
-    /// This was previously `session.text() != saved_text`, which compared the
-    /// saved text with itself and could therefore never be true. The draft is now
-    /// held explicitly so "unsaved changes" is representable at all.
+    /// This was originally `session.text() != saved_text`, comparing the saved
+    /// text with itself, so it could never be true. The draft is now held
+    /// explicitly, as `Option<String>`, so "unsaved changes" is representable:
+    /// `Some` means the buffer differs from the session's text and `None` means it
+    /// matches.
     pub fn is_dirty(&self) -> bool {
         self.draft.is_some()
     }
 
     /// Replace the editor buffer without saving.
     pub fn set_draft(&mut self, draft: String) {
-        if draft == self.saved_text {
+        if draft == self.session.text() {
             self.draft = None;
         } else {
             self.draft = Some(draft);
@@ -525,8 +518,14 @@ impl Store {
     }
 
     /// The text as it was last saved.
+    ///
+    /// Read from the session rather than from a second copy of the document. The
+    /// store used to hold `saved_text` as its own `String` alongside
+    /// `session.text()` and the draft, which is three full copies of one document
+    /// in memory; every assignment to it was `session.text().to_string()`, so it
+    /// could never disagree with the session.
     pub fn saved_text(&self) -> &str {
-        &self.saved_text
+        self.session.text()
     }
 
     /// Append `more` to the document and publish it.
@@ -536,9 +535,9 @@ impl Store {
     /// records the new on-disk state and text as saved.
     pub fn save_appended(&mut self, more: &str) -> Result<(), StoreError> {
         // The appended document is at least as long as what it holds.
-        if (self.saved_text.len() + more.len()) as u64 > MAX_OPEN_BYTES {
+        if (self.session.text().len() + more.len()) as u64 > MAX_OPEN_BYTES {
             return Err(StoreError::TooLarge {
-                size: (self.saved_text.len() + more.len()) as u64,
+                size: (self.session.text().len() + more.len()) as u64,
                 limit: MAX_OPEN_BYTES,
             });
         }
@@ -546,14 +545,18 @@ impl Store {
         ensure_publishable(&bytes)?;
         persist::publish_atomically(&self.path, &bytes, self.state)?;
         self.state = persist::file_state(&self.path)?;
-        self.saved_text = self.session.text().to_string();
         // A draft that only added text is now on disk; anything else keeps the
         // store dirty, which is the honest answer for an unsupported edit.
-        self.draft = match &self.draft {
-            Some(draft) if *draft == self.saved_text => None,
-            Some(draft) => Some(draft.clone()),
-            None => None,
-        };
+        // The comparison and the draft are split across statements because the
+        // match would otherwise hold a borrow of `self.draft` while reading
+        // `self.session`.
+        let draft_is_saved = self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| *draft == self.session.text());
+        if draft_is_saved {
+            self.draft = None;
+        }
         Ok(())
     }
 
@@ -563,7 +566,6 @@ impl Store {
         ensure_publishable(&bytes)?;
         persist::publish_atomically(&self.path, &bytes, self.state)?;
         self.state = persist::file_state(&self.path)?;
-        self.saved_text = self.session.text().to_string();
         self.draft = None;
         Ok(())
     }
@@ -597,7 +599,6 @@ impl Store {
         }
         let _ = self.session.adopt_prepared_passphrase_change(prepared);
         self.state = persist::file_state(&self.path)?;
-        self.saved_text = self.session.text().to_string();
         self.draft = draft;
         Ok(())
     }
@@ -614,7 +615,6 @@ impl Store {
         ensure_publishable(&bytes)?;
         persist::publish_atomically(&self.path, &bytes, self.state)?;
         self.state = persist::file_state(&self.path)?;
-        self.saved_text = self.session.text().to_string();
         self.draft = None;
         Ok(())
     }
@@ -633,7 +633,6 @@ impl Store {
         }
         let bytes = read(&self.path)?;
         self.session.reload(&bytes)?;
-        self.saved_text = self.session.text().to_string();
         Ok(())
     }
 
