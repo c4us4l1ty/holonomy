@@ -542,8 +542,8 @@ impl Store {
             });
         }
         let bytes = self.session.append(more)?;
-        ensure_publishable(&bytes)?;
-        persist::publish_atomically(&self.path, &bytes, self.state)?;
+        ensure_publishable(bytes)?;
+        persist::publish_atomically(&self.path, bytes, self.state)?;
         self.state = persist::file_state(&self.path)?;
         // A draft that only added text is now on disk; anything else keeps the
         // store dirty, which is the honest answer for an unsupported edit.
@@ -563,8 +563,8 @@ impl Store {
     /// Advance the record-key epoch and publish (design §3).
     pub fn save_rekeyed(&mut self) -> Result<(), StoreError> {
         let bytes = self.session.rekey()?;
-        ensure_publishable(&bytes)?;
-        persist::publish_atomically(&self.path, &bytes, self.state)?;
+        ensure_publishable(bytes)?;
+        persist::publish_atomically(&self.path, bytes, self.state)?;
         self.state = persist::file_state(&self.path)?;
         self.draft = None;
         Ok(())
@@ -597,7 +597,7 @@ impl Store {
             // maps to "this document changed outside the app".
             return Err(error.into());
         }
-        let _ = self.session.adopt_prepared_passphrase_change(prepared);
+        self.session.adopt_prepared_passphrase_change(prepared);
         self.state = persist::file_state(&self.path)?;
         self.draft = draft;
         Ok(())
@@ -612,8 +612,8 @@ impl Store {
             return Err(StoreError::UnsavedChanges);
         }
         let bytes = self.session.compact()?;
-        ensure_publishable(&bytes)?;
-        persist::publish_atomically(&self.path, &bytes, self.state)?;
+        ensure_publishable(bytes)?;
+        persist::publish_atomically(&self.path, bytes, self.state)?;
         self.state = persist::file_state(&self.path)?;
         self.draft = None;
         Ok(())

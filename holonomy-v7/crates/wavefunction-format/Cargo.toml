@@ -14,3 +14,7 @@ getrandom = "0.2"
 
 [lib]
 path = "src/lib.rs"
+
+[[bench]]
+name = "session_save_allocations"
+harness = false
