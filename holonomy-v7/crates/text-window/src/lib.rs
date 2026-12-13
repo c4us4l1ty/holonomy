@@ -15,7 +15,6 @@ use crate::chunked_source::{CHUNKED_SOURCE_QUERY_BYTES, ChunkedSource};
 use std::collections::VecDeque;
 use std::io::{self, Error, ErrorKind, Read};
 use std::ops::{ControlFlow, Range};
-use unicode_segmentation::UnicodeSegmentation;
 
 /// Maximum bytes in an ordinary active text window used by the v7 design.
 /// This is a target for future integration, not a measured memory guarantee.
@@ -416,7 +415,8 @@ impl MarkdownDraft {
             let selection = self
                 .utf16_range_to_bytes(self.selection_utf16())
                 .expect("draft selection is a valid UTF-16 range");
-            navigation::expand_to_grapheme_boundaries(&self.source, selection).unwrap_or(selection)
+            navigation::expand_to_grapheme_boundaries(&self.source, selection.clone())
+                .unwrap_or(selection)
         };
         self.byte_range_to_utf16(byte_range)
             .expect("grapheme deletion range is UTF-8 aligned")
@@ -593,9 +593,21 @@ impl MarkdownDraft {
     }
 
     fn byte_range_to_utf16(&self, range: Range<usize>) -> Result<Range<usize>, DraftError> {
-        self.source
-            .byte_range_to_utf16(range)
-            .map_err(|_| DraftError::NotCharBoundary)
+        if range.start > range.end || range.end > self.source.len_bytes() {
+            return Err(DraftError::RangeOutOfBounds);
+        }
+        if !self.source.is_char_boundary(range.start) || !self.source.is_char_boundary(range.end) {
+            return Err(DraftError::NotCharBoundary);
+        }
+        let start = self
+            .source
+            .byte_offset_to_utf16(range.start)
+            .map_err(|_| DraftError::RangeOutOfBounds)?;
+        let end = self
+            .source
+            .byte_offset_to_utf16(range.end)
+            .map_err(|_| DraftError::RangeOutOfBounds)?;
+        Ok(start..end)
     }
 
     /// Replace a UTF-8-aligned byte range with borrowed Markdown source.
@@ -662,7 +674,7 @@ impl MarkdownDraft {
 
         let mut replacement = String::with_capacity(replacement_len);
         replacement.push_str(prefix);
-        replacement.push_str(selected);
+        replacement.push_str(&selected);
         replacement.push_str(suffix);
         self.validate_replacement(&range, &replacement)?;
 
