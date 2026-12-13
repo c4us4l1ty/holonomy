@@ -5298,11 +5298,153 @@ mod tests {
         );
         assert!(window.bytes.len() <= MAX_NATIVE_TEXT_QUERY_BYTES);
 
-        // Backspace across the boundary deletes back into the first window.
+        // Backspace deletes back across the boundary: first to exactly
+        // 4096, then below it (one backspace alone only reaches 4096).
         cx.simulate_keystrokes("backspace");
         cx.run_until_parked();
-        let len_after = cx.update(|_, app| view.read(app).draft.len_bytes());
+        let (len_after, caret_after) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (shell.draft.len_bytes(), shell.draft.selection_utf16())
+        });
         assert_eq!(len_after, original_len + 1);
+        assert_eq!(
+            caret_after,
+            MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES
+        );
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        let (len_below, caret_below) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (shell.draft.len_bytes(), shell.draft.selection_utf16())
+        });
+        assert_eq!(len_below, original_len);
+        assert_eq!(
+            caret_below,
+            (MAX_NATIVE_TEXT_QUERY_BYTES - 1)..(MAX_NATIVE_TEXT_QUERY_BYTES - 1),
+            "second backspace crosses below the 4096 boundary"
+        );
+    }
+
+    /// The accessibility limit smoke's exact scenario, at the dispatched-
+    /// keystroke level: a 4,095-byte draft fills one preview window, the
+    /// caret sits at its end (== the window's end). Typing `q` reaches
+    /// 4,096 bytes; typing `z` next is the keystroke the native smoke
+    /// asserts is refused. This test records what the shell actually does
+    /// with that keystroke through the same dispatch the previous boundary
+    /// test uses, and where the caret/window end up either way.
+    #[test]
+    fn typing_at_a_full_preview_windows_end_matches_the_smoke_scenario() {
+        let mut app = TestAppContext::single();
+        let source = "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1);
+        let (view, cx) = app.add_window_view(move |_, cx| {
+            let mut draft = MarkdownDraft::from_markdown(&source).unwrap();
+            let end = draft.len_bytes();
+            draft.set_selection_utf16(end..end).unwrap();
+            OfflineShell {
+                draft,
+                focus_handle: cx.focus_handle(),
+                preview_layout: TextLayout::default(),
+                preview_scroll_handle: ScrollHandle::new(),
+                preview_window: PreviewWindow::default(),
+                preview_scroll_state: PreviewScrollState::default(),
+                last_preview_reveal: None,
+                selection_drag_anchor_utf16: None,
+                document_status: "In-memory draft".into(),
+                file_operation_in_progress: false,
+                protected: None,
+                pending_protected: None,
+                passphrase_input: MarkdownDraft::new(),
+                first_passphrase: String::new(),
+                search_input: MarkdownDraft::new(),
+                search_open: false,
+                search_focus_handle: cx.focus_handle(),
+                search_match_count: None,
+            }
+        });
+        let focus_handle = cx.update(|_, app| view.read(app).focus_handle.clone());
+        cx.update(|window, app| window.focus(&focus_handle, app));
+        assert!(cx.simulate_accessibility_activation().is_some());
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.refresh_preview_window();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        // The window is full: every byte of the window is the whole draft,
+        // and the caret is at its end.
+        let (window, caret) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.preview_window.bytes.clone(),
+                shell.draft.selection_utf16(),
+            )
+        });
+        assert_eq!(window, 0..MAX_NATIVE_TEXT_QUERY_BYTES - 1);
+        assert_eq!(
+            caret,
+            (MAX_NATIVE_TEXT_QUERY_BYTES - 1)..(MAX_NATIVE_TEXT_QUERY_BYTES - 1)
+        );
+
+        // Smoke step 1: `q` fills the window exactly.
+        cx.simulate_keystrokes("q");
+        cx.run_until_parked();
+        let (text, caret, window) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.draft.full_text(),
+                shell.draft.selection_utf16(),
+                shell.preview_window.bytes.clone(),
+            )
+        });
+        assert_eq!(
+            text,
+            format!("{}q", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1))
+        );
+        assert_eq!(
+            caret,
+            MAX_NATIVE_TEXT_QUERY_BYTES..MAX_NATIVE_TEXT_QUERY_BYTES
+        );
+        assert_eq!(
+            window.end, MAX_NATIVE_TEXT_QUERY_BYTES,
+            "caret at the full window's end"
+        );
+
+        // Smoke step 2: `z` at the full window's end. Record the outcome
+        // in the assertion message so a behaviour change is diagnosable
+        // from CI output alone.
+        cx.simulate_keystrokes("z");
+        cx.run_until_parked();
+        let (text_after, caret_after, window_after, a11y_value) = cx.update(|_, app| {
+            let shell = view.read(app);
+            (
+                shell.draft.full_text(),
+                shell.draft.selection_utf16(),
+                shell.preview_window.bytes.clone(),
+                accessibility_preview_value(&shell.draft, &shell.preview_window),
+            )
+        });
+        assert_eq!(
+            text_after,
+            format!("{}qz", "x".repeat(MAX_NATIVE_TEXT_QUERY_BYTES - 1)),
+            "dispatched keystroke at a full window's end must insert (len={} caret={caret_after:?} window={window_after:?})",
+            text_after.len()
+        );
+        assert_eq!(
+            caret_after,
+            (MAX_NATIVE_TEXT_QUERY_BYTES + 1)..(MAX_NATIVE_TEXT_QUERY_BYTES + 1)
+        );
+        assert!(
+            window_after.start > 0,
+            "window must shift by one so the caret stays inside it: {window_after:?}"
+        );
+        assert_eq!(window_after.end, MAX_NATIVE_TEXT_QUERY_BYTES + 1);
+        assert_eq!(
+            a11y_value.len(),
+            MAX_NATIVE_TEXT_QUERY_BYTES,
+            "accessibility payload stays within the 4 KiB bound (window-local text)"
+        );
     }
 
     #[test]

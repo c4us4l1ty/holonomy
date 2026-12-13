@@ -429,15 +429,31 @@ is not the draft cap (10 MiB).
 
 The earlier "not a defect" dismissal was stronger than the evidence:
 a refusal at the preview-window boundary *could* be a user-visible
-limitation even with a correct bound. A focused test now covers the
-end-to-end behaviour at the keystroke level:
-`typing_across_the_4k_preview_boundary_inserts_and_advances_the_caret`
-(dispatcher keystrokes through the shell at a >8 KiB draft: two inserts
-crossing byte 4096 land at the right global offsets, the global caret
-advances past the boundary, the preview window contains the caret,
-and backspace crosses back). Typing across the boundary works in the
-TestPlatform path; the native AT-SPI smoke remains a window-value
-exercise, and no claim is made here about a real screen reader.
+limitation even with a correct bound. Two focused tests now cover the
+keystroke level (review follow-up, 2026-12-13):
+
+- `typing_across_the_4k_preview_boundary_inserts_and_advances_the_caret`:
+  dispatched keystrokes at a >8 KiB draft insert across global byte
+  4096, the caret advances past it, the window contains the caret, and
+  **two** backspaces cross back below 4096 (one backspace alone only
+  reaches exactly 4096 — the first version of this test claimed more
+  than it asserted; corrected).
+- `typing_at_a_full_preview_windows_end_matches_the_smoke_scenario`:
+  the smoke's exact fixture (4,095 bytes, caret at the end, window
+  exactly full). Dispatched `q` fills the window to 4,096; dispatched
+  `z` at the full window's end is **accepted** — text grows to 4,097,
+  caret to 4097, the window shifts by one, and the accessibility
+  payload stays ≤4 KiB window-local text.
+
+So the smoke's refusal does **not** reproduce through dispatched
+keystrokes/TestPlatform input. Whether the same refusal occurs on the
+native X11 drive was not determinable on this machine (no Xvfb/xdotool;
+CI verdict was still pending at review time), and no cause is
+attributed here: the discrepancy, if it persists natively, is for a
+separate native test to investigate. Either way the bound itself is
+intentional and the dispatched-keystroke behaviour is now pinned.
+No claim is made here about a real screen reader beyond the existing
+smoke.
 
 ## Open findings
 
