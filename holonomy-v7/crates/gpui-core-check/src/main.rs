@@ -531,15 +531,37 @@ fn apply_find_action(draft: &mut MarkdownDraft, action: FindAction) -> bool {
     }
 }
 
+fn format_delimiters(action: FormatAction) -> (&'static str, &'static str) {
+    match action {
+        FormatAction::Bold => ("**", "**"),
+        FormatAction::Italic => ("_", "_"),
+    }
+}
+
+/// Whether `action` would remove existing delimiters rather than add them.
+///
+/// This drives the toolbar's pressed state. The preview window is consulted for
+/// the same reason it is in [`apply_format_action`]: formatting is bounded to the
+/// active window, so a selection outside it is not in a state the button can act
+/// on and must not be reported as pressed.
+fn format_action_active(
+    draft: &MarkdownDraft,
+    preview_window: &PreviewWindow,
+    action: FormatAction,
+) -> bool {
+    let (prefix, suffix) = format_delimiters(action);
+    if !preview_window.contains_global_range(draft, draft.selection_utf16()) {
+        return false;
+    }
+    draft.delimiters_active(prefix, suffix)
+}
+
 fn apply_format_action(
     draft: &mut MarkdownDraft,
     preview_window: &PreviewWindow,
     action: FormatAction,
 ) -> Result<bool, DraftError> {
-    let (prefix, suffix) = match action {
-        FormatAction::Bold => ("**", "**"),
-        FormatAction::Italic => ("_", "_"),
-    };
+    let (prefix, suffix) = format_delimiters(action);
     let selection = draft.selection_utf16();
     let selected_bytes = preview_window
         .global_utf16_range_to_local_bytes(draft, selection)
@@ -547,7 +569,12 @@ fn apply_format_action(
     if selected_bytes.len() > MAX_NATIVE_TEXT_QUERY_BYTES {
         return Err(DraftError::ExceedsLimit);
     }
-    draft.surround_selection(prefix, suffix)
+    // `toggle_delimiters` with a collapsed caret needs no bytes in the window,
+    // but an empty pair or the caret's neighbours can sit just outside it. The
+    // window check above is on the selection, so an adjacent pair outside the
+    // preview is simply not seen as applied and the action wraps instead — the
+    // same bounded-window rule formatting already follows.
+    draft.toggle_delimiters(prefix, suffix)
 }
 
 /// A `.wavefunction` document held by the shell: the store plus the lock that
@@ -2251,6 +2278,13 @@ impl Render for OfflineShell {
         let focus_handle = self.focus_handle.clone();
         let preview_scroll_handle = self.preview_scroll_handle.clone();
         let source = accessibility_preview_value(&self.draft, &self.preview_window);
+        // The toolbar's pressed state is computed from the same snapshot the rest
+        // of this render pass reads; `self` is not available inside the element
+        // closures below.
+        let bold_active =
+            format_action_active(&self.draft, &self.preview_window, FormatAction::Bold);
+        let italic_active =
+            format_action_active(&self.draft, &self.preview_window, FormatAction::Italic);
         let global_selection = self.draft.selection_utf16();
         let selection = self
             .preview_window
@@ -2348,6 +2382,8 @@ impl Render for OfflineShell {
                 selection_reversed,
                 document_status,
                 file_operation_in_progress,
+                bold_active,
+                italic_active,
             )))
             .child(status_bar())
     }
@@ -2488,6 +2524,7 @@ fn formatting_action_button(
     accessible_name: &'static str,
     shortcuts: &'static str,
     action: FormatAction,
+    active: bool,
     view: Entity<OfflineShell>,
     focus_handle: FocusHandle,
 ) -> impl IntoElement {
@@ -2497,6 +2534,14 @@ fn formatting_action_button(
         .accessibility_id(id)
         .aria_label(accessible_name)
         .aria_keyshortcuts(shortcuts)
+        // The action is a toggle now: pressing it on already-formatted source
+        // removes the markers. Publishing the state is what makes that legible
+        // to a screen reader instead of a surprise on activation.
+        .aria_toggled(if active {
+            gpui::accesskit::Toggled::True
+        } else {
+            gpui::accesskit::Toggled::False
+        })
         .cursor_pointer()
         .on_click(move |_, window, cx| {
             let changed = view.update(cx, |shell, cx| {
@@ -2522,7 +2567,7 @@ fn formatting_action_button(
         })
         .px_3()
         .py_1()
-        .bg(rgb(SURFACE_HIGHLIGHT))
+        .bg(rgb(if active { ACCENT } else { SURFACE_HIGHLIGHT }))
         .border_1()
         .border_color(rgb(LINE))
         .text_color(rgb(TEXT))
@@ -2626,7 +2671,12 @@ fn document_action_button(
         .child(label)
 }
 
-fn formatting_toolbar(view: Entity<OfflineShell>, focus_handle: FocusHandle) -> impl IntoElement {
+fn formatting_toolbar(
+    view: Entity<OfflineShell>,
+    focus_handle: FocusHandle,
+    bold_active: bool,
+    italic_active: bool,
+) -> impl IntoElement {
     div()
         .w_full()
         .flex()
@@ -2637,6 +2687,7 @@ fn formatting_toolbar(view: Entity<OfflineShell>, focus_handle: FocusHandle) -> 
             "Bold Markdown source",
             "Control+B Meta+B",
             FormatAction::Bold,
+            bold_active,
             view.clone(),
             focus_handle.clone(),
         ))
@@ -2647,6 +2698,7 @@ fn formatting_toolbar(view: Entity<OfflineShell>, focus_handle: FocusHandle) -> 
             "Italic Markdown source",
             "Control+I Meta+I",
             FormatAction::Italic,
+            italic_active,
             view.clone(),
             focus_handle.clone(),
         ))
@@ -2689,6 +2741,8 @@ fn workspace(
     selection_reversed: bool,
     document_status: String,
     file_operation_in_progress: bool,
+    bold_active: bool,
+    italic_active: bool,
 ) -> impl IntoElement {
     let file_action_label = if file_operation_in_progress {
         "Working…"
@@ -2827,7 +2881,12 @@ fn workspace(
                         .child(document_status),
                 )
                 .child(div().h(px(8.)))
-                .child(formatting_toolbar(view.clone(), focus_handle.clone()))
+                .child(formatting_toolbar(
+                    view.clone(),
+                    focus_handle.clone(),
+                    bold_active,
+                    italic_active,
+                ))
                 .child(div().h(px(8.)))
                 .child(
                     div()
@@ -5947,6 +6006,55 @@ mod tests {
         });
         assert_eq!(source, "_A_**🙂**Z");
         assert_eq!(selection, 1..2);
+
+        // Pressing the same shortcut again removes the markers instead of
+        // stacking a second pair, and the toolbar reports the state.
+        let bold_pressed = |cx: &VisualTestContext| {
+            let update = cx.accessibility_tree_update()?;
+            let (_, node) = update.nodes.iter().find(|(_, node)| {
+                node.role() == Role::Button && node.label() == Some("Bold Markdown source")
+            })?;
+            node.toggled()
+        };
+        cx.simulate_keystrokes("ctrl-i");
+        cx.run_until_parked();
+        let (source, selection) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.full_text(), draft.selection_utf16())
+        });
+        assert_eq!(source, "A**🙂**Z");
+        // Wrapping moved the selection from `A` to the `A` inside `_A_`; removing
+        // the pair puts it back on `A` at 0..1. The round trip is symmetric, and
+        // asserting the wrapped offset here would have been asserting a bug.
+        assert_eq!(selection, 0..1);
+
+        // In `A**🙂**Z` the emoji is UTF-16 3..5; 1..3 would select the markers
+        // themselves, which is a different (and also supported) shape.
+        cx.update(|_, app| {
+            view.update(app, |shell, cx| {
+                shell.draft.set_selection_utf16(3..5).unwrap();
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            bold_pressed(&cx),
+            Some(gpui::accesskit::Toggled::True),
+            "selecting text inside ** ** must report Bold as pressed"
+        );
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        let (source, selection) = cx.update(|_, app| {
+            let draft = &view.read(app).draft;
+            (draft.full_text(), draft.selection_utf16())
+        });
+        assert_eq!(source, "A🙂Z");
+        assert_eq!(selection, 1..3);
+        assert_eq!(
+            bold_pressed(&cx),
+            Some(gpui::accesskit::Toggled::False),
+            "removing the markers must clear the pressed state"
+        );
     }
 
     #[test]

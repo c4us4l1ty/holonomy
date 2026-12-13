@@ -45,6 +45,19 @@ pub const MAX_UNDO_HISTORY_BYTES: usize = TARGET_WINDOW_BYTES;
 /// Maximum number of edit records retained across both history directions.
 pub const MAX_UNDO_HISTORY_ENTRIES: usize = 128;
 
+/// Longest delimiter pair [`MarkdownDraft::toggle_delimiters`] recognises as
+/// already applied, per side.
+///
+/// A delimiter longer than this is not rejected; it simply always wraps, because
+/// deciding whether it is "already there" would mean reading an unbounded amount
+/// of source before every format keystroke.
+pub const MAX_DELIMITER_BYTES: usize = 32;
+
+/// How far [`MarkdownDraft::toggle_delimiters`] looks past the selection for an
+/// adjacent delimiter pair. Bounded on purpose: the check runs on the keystroke
+/// path and must not scale with the document.
+const DELIMITER_PROBE_BYTES: usize = 32;
+
 /// A small UTF-8 Markdown draft with a fixed-capacity text buffer.
 ///
 /// It preserves Markdown as source text and performs byte-range edits only at
@@ -111,6 +124,17 @@ impl EditRecord {
 struct EditHistory {
     undo: VecDeque<EditRecord>,
     redo: Vec<EditRecord>,
+}
+
+/// The single recorded edit that strips an existing delimiter pair.
+#[derive(Debug, Eq, PartialEq)]
+struct UnwrapPlan {
+    /// Pre-edit byte range replaced by `replacement`.
+    span: Range<usize>,
+    /// Source that replaces `span` (the delimiters' contents).
+    replacement: String,
+    /// Selection to place inside `replacement`, in replacement-local bytes.
+    selection_after_in_replacement: Range<usize>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -695,6 +719,170 @@ impl MarkdownDraft {
         let reversed = self.selection_reversed;
         self.finish_pending_composition();
         self.replace_range_recorded(range, &replacement, inner_start..inner_end, reversed)
+    }
+
+    /// Whether `prefix`/`suffix` already surround the current selection, so
+    /// that [`Self::toggle_delimiters`] would remove them.
+    ///
+    /// This is the state a toolbar publishes as "pressed". It is a property of
+    /// the source text, not of the active preview window: the shell additionally
+    /// refuses a toggle whose selection is outside that window, so a pressed
+    /// button can still decline to act. Bounded — it reads at most
+    /// [`MAX_DELIMITER_BYTES`] plus a probe on each side, never the document.
+    pub fn delimiters_active(&self, prefix: &str, suffix: &str) -> bool {
+        if prefix.is_empty() && suffix.is_empty() {
+            return false;
+        }
+        self.unwrap_plan(prefix, suffix).is_some()
+    }
+
+    /// Remove `prefix`/`suffix` if they are already around the selection, or
+    /// otherwise wrap it as [`Self::surround_selection`] does.
+    ///
+    /// Three shapes count as "already applied", checked in this order:
+    ///
+    /// 1. the selection *is* the markers plus their content (`**bold**`
+    ///    selected) — the markers are stripped from inside it;
+    /// 2. the markers sit *outside* the selection (`bold` selected inside
+    ///    `**bold**`) — they are removed and the selection is preserved;
+    /// 3. the caret sits between a marker pair with nothing between them
+    ///    (an empty pair just inserted) — the pair is removed and the caret
+    ///    returns to where it was.
+    ///
+    /// Case 3 is textual, not structural: a caret between the closing marker of
+    /// one span and the opening marker of the next reads the same way and will
+    /// be joined. That is the same ambiguity the wrap it undoes produced, so the
+    /// round trip still returns the original source.
+    ///
+    /// Every form is a single record in the bounded history, so one undo
+    /// restores both the source and the selection. Delimiters longer than
+    /// [`MAX_DELIMITER_BYTES`] are never treated as applied; they simply wrap.
+    pub fn toggle_delimiters(&mut self, prefix: &str, suffix: &str) -> Result<bool, DraftError> {
+        if prefix.is_empty() && suffix.is_empty() {
+            return Ok(false);
+        }
+        let Some(plan) = self.unwrap_plan(prefix, suffix) else {
+            return self.surround_selection(prefix, suffix);
+        };
+        let reversed = self.selection_reversed;
+        self.finish_pending_composition();
+        self.replace_range_recorded(
+            plan.span,
+            &plan.replacement,
+            plan.selection_after_in_replacement,
+            reversed,
+        )
+    }
+
+    /// The edit that removes an existing delimiter pair, in pre-edit offsets.
+    fn unwrap_plan(&self, prefix: &str, suffix: &str) -> Option<UnwrapPlan> {
+        if prefix.is_empty()
+            || suffix.is_empty()
+            || prefix.len() > MAX_DELIMITER_BYTES
+            || suffix.len() > MAX_DELIMITER_BYTES
+        {
+            return None;
+        }
+        let width = DELIMITER_PROBE_BYTES.max(prefix.len()).max(suffix.len());
+        let selection = self.selection.clone();
+
+        if selection.is_empty() {
+            let before = self.probe_before(selection.start, width);
+            let after = self.probe_after(selection.end, width);
+            if before.ends_with(prefix) && after.starts_with(suffix) {
+                let span_start = selection.start - prefix.len();
+                return Some(UnwrapPlan {
+                    span: span_start..selection.end + suffix.len(),
+                    replacement: String::new(),
+                    selection_after_in_replacement: 0..0,
+                });
+            }
+            return None;
+        }
+
+        // The selection carries its own markers.
+        if selection.len() >= prefix.len() + suffix.len()
+            && self.probe_range_head(&selection, width).starts_with(prefix)
+            && self.probe_range_tail(&selection, width).ends_with(suffix)
+        {
+            let inner = self
+                .window_or_empty(&(selection.start + prefix.len()..selection.end - suffix.len()));
+            if inner.len() != selection.len() - prefix.len() - suffix.len() {
+                return None;
+            }
+            let inner_len = inner.len();
+            return Some(UnwrapPlan {
+                span: selection,
+                replacement: inner,
+                selection_after_in_replacement: 0..inner_len,
+            });
+        }
+
+        // The markers sit outside the selection.
+        let before = self.probe_before(selection.start, width);
+        let after = self.probe_after(selection.end, width);
+        if before.ends_with(prefix) && after.starts_with(suffix) {
+            let selected = self.window_or_empty(&selection);
+            if selected.len() != selection.len() {
+                return None;
+            }
+            let selected_len = selected.len();
+            return Some(UnwrapPlan {
+                span: selection.start - prefix.len()..selection.end + suffix.len(),
+                replacement: selected,
+                selection_after_in_replacement: 0..selected_len,
+            });
+        }
+
+        None
+    }
+
+    /// At most `width` bytes ending exactly at `offset`, snapped back to a
+    /// character boundary.
+    fn probe_before(&self, offset: usize, width: usize) -> String {
+        let offset = offset.min(self.source.len_bytes());
+        let mut start = offset.saturating_sub(width);
+        while start < offset && !self.source.is_char_boundary(start) {
+            start += 1;
+        }
+        if start >= offset {
+            return String::new();
+        }
+        self.source
+            .copy_window(start, offset - start)
+            .unwrap_or_default()
+    }
+
+    /// At most `width` bytes starting at `offset`; a trailing partial code point
+    /// is excluded by `copy_window`.
+    fn probe_after(&self, offset: usize, width: usize) -> String {
+        if offset >= self.source.len_bytes() || width == 0 {
+            return String::new();
+        }
+        let available = (self.source.len_bytes() - offset).min(width);
+        self.source
+            .copy_window(offset, available)
+            .unwrap_or_default()
+    }
+
+    /// At most `width` bytes from the start of `range`.
+    fn probe_range_head(&self, range: &Range<usize>, width: usize) -> String {
+        self.probe_after(range.start, width.min(range.len()))
+    }
+
+    /// At most `width` bytes from the end of `range`.
+    fn probe_range_tail(&self, range: &Range<usize>, width: usize) -> String {
+        let width = width.min(range.len());
+        if width == 0 {
+            return String::new();
+        }
+        let mut start = range.end - width;
+        while start > range.start && !self.source.is_char_boundary(start) {
+            start -= 1;
+        }
+        self.source
+            .copy_window(start, range.end - start)
+            .unwrap_or_default()
     }
 
     fn replace_range_recorded(
@@ -1404,6 +1592,133 @@ mod tests {
         assert!(draft.redo());
         assert_eq!(draft.full_text(), "a**b");
         assert_eq!(draft.selection_utf16(), 2..2);
+    }
+
+    #[test]
+    fn toggling_the_same_delimiters_restores_the_exact_original_source() {
+        for (source, selection) in [
+            ("A🙂Z", 1..3usize),
+            ("Café", 0..4),
+            ("", 0..0),
+            ("a\r\nb", 1..3),
+            ("é", 0..1),
+        ] {
+            let mut draft = MarkdownDraft::from_markdown(source).unwrap();
+            draft.set_selection_utf16(selection.clone()).unwrap();
+            assert!(!draft.delimiters_active("**", "**"));
+            assert!(draft.toggle_delimiters("**", "**").unwrap());
+            assert!(draft.delimiters_active("**", "**"));
+            assert!(draft.toggle_delimiters("**", "**").unwrap());
+            assert_eq!(draft.full_text(), source, "round trip of {source:?}");
+            assert_eq!(draft.selection_utf16(), selection);
+            assert!(!draft.delimiters_active("**", "**"));
+            // Wrap and unwrap are one record each, so one undo restores the
+            // wrapped source and a second restores the original.
+            assert!(draft.undo());
+            assert!(draft.delimiters_active("**", "**"));
+            assert!(draft.undo());
+            assert_eq!(draft.full_text(), source);
+            assert_eq!(draft.selection_utf16(), selection);
+        }
+    }
+
+    #[test]
+    fn toggling_removes_markers_that_wrap_the_selection() {
+        // In UTF-16 this source is A=0, *=1, *=2, 🙂=3..5, *=5, *=6, Z=7: the
+        // emoji occupies two units, not one.
+        let mut draft = MarkdownDraft::from_markdown("A**🙂**Z").unwrap();
+        draft.set_selection_utf16(3..5).unwrap();
+        assert!(draft.delimiters_active("**", "**"));
+        assert!(draft.toggle_delimiters("**", "**").unwrap());
+        assert_eq!(draft.full_text(), "A🙂Z");
+        assert_eq!(draft.selection_utf16(), 1..3);
+        assert!(!draft.delimiters_active("**", "**"));
+
+        // One undo restores both the markers and the original selection.
+        assert!(draft.undo());
+        assert_eq!(draft.full_text(), "A**🙂**Z");
+        assert_eq!(draft.selection_utf16(), 3..5);
+        assert!(draft.redo());
+        assert_eq!(draft.full_text(), "A🙂Z");
+    }
+
+    #[test]
+    fn toggling_a_selection_that_is_the_markers_and_their_content_strips_them() {
+        // 1..7 in UTF-16 is exactly `**🙂**`; 1..5 would be `**🙂`, whose tail is
+        // not a closing marker.
+        let mut draft = MarkdownDraft::from_markdown("A**🙂**Z").unwrap();
+        draft.set_selection_utf16(1..7).unwrap();
+        assert!(draft.delimiters_active("**", "**"));
+        assert!(draft.toggle_delimiters("**", "**").unwrap());
+        assert_eq!(draft.full_text(), "A🙂Z");
+        assert_eq!(draft.selection_utf16(), 1..3, "the content stays selected");
+        assert!(draft.undo());
+        assert_eq!(draft.full_text(), "A**🙂**Z");
+        assert_eq!(draft.selection_utf16(), 1..7);
+    }
+
+    #[test]
+    fn toggling_an_empty_pair_at_the_caret_removes_it() {
+        let mut draft = MarkdownDraft::from_markdown("ab").unwrap();
+        draft.set_selection_utf16(1..1).unwrap();
+        assert!(!draft.delimiters_active("*", "*"));
+        assert!(draft.toggle_delimiters("*", "*").unwrap());
+        assert_eq!(draft.full_text(), "a**b");
+        assert_eq!(draft.selection_utf16(), 2..2);
+        assert!(draft.delimiters_active("*", "*"));
+        assert!(draft.toggle_delimiters("*", "*").unwrap());
+        assert_eq!(draft.full_text(), "ab");
+        assert_eq!(draft.selection_utf16(), 1..1);
+    }
+
+    #[test]
+    fn a_selection_covering_an_empty_pair_strips_it() {
+        // `****` with everything selected is the degenerate case where the head
+        // and tail probes read the same bytes; the empty content is correct.
+        let mut draft = MarkdownDraft::from_markdown("****").unwrap();
+        draft.set_selection_utf16(0..4).unwrap();
+        // The selection is exactly prefix+suffix, so case 1 applies and empties
+        // it; this is the documented behaviour, not a wrap.
+        assert!(draft.delimiters_active("**", "**"));
+        assert!(draft.toggle_delimiters("**", "**").unwrap());
+        assert_eq!(draft.full_text(), "");
+        assert!(draft.undo());
+        assert_eq!(draft.full_text(), "****");
+        assert_eq!(draft.selection_utf16(), 0..4);
+    }
+
+    #[test]
+    fn delimiter_state_ignores_pairs_across_a_line_or_code_point_boundary() {
+        let mut draft = MarkdownDraft::from_markdown("A*\n*Z").unwrap();
+        draft.set_selection_utf16(2..2).unwrap();
+        assert!(draft.toggle_delimiters("*", "*").unwrap());
+        // No pair is adjacent, so the caret gets a fresh pair at 2..2, not 3..3.
+        assert_eq!(draft.full_text(), "A***\n*Z");
+    }
+
+    #[test]
+    fn a_delimiter_longer_than_the_probe_bound_wraps_instead_of_unwrapping() {
+        let long = "x".repeat(MAX_DELIMITER_BYTES + 1);
+        let mut draft = MarkdownDraft::from_markdown("ab").unwrap();
+        draft.set_selection_utf16(1..1).unwrap();
+        assert!(!draft.delimiters_active(&long, &long));
+        assert!(draft.toggle_delimiters(&long, &long).unwrap());
+        assert_eq!(draft.full_text(), format!("a{long}{long}b"));
+    }
+
+    #[test]
+    fn delimiters_near_the_document_edges_do_not_read_past_the_bounds() {
+        let mut draft = MarkdownDraft::from_markdown("**x**").unwrap();
+        draft.set_selection_utf16(0..5).unwrap();
+        assert!(draft.delimiters_active("**", "**"));
+        assert!(draft.toggle_delimiters("**", "**").unwrap());
+        assert_eq!(draft.full_text(), "x");
+
+        let mut draft = MarkdownDraft::from_markdown("**x**").unwrap();
+        draft.set_selection_utf16(2..3).unwrap();
+        assert!(draft.toggle_delimiters("**", "**").unwrap());
+        assert_eq!(draft.full_text(), "x");
+        assert_eq!(draft.selection_utf16(), 0..1);
     }
 
     #[test]
