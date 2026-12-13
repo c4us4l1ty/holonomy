@@ -523,11 +523,11 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], FormatError> {
 /// Wrap the file key under the passphrase-derived master key and store it in the
 /// header's passphrase slot: `nonce(24) wrapped(32) tag(16)`.
 fn wrap_file_key(
-    master: &[u8; crypto::MASTER_KEY_LEN],
+    master: &crypto::MasterKey,
     file_key: &crypto::FileKey,
 ) -> Result<[u8; size::PASSPHRASE_SLOT_LEN], FormatError> {
     let nonce = crypto::random_nonce()?;
-    let wrapped = crypto::aead_seal(master, &nonce, FILE_KEY_AAD, file_key.as_bytes())?;
+    let wrapped = crypto::aead_seal(master.as_bytes(), &nonce, FILE_KEY_AAD, file_key.as_bytes())?;
     let mut slot = [0u8; size::PASSPHRASE_SLOT_LEN];
     slot[..size::AEAD_NONCE_LEN].copy_from_slice(&nonce);
     slot[size::AEAD_NONCE_LEN..].copy_from_slice(&wrapped);
@@ -535,12 +535,12 @@ fn wrap_file_key(
 }
 
 fn unwrap_file_key(
-    master: &[u8; crypto::MASTER_KEY_LEN],
+    master: &crypto::MasterKey,
     slot: &[u8; size::PASSPHRASE_SLOT_LEN],
 ) -> Result<crypto::FileKey, FormatError> {
     let nonce = &slot[..size::AEAD_NONCE_LEN];
     let wrapped = &slot[size::AEAD_NONCE_LEN..];
-    let key_bytes = crypto::aead_open(master, nonce, FILE_KEY_AAD, wrapped)
+    let key_bytes = crypto::aead_open(master.as_bytes(), nonce, FILE_KEY_AAD, wrapped)
         .map_err(|_| FormatError::RecordAuthFailed)?;
     crypto::FileKey::from_bytes(&key_bytes).map_err(FormatError::Crypto)
 }
@@ -1284,7 +1284,7 @@ pub struct Session {
     /// The passphrase-derived master key, retained so compaction can mint a new
     /// salt and re-wrap the *new* file key without asking for the passphrase
     /// again. Holding it costs nothing extra: it already unlocked the file.
-    master: [u8; crypto::MASTER_KEY_LEN],
+    master: crypto::MasterKey,
     text: String,
     epoch: u32,
     commits: usize,
@@ -1351,7 +1351,7 @@ impl Session {
         header: Header,
         header_len: usize,
         file_key: crypto::FileKey,
-        master: [u8; crypto::MASTER_KEY_LEN],
+        master: crypto::MasterKey,
         bytes: &[u8],
     ) -> Result<Self, FormatError> {
         let scan = scan_with_key(&header, header_len, &file_key, bytes)?;
@@ -1612,7 +1612,7 @@ pub struct PreparedPassphraseChange {
     /// The fully re-sealed file, already verified under the new master key.
     pub bytes: Vec<u8>,
     header: Header,
-    master: [u8; crypto::MASTER_KEY_LEN],
+    master: crypto::MasterKey,
     commit_hash: [u8; COMMIT_HASH_LEN],
 }
 
@@ -1815,7 +1815,13 @@ impl Session {
         // file key and epoch, not a fresh salt; the salt's job (defeating
         // precomputation for a *new* file) is served by the file being new.
         let salt = self.header.salt;
-        let master = self.master;
+        // `MasterKey` is deliberately not `Clone`, so the value is taken by
+        // replace rather than copied. The zeroed placeholder is dropped and
+        // overwritten immediately below, so no usable key sits in it.
+        let master = std::mem::replace(
+            &mut self.master,
+            crypto::MasterKey::from_bytes([0; crypto::MASTER_KEY_LEN]),
+        );
         let file_key = crypto::FileKey::from_bytes(&random_bytes::<32>()?)?;
         let file_key_wrap = wrap_file_key(&master, &file_key)?;
 
