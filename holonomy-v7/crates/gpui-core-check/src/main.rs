@@ -6622,8 +6622,7 @@ mod tests {
             .nodes
             .iter()
             .find(|(_, node)| {
-                node.role() == Role::TextInput
-                    && node.label() == Some("Markdown source editor")
+                node.role() == Role::TextInput && node.label() == Some("Markdown source editor")
             })
             .and_then(|(_, node)| node.text_selection())
             .expect("focused editor must expose the found range");
@@ -6646,8 +6645,7 @@ mod tests {
             .nodes
             .iter()
             .find(|(_, node)| {
-                node.role() == Role::TextInput
-                    && node.label() == Some("Markdown source editor")
+                node.role() == Role::TextInput && node.label() == Some("Markdown source editor")
             })
             .and_then(|(_, node)| node.text_selection())
             .expect("TextInput must expose the previous found range");
