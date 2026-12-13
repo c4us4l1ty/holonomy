@@ -374,6 +374,11 @@ impl MarkdownDraft {
             _ => return false,
         };
 
+        // The bounded search is the same three-part shape the `&str` version had:
+        // search away from the selection, and only if that finds nothing wrap to
+        // the other end. `find_*_exact(query, bound)` means "within `[..bound]`" and
+        // "within `[bound..]`", so the first branch needs no extra filtering — but
+        // the wrap branch does, or it re-finds the occurrence being searched from.
         let found = if previous {
             self.source
                 .find_previous_exact(&query, selection.start)
@@ -384,13 +389,20 @@ impl MarkdownDraft {
                         .find_previous_exact(&query, self.source.len_bytes())
                         .ok()
                         .flatten()
+                        .filter(|found| found.end > selection.end)
                 })
         } else {
             self.source
                 .find_next_exact(&query, selection.end)
                 .ok()
                 .flatten()
-                .or_else(|| self.source.find_next_exact(&query, 0).ok().flatten())
+                .or_else(|| {
+                    self.source
+                        .find_next_exact(&query, 0)
+                        .ok()
+                        .flatten()
+                        .filter(|found| found.start < selection.start)
+                })
         };
 
         let Some(found) = found else {
@@ -835,15 +847,33 @@ impl MarkdownDraft {
         });
     }
 
-    /// The text in `range`, or `""` when the range is out of bounds.
+    /// The text in `range` as an owned string, or `""` if the range is invalid.
     ///
-    /// The previous `&self.source[range]` panicked on a bad range; every caller
-    /// here has already validated, so an empty window is the honest fallback and
-    /// keeps these comparisons total.
+    /// Reads through bounded windows and concatenates, because `copy_window` caps
+    /// each request at 4 KiB and these ranges are as large as an undo payload.
+    /// The first version of this called `copy_window` once and fell back to `""`,
+    /// which silently dropped the `removed` text of every edit larger than 4 KiB —
+    /// the undo records became no-ops and the history budget stopped being
+    /// consumed. Caught by `undo_history_obeys_byte_and_entry_budgets…`.
     fn window_or_empty(&self, range: &Range<usize>) -> String {
-        self.source
-            .copy_window(range.start, range.len())
-            .unwrap_or_default()
+        if range.start > range.end || range.end > self.source.len_bytes() {
+            return String::new();
+        }
+        let mut text = String::with_capacity(range.len());
+        let mut offset = range.start;
+        while offset < range.end {
+            match self
+                .source
+                .copy_window(offset, (range.end - offset).min(CHUNKED_SOURCE_QUERY_BYTES))
+            {
+                Ok(window) if !window.is_empty() => {
+                    offset += window.len();
+                    text.push_str(&window);
+                }
+                _ => return String::new(),
+            }
+        }
+        text
     }
 
     fn validate_replacement(
