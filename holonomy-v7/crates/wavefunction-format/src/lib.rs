@@ -3228,12 +3228,14 @@ mod tests {
         // unchanged afterwards, and the session must still write files that open.
         let bytes = write_document(b"pw", "a").expect("write");
         let mut session = Session::unlock(b"pw", &bytes).expect("unlock");
-        let master_before = session.master.as_bytes();
+        // Copied out because `as_bytes` lends a slice tied to the session, which
+        // the `compact` call below needs mutably.
+        let master_before = session.master.as_bytes().to_owned();
 
         let compacted = session.compact().expect("compaction");
         assert_eq!(
             session.master.as_bytes(),
-            master_before,
+            master_before.as_slice(),
             "compaction must not disturb the master key"
         );
         assert!(!compacted.is_empty());
