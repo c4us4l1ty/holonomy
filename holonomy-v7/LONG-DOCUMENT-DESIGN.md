@@ -108,15 +108,17 @@ Reusing `ViewportFrame`'s existing instrumentation (`requested_source_bytes`, `m
 ### Sequencing
 
 1. **Done.** Adapter interface + revision counter against `MarkdownDraft`, with the 14 production call sites converted. This was a refactor with no behaviour change and no new capability.
-2. **Done, and it turned out different from what was planned.** The plan was to swap the backing store to `ChunkedSource` and leave the tests alone. That is the wrong shape, for a reason the plan did not anticipate: `ChunkedSource` holds a `Vec<Piece>` and cannot return a `&str` for any window, so *every* test assertion that read `as_markdown()` — 73 in the shell, 49 in `text-window` — would have had to change anyway. "The 73 test sites untouched" was never achievable once the borrow went away.
+2. **Done.** `MarkdownDraft` now backs onto `ChunkedSource`; `as_markdown()` is deleted rather than narrowed, because it had no callers left. Consequences worth knowing:
 
-   So enforcement came first instead: `as_markdown()` is now `pub(crate)`. The compiler, not a doc comment, keeps whole-document reads out of the shell. Callers that want the document by value use `MarkdownDraft::full_text()`, which goes through bounded windows and allocates on purpose, so the cost is visible at the call site.
+   - **The 10 MiB up-front reservation is gone.** The old draft held `String::with_capacity(MAX_MARKDOWN_DRAFT_BYTES)` from construction, so an empty draft cost 10 MiB. A test asserted that reservation; it now asserts an empty draft retains no backing storage.
+   - **`text_for_utf16_range` returns `String`, not `&str`** — a piece table cannot lend a contiguous slice across leaves. All three callers already accepted an owned value.
+   - **The `&str` navigation helpers are deleted** and the differential tests now cover the production path. Their reference implementations moved into the test module, re-derived from `unicode_segmentation` and `str` primitives so they cannot drift with the code under test.
+   - **One revision counter**, on the piece table, rather than a second one on the draft that could fall out of sync.
 
-   The backing-store swap is **deferred, not abandoned**. It is now a change confined to one crate with no shell impact, which is a strictly easier PR than the one this ordering avoided. What blocked it was that the grapheme and line-boundary helpers in `text-window` all take `&str` and are called once per keystroke.
+   The plan said "leave the 73 test sites alone." That was wrong for the reason above, and the enforcement step came first instead. Two regressions were introduced by the swap itself and caught by tests that already existed, not by reading the diff: `window_or_empty` fell back to `""` for ranges over the 4 KiB window cap, which silently emptied every large undo record *and* stopped those records consuming the history budget; and the wraparound search re-found the occurrence it started from, because whole-document search lacks the `[..start)` / `[end..]` split the `&str` version had for free.
 
-   That blocker is now half-cleared. `crate::chunked_navigation` adds piece-table versions of four of them — `adjacent_grapheme_boundary`, `grapheme_deletion_range`, `expand_to_grapheme_boundaries`, `line_bounds` — and, critically, **checks them against the `&str` originals at every char-boundary offset** rather than trusting a rewrite. Two bugs surfaced that way: a backward walk returning cluster ends instead of starts, and an `expand` that treated "touches this endpoint" as "contains this endpoint". Both would have shipped silently under a hand-written test.
+   **No benchmark is claimed.** Removing the reservation should cut resident cost at rest substantially, but the hosted performance artifacts remain uninspected and unreachable from this sandbox (items 1-2 above), so the numbers are not evidence.
 
-   Still to do before the swap: `utf16_range_to_byte_range` and `byte_range_to_utf16` over the chunked representation (the conversions exist on `ChunkedSource`, so this is wiring rather than new logic), and then replacing the four helpers `MarkdownDraft` actually calls. The differential tests stay as the safety net for that step.
 3. Then decide option (a) versus (b) for the transfer boundary, because by that point the store change is a separate, measurable PR.
 
 The order still matters for the same reason: doing the swap first would have produced the 66-site rewrite this contract exists to avoid, and the 87-site count above shows it was even larger than estimated.
