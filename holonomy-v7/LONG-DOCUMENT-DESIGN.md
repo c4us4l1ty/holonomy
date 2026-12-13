@@ -102,7 +102,7 @@ Reusing `ViewportFrame`'s existing instrumentation (`requested_source_bytes`, `m
 
 - every payload handed to GPUI or AccessKit is ≤4 KiB;
 - total bytes materialized for one paint is proportional to viewport plus overscan, not to document length;
-- a paint or edit path performs zero full-document materializations — asserted, not asserted-by-comment;
+- a paint or edit path performs zero full-document materializations — asserted, not asserted-by-comment. `gpui-core-check` now has `transfer_boundary_tests`, which checks the shell's own source: every call to `flatten_for_transfer`, `full_text`, or `contents_equal` must sit in an allowlisted named transfer point, and none may appear in `render`, `text_for_range`, `replace_and_mark_text_in_range`, `selected_text_range`, `text_length_utf16`, or `text_input_editable_range`. **It is a lexical check on source text, not a call graph.** It catches the realistic mistake — reaching for the whole document inside an event handler — and would not catch a call routed through a callback or trait object. Two self-checks keep it honest: the accessor sweep must find calls, and each entry-point name must still exist, so a rename cannot leave it covering nothing. The second one immediately caught a wrong entry-point name I had written;
 - selection and composition are held globally as offsets and never derived by materializing text.
 
 ### Sequencing
