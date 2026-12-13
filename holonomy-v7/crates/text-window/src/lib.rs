@@ -1845,14 +1845,21 @@ mod tests {
 
     #[test]
     fn query_search_never_returns_a_range_that_splits_a_code_point() {
-        // In UTF-16 this source is 🙂=0..2, x=2..3, 🙂=3..5, so a caret at 3 is
-        // still inside the second emoji's two units.
+        // In UTF-16 this source is 🙂=0..2, x=2..3, 🙂=3..5. Searching forward
+        // from the start finds the first emoji; searching forward from inside
+        // that hit starts after it, so the next call finds the second one. Every
+        // returned range covers a whole code point.
         let mut draft = MarkdownDraft::from_markdown("🙂x🙂").unwrap();
-        draft.set_selection_utf16(3..3).unwrap();
+        draft.set_selection_utf16(0..0).unwrap();
         assert!(draft.find_query("🙂", false));
-        assert_eq!(draft.selection_utf16(), 0..2, "wrapped to the first emoji");
+        assert_eq!(draft.selection_utf16(), 0..2);
+        assert_eq!(draft.window_or_empty(&draft.selection_bytes()), "🙂");
         assert!(draft.find_query("🙂", false));
         assert_eq!(draft.selection_utf16(), 3..5);
+        assert_eq!(draft.window_or_empty(&draft.selection_bytes()), "🙂");
+        // And a wrap back to the start rather than a third, imaginary match.
+        assert!(draft.find_query("🙂", false));
+        assert_eq!(draft.selection_utf16(), 0..2);
         assert_eq!(draft.window_or_empty(&(draft.selection_bytes())), "🙂");
     }
 
