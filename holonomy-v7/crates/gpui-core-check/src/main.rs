@@ -6028,9 +6028,11 @@ mod tests {
         // asserting the wrapped offset here would have been asserting a bug.
         assert_eq!(selection, 0..1);
 
+        // In `A**🙂**Z` the emoji is UTF-16 3..5; 1..3 would select the markers
+        // themselves, which is a different (and also supported) shape.
         cx.update(|_, app| {
             view.update(app, |shell, cx| {
-                shell.draft.set_selection_utf16(1..3).unwrap();
+                shell.draft.set_selection_utf16(3..5).unwrap();
                 cx.notify();
             });
         });
