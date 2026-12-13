@@ -2382,6 +2382,8 @@ impl Render for OfflineShell {
                 selection_reversed,
                 document_status,
                 file_operation_in_progress,
+                bold_active,
+                italic_active,
             )))
             .child(status_bar())
     }
@@ -2739,6 +2741,8 @@ fn workspace(
     selection_reversed: bool,
     document_status: String,
     file_operation_in_progress: bool,
+    bold_active: bool,
+    italic_active: bool,
 ) -> impl IntoElement {
     let file_action_label = if file_operation_in_progress {
         "Working…"
