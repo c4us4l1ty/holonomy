@@ -6606,6 +6606,8 @@ const WHOLE_DOCUMENT_ACCESSORS: [&str; 3] = ["flatten_for_transfer", "full_text"
 
 #[cfg(test)]
 mod transfer_boundary_tests {
+    use super::{PER_EVENT_ENTRY_POINTS, WHOLE_DOCUMENT_ACCESSORS, WHOLE_DOCUMENT_ALLOWLIST};
+
     /// The source of this file, so the guard reads production code only.
     fn production_source() -> &'static str {
         include_str!("main.rs")
