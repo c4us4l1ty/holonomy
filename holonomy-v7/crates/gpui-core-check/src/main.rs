@@ -6565,3 +6565,136 @@ fn main() {
         }
     });
 }
+
+/// §5's transfer-boundary rule, enforced over this file's own source.
+///
+/// `LONG-DOCUMENT-DESIGN.md` §5 option (b) says the single whole-document
+/// materialisation is acceptable **only** if something fails when it is reached
+/// from a paint or edit path. A call-graph walk over Rust source is not something
+/// this prototype has, and hand-maintained lists rot, so this checks the two
+/// things that are actually true of the code and cheap to verify:
+///
+/// 1. every call to a whole-document accessor names its enclosing function, and
+///    that function is in the allowlist below;
+/// 2. none of the file's per-frame and per-keystroke entry points contains one.
+///
+/// This is a lexical guard, not a proof: a call routed through a callback or a
+/// trait object could still slip past it. It is stated that way here because the
+/// difference matters when reading the claim in §5 — this catches the mistake
+/// people actually make (reaching for the whole document inside an event
+/// handler), not a determined attempt to evade it.
+const WHOLE_DOCUMENT_ALLOWLIST: [&str; 5] = [
+    // Named transfer points: the document is being created or saved.
+    "create_protected",
+    "save_protected",
+    "sync_protected_draft",
+    "begin_export",
+    // A comparison of two buffers at a prompt, not a materialisation of one.
+    "begin_import",
+];
+
+const PER_EVENT_ENTRY_POINTS: [&str; 6] = [
+    "fn render",
+    "fn text_for_range",
+    "fn replace_and_mark_text_in_range",
+    "fn selected_text_range",
+    "fn text_length_utf16",
+    "fn text_input_editable_range",
+];
+
+const WHOLE_DOCUMENT_ACCESSORS: [&str; 3] = ["flatten_for_transfer", "full_text", "contents_equal"];
+
+#[cfg(test)]
+mod transfer_boundary_tests {
+    use super::{PER_EVENT_ENTRY_POINTS, WHOLE_DOCUMENT_ACCESSORS, WHOLE_DOCUMENT_ALLOWLIST};
+
+    /// The source of this file, so the guard reads production code only.
+    fn production_source() -> &'static str {
+        include_str!("main.rs")
+            .split("#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("the test module follows production code")
+    }
+
+    /// The function enclosing `offset`, by scanning back for a `fn` line.
+    fn enclosing_function(source: &str, offset: usize) -> Option<String> {
+        source[..offset].rfind("fn ").map(|start| {
+            source[start + 3..]
+                .split(|character: char| !character.is_alphanumeric() && character != '_')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+    }
+
+    #[test]
+    fn every_whole_document_call_is_a_named_transfer_point() {
+        let source = production_source();
+        // Everything before the last top-level `use` statement is imports.
+        let imports_end = source.rfind("\nuse ").map(|index| {
+            source[index + 1..]
+                .find(';')
+                .map_or(index, |end| index + 1 + end)
+        });
+        let mut found = 0;
+        for accessor in WHOLE_DOCUMENT_ACCESSORS {
+            for (offset, _) in source.match_indices(accessor) {
+                // Skip the definition and any doc comment mention.
+                let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
+                let line_end = source[offset..]
+                    .find('\n')
+                    .map_or(source.len(), |index| offset + index);
+                let line = &source[line_start..line_end];
+                // Imports, constants, and doc comments mention these names
+                // without calling them. The import block is skipped by position
+                // rather than by parsing, because a multi-line `use` cannot be
+                // recognised from one line.
+                let trimmed = line.trim_start();
+                if imports_end.is_some_and(|end| offset < end)
+                    || trimmed.starts_with("//")
+                    || line.contains("const ")
+                {
+                    continue;
+                }
+                let enclosing = enclosing_function(source, offset).unwrap_or_default();
+                if enclosing == "flatten_for_transfer" || enclosing == "full_text" {
+                    continue;
+                }
+                found += 1;
+                assert!(
+                    WHOLE_DOCUMENT_ALLOWLIST.contains(&enclosing.as_str()),
+                    "{accessor} is called from `{enclosing}`, which is not a named transfer point"
+                );
+            }
+        }
+        assert!(
+            found > 0,
+            "the guard found no whole-document calls at all, so it is not testing anything"
+        );
+    }
+
+    #[test]
+    fn no_per_event_entry_point_materialises_the_document() {
+        let source = production_source();
+        for accessor in WHOLE_DOCUMENT_ACCESSORS {
+            for (offset, _) in source.match_indices(accessor) {
+                let enclosing = enclosing_function(source, offset).unwrap_or_default();
+                let is_entry_point = PER_EVENT_ENTRY_POINTS
+                    .iter()
+                    .any(|entry| enclosing == entry.trim_start_matches("fn "));
+                assert!(
+                    !is_entry_point,
+                    "{accessor} is called from the per-event entry point `{enclosing}`"
+                );
+            }
+        }
+        // The entry-point list itself must still name real functions, or the
+        // assertion above silently covers nothing.
+        for entry in PER_EVENT_ENTRY_POINTS {
+            assert!(
+                source.contains(entry),
+                "entry point `{entry}` no longer exists; update the guard"
+            );
+        }
+    }
+}
