@@ -311,8 +311,7 @@ impl MarkdownDraft {
         let head = self.selection_head_byte();
         if !extend {
             let target = if self.selection.is_empty() {
-                navigation::adjacent_grapheme_boundary(&self.source, head, forward)
-                    .unwrap_or(head)
+                navigation::adjacent_grapheme_boundary(&self.source, head, forward).unwrap_or(head)
             } else if forward {
                 self.selection.end
             } else {
@@ -392,12 +391,7 @@ impl MarkdownDraft {
                 .find_next_exact(&query, selection.end)
                 .ok()
                 .flatten()
-                .or_else(|| {
-                    self.source
-                        .find_next_exact(&query, 0)
-                        .ok()
-                        .flatten()
-                })
+                .or_else(|| self.source.find_next_exact(&query, 0).ok().flatten())
         };
 
         let Some(found) = found else {
@@ -417,14 +411,12 @@ impl MarkdownDraft {
     pub fn grapheme_deletion_range_utf16(&self, backward: bool) -> Range<usize> {
         let byte_range = if self.selection.is_empty() {
             let head = self.selection_head_byte();
-            navigation::grapheme_deletion_range(&self.source, head, backward)
-                .unwrap_or(head..head)
+            navigation::grapheme_deletion_range(&self.source, head, backward).unwrap_or(head..head)
         } else {
             let selection = self
                 .utf16_range_to_bytes(self.selection_utf16())
                 .expect("draft selection is a valid UTF-16 range");
-            navigation::expand_to_grapheme_boundaries(&self.source, selection)
-                .unwrap_or(selection)
+            navigation::expand_to_grapheme_boundaries(&self.source, selection).unwrap_or(selection)
         };
         self.byte_range_to_utf16(byte_range)
             .expect("grapheme deletion range is UTF-8 aligned")
@@ -810,7 +802,9 @@ impl MarkdownDraft {
             return;
         }
         let inserted = self.window_or_empty(&composition.current_range);
-        if !self.source.is_char_boundary(composition.current_range.start)
+        if !self
+            .source
+            .is_char_boundary(composition.current_range.start)
             || !self.source.is_char_boundary(composition.current_range.end)
         {
             self.history.undo.clear();
