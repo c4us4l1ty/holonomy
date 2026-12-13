@@ -6598,7 +6598,7 @@ const PER_EVENT_ENTRY_POINTS: [&str; 6] = [
     "fn text_for_range",
     "fn replace_and_mark_text_in_range",
     "fn selected_text_range",
-    "fn text_input_length",
+    "fn text_length_utf16",
     "fn text_input_editable_range",
 ];
 
