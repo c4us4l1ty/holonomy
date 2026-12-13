@@ -268,6 +268,129 @@ Not run: native portal/file-picker smoke for `.wavefunction` (the existing
 smoke scripts cover `.md`); the picker→passphrase→open path is covered at
 the TestPlatform/state-machine level, not by a native X11/Wayland drive.
 
+## Post-merge protected-document measurements (2026-12-13)
+
+Follow-up measurement pass on current `main` (`7e5fecf` plus the bench
+example below; measured crates unchanged since `55c15bb`). Method:
+`crates/wavefunction-store/examples/protected_bench.rs`, one operation per
+process so `/usr/bin/time -v` peak RSS is attributable per operation;
+release build (`cargo +1.99.1 build --release`), deterministic generated
+text (paragraphs with mixed-width Unicode + CRLF, one 8 KiB unbroken line,
+ASCII end-padding to the exact byte length). Sizes are plaintext text
+bytes; file bytes are the encrypted record stream. `edit` = in-memory
+`Session::append("x")` only (no publish); `save` = `Store::save_appended`
+(append + whole-file atomic publish); `compact`/`passphrase` are medians
+of 3 on one open store; `save`/`edit` medians of 5.
+
+Hardware: 13th Gen Intel Core i5-13420H (12 threads), 16 GiB RAM, Fedora
+Linux 45, kernel 7.3.4-300.fc45.x86_64, Micron 512 GB NVMe (native btrfs
+rootfs; `/tmp` is tmpfs). Governor `powersave`, battery discharging, load
+average 2.4–2.8 at start and variable during the runs — treat timings as
+same-machine observations under a powersave governor on battery, not
+quiet-machine figures. `/bin/true` peak RSS baseline: 1,492 KiB.
+
+### tmpfs (`/tmp`)
+
+| text bytes | op | median ms | max ms | peak RSS KiB |
+| --- | --- | --- | --- | --- |
+| 65,536 | create | 596.9 | 596.9 | 67,596 |
+| 65,536 | open | 593.6 | 593.6 | 67,928 |
+| 65,536 | edit | 0.34 | 0.40 | 67,724 |
+| 65,536 | save | 0.45 | 0.67 | 67,848 |
+| 65,536 | compact | 0.38 | 0.50 | 67,972 |
+| 65,536 | passphrase | 252.4 | 302.1 | 68,164 |
+| 1,048,576 | create | 639.2 | 639.2 | 69,728 |
+| 1,048,576 | open | 482.7 | 482.7 | 68,772 |
+| 1,048,576 | edit | 4.59 | 4.95 | 68,856 |
+| 1,048,576 | save | 3.97 | 4.85 | 69,000 |
+| 1,048,576 | compact | 4.04 | 4.68 | 69,192 |
+| 1,048,576 | passphrase | 198.8 | 240.2 | 73,976 |
+| 10,444,864 | create | 535.4 | 535.4 | 88,320 |
+| 10,444,864 | open | 591.5 | 591.5 | 78,036 |
+| 10,444,864 | edit | 47.1 (repeat 41.2) | 50.0 | 77,412 |
+| 10,444,864 | save | 39.7 (repeat 38.7) | 62.0 | 78,184 |
+| 10,444,864 | compact | 55.8 | 60.1 | 78,056 |
+| 10,444,864 | passphrase | 315.9 | 382.6 | 108,720 |
+
+File sizes: 65,536 → 65,909 bytes; 1,048,576 → 1,049,939; 10,444,864 →
+10,455,731 (record/commit overhead ≈0.1%).
+
+### btrfs (native NVMe rootfs, real fsync)
+
+| text bytes | op | median ms | peak RSS KiB |
+| --- | --- | --- | --- |
+| 1,048,576 | create | 597.2 | 70,080 |
+| 1,048,576 | save | 16.5 | 68,764 |
+| 1,048,576 | compact | 9.2 | 68,844 |
+| 10,444,864 | create | 644.8 | 88,120 |
+| 10,444,864 | save | 58.2 | 77,828 |
+| 10,444,864 | compact | 89.3 | 77,912 |
+
+### Reading
+
+- **Argon2id dominates fixed cost.** Create/open are ~0.5–0.65 s at every
+  size (create pays it twice: write + unlock scan). Passphrase change
+  includes one derivation plus a full decrypt/re-seal pass.
+- **Peak RSS floor is the 64 MiB Argon2 arena.** Even the 64 KiB document
+  peaks at ~67.6 MiB process RSS. At 10 MiB, open/edit/save/compact peak
+  at ~78 MiB (+~10 MiB over the small-doc floor: resident text + resident
+  file bytes). Passphrase change peaks at 108,720 KiB (~106 MiB) at
+  10 MiB: old bytes + new output bytes + verification scan text coexist
+  transiently.
+- **Edit cost is O(file size), from verification, not from transfer.**
+  In-memory append is 0.34 ms at 64 KiB, 4.6 ms at 1 MiB, 41–47 ms at
+  10 MiB (−4 KiB from the cap). `Session::append` ends in
+  `commit_appended`, which re-scans (decrypts and authenticates) the
+  *entire* file after every append. Against the design's provisional
+  ≤8 ms single-edit budget, a 10 MiB append misses by ~5× on this
+  machine; the shell's own draft edit is not the bottleneck, the
+  session's re-verification is. Ordinary save adds whole-file publish
+  (write + fsync + rename): on tmpfs it is lost in that noise
+  (~39 ms), on btrfs it adds ~10–20 ms at 10 MiB (58 ms median).
+- **Compact** re-encrypts from resident text without the per-append scan:
+  56 ms tmpfs / 89 ms btrfs at 10 MiB — cheaper than the scan it replaces
+  would suggest, and the only op whose cost is purely seal+write.
+- **Passphrase change** at 10 MiB: 316 ms median (incl. ~0.2–0.3 s
+  Argon2id) and the highest RSS (above). Acceptable as an explicit,
+  rare user action; unacceptable as a per-save path. It is not one.
+
+### Transfer-boundary recommendation (LONG-DOCUMENT-DESIGN §5, option (a) vs (b))
+
+Measured materializations at 10 MiB: session text (~10 MiB) + session
+file bytes (~10 MiB) resident in the store; shell-side
+`flatten_for_transfer` adds one full `String` (~10 MiB) transiently on
+create/save/sync; passphrase change transiently holds old bytes + new
+bytes + scan text (~30 MiB over floor). Removing the flatten/text copies
+(option (a), streaming store input + chunked session text) would save at
+most ~10–20 MiB of a ~78–106 MiB peak that is already dominated by the
+64 MiB Argon2 arena, and ~0 ms of the 41–47 ms edit path, whose cost is
+the verification scan — which (a) does not remove.
+
+**Recommendation: do not do Part B (option (a)) now.** The measured
+bottleneck is `commit_appended`'s whole-file re-scan per append, which
+is a cheaper, correctness-contained fix (verify only the appended
+records incrementally; keep the full scan on open/recovery) with a
+~5× edit-latency payoff at 10 MiB. Revisit (a) only if the draft cap
+rises well past 10 MiB — at which point the scan cost, not the copy,
+is what must be fixed first anyway. Option (b) (declared
+`flatten_for_transfer` + `transfer_boundary_tests` guard) remains the
+right boundary at this scale.
+
+### Accessibility 4 KiB limit: intentional bound, preview-window presentation
+
+`MAX_NATIVE_TEXT_QUERY_BYTES` (4 KiB) in `gpui-core-check` is the native
+text-query bound by design (design §5 budget: every payload handed to
+GPUI/AccessKit ≤4 KiB). The AT-SPI value is `accessibility_preview_value`
+= `preview_window.text(draft)` — the current ≤4 KiB preview window, with
+window-local selection offsets — never the whole document. The limit
+smoke's fixture (4,095 bytes + caret at end) fits exactly one preview
+window, so the AT-SPI value equals the whole fixture and an over-window
+keystroke is refused by the native replacement window checks; that is
+why the script reads like a "4 KiB editor limit". It is not the draft
+cap (10 MiB) and not a defect: the bound is intentional, the smoke's
+phrasing is the artifact. One constant serves both preview size and
+query cap, which is why the two look like one limit.
+
 ## Open findings
 
 Nothing found by Tasks A–E is a code defect in the measured paths: Task B
