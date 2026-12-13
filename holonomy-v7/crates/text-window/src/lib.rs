@@ -10,10 +10,11 @@ pub mod chunked_source;
 pub mod draft_view;
 pub mod viewport_adapter;
 
+use crate::chunked_navigation as navigation;
+use crate::chunked_source::{CHUNKED_SOURCE_QUERY_BYTES, ChunkedSource};
 use std::collections::VecDeque;
 use std::io::{self, Error, ErrorKind, Read};
 use std::ops::{ControlFlow, Range};
-use unicode_segmentation::UnicodeSegmentation;
 
 /// Maximum bytes in an ordinary active text window used by the v7 design.
 /// This is a target for future integration, not a measured memory guarantee.
@@ -21,11 +22,11 @@ pub const TARGET_WINDOW_BYTES: usize = 64 * 1024;
 
 /// Hard logical byte limit for the in-memory Markdown edit model.
 ///
-/// This is a real, intended limit rather than a placeholder: the draft keeps the
-/// whole document as one contiguous `String`, reserves that capacity up front,
-/// and computes every preview window by slicing it. Raising it raises the
-/// per-document resident cost by the same amount (the reservation alone is
-/// `10 MiB` at this value, before any undo history or renderer state).
+/// This is a real, intended limit rather than a placeholder. The draft backs onto
+/// a [`ChunkedSource`] piece table, so it does **not** reserve 10 MiB up front and
+/// does not compute windows by slicing one contiguous `String`. Raising the cap
+/// raises the largest document that can be held, not the resident cost of an
+/// empty or small one.
 ///
 /// It is deliberately **not** [`crate::MAX_CHUNKED_SOURCE_BYTES`]: 10 MiB is the
 /// bound for the piece-table storage prototype, whose memory is proportional to
@@ -55,20 +56,17 @@ pub const MAX_UNDO_HISTORY_ENTRIES: usize = 128;
 /// limit, so accepted edits do not need to grow the buffer.
 #[derive(Debug, Eq, PartialEq)]
 pub struct MarkdownDraft {
-    source: String,
+    /// The piece table backing the document.
+    ///
+    /// `pub(crate)` so `draft_view` can answer bounded reads without adding a
+    /// forwarding method for each of `len_utf16`, `is_char_boundary`, and
+    /// `copy_window`. It is never re-exported.
+    pub(crate) source: ChunkedSource,
     selection: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     history: EditHistory,
     pending_composition: Option<PendingComposition>,
-    /// Bumped on every edit that changes `source`.
-    ///
-    /// Exists so "has this changed since the last save/import prompt" is a
-    /// counter comparison instead of a whole-document string comparison. A
-    /// comparison of two documents answers a boolean but allocates the text,
-    /// which is exactly what the bounded-adapter contract forbids in non-paint
-    /// paths.
-    revision: u64,
 }
 
 impl Default for MarkdownDraft {
@@ -129,8 +127,8 @@ impl MarkdownDraft {
     /// Create an empty draft with storage reserved up to its hard byte limit.
     pub fn new() -> Self {
         Self {
-            source: String::with_capacity(MAX_MARKDOWN_DRAFT_BYTES),
-            revision: 0,
+            source: ChunkedSource::from_text("")
+                .expect("the empty source is always within the chunked bound"),
             selection: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -144,9 +142,11 @@ impl MarkdownDraft {
         if source.len() > MAX_MARKDOWN_DRAFT_BYTES {
             return Err(DraftError::ExceedsLimit);
         }
+        let chunked = ChunkedSource::from_text(source).map_err(|_| DraftError::ExceedsLimit)?;
         let mut draft = Self::new();
-        draft.source.push_str(source);
-        draft.selection = source.len()..source.len();
+        draft.source = chunked;
+        let end = source.len();
+        draft.selection = end..end;
         draft.selection_reversed = false;
         Ok(draft)
     }
@@ -156,26 +156,16 @@ impl MarkdownDraft {
     /// Two calls with no edit in between return the same value; any edit that
     /// changes the text returns a different one. Use this instead of comparing
     /// document strings to decide whether something needs prompting or syncing.
-    pub fn revision_token(&self) -> u64 {
-        self.revision
-    }
-
-    /// Borrow the current Markdown source without making a copy.
     ///
-    /// **Crate-internal on purpose.** `LONG-DOCUMENT-DESIGN.md` §5 forbids any
-    /// public method that hands out the whole document, and a doc comment alone
-    /// does not enforce that. Callers outside this crate use
-    /// `crate::draft_view::DraftView` for bounded reads, or
-    /// `crate::draft_view::flatten_for_transfer` at one of the named transfer
-    /// points. Inside the crate this is still used, where a `&str` is genuinely
-    /// the right shape because the backing store is one `String`.
-    pub(crate) fn as_markdown(&self) -> &str {
-        &self.source
+    /// The counter lives on the piece table, so there is exactly one place that
+    /// can bump it and no way for the two to disagree.
+    pub fn revision_token(&self) -> u64 {
+        self.source.revision()
     }
 
     /// Current source size in bytes.
     pub fn len_bytes(&self) -> usize {
-        self.source.len()
+        self.source.len_bytes()
     }
 
     /// Whether the draft contains no source text.
@@ -223,11 +213,8 @@ impl MarkdownDraft {
             .pending_composition
             .as_ref()
             .is_some_and(|composition| {
-                self.source
-                    .get(composition.current_range.clone())
-                    .is_some_and(|inserted| {
-                        composition.undoable || inserted == composition.removed.as_str()
-                    })
+                let inserted = self.window_or_empty(&composition.current_range);
+                composition.undoable || inserted == composition.removed
             });
         pending_composition || !self.history.undo.is_empty()
     }
@@ -243,9 +230,7 @@ impl MarkdownDraft {
             self.pending_composition
                 .as_ref()
                 .is_some_and(|composition| {
-                    self.source
-                        .get(composition.current_range.clone())
-                        .is_some_and(|inserted| inserted == composition.removed.as_str())
+                    self.window_or_empty(&composition.current_range) == composition.removed
                 });
         if cancels_unchanged_composition {
             let composition = self
@@ -262,7 +247,7 @@ impl MarkdownDraft {
             return false;
         };
         let range = edit.start..edit.start + edit.inserted.len();
-        if self.source.get(range.clone()) != Some(edit.inserted.as_str()) {
+        if self.window_or_empty(&range) != edit.inserted {
             self.history.undo.push_back(edit);
             return false;
         }
@@ -282,7 +267,7 @@ impl MarkdownDraft {
             return false;
         };
         let range = edit.start..edit.start + edit.removed.len();
-        if self.source.get(range.clone()) != Some(edit.removed.as_str()) {
+        if self.window_or_empty(&range) != edit.removed {
             self.history.redo.push(edit);
             return false;
         }
@@ -325,7 +310,7 @@ impl MarkdownDraft {
         let head = self.selection_head_byte();
         if !extend {
             let target = if self.selection.is_empty() {
-                adjacent_grapheme_boundary(&self.source, head, forward)
+                navigation::adjacent_grapheme_boundary(&self.source, head, forward).unwrap_or(head)
             } else if forward {
                 self.selection.end
             } else {
@@ -336,14 +321,17 @@ impl MarkdownDraft {
         }
 
         let anchor = self.selection_anchor_byte();
-        let target = adjacent_grapheme_boundary(&self.source, head, forward);
+        let target =
+            navigation::adjacent_grapheme_boundary(&self.source, head, forward).unwrap_or(head);
         self.set_selection_bytes(anchor.min(target)..anchor.max(target), target < anchor);
     }
 
     /// Move the active head to the start or end of its source line.
     pub fn move_selection_to_line_boundary(&mut self, to_end: bool, extend: bool) {
         let head = self.selection_head_byte();
-        let (line_start, line_end) = line_bounds(&self.source, head);
+        let (line_start, line_end) = navigation::line_bounds(&self.source, head)
+            .map(|(start, end, _)| (start, end))
+            .unwrap_or((head, head));
         let target = if to_end { line_end } else { line_start };
         if !extend {
             self.set_selection_bytes(target..target, false);
@@ -378,38 +366,43 @@ impl MarkdownDraft {
             return false;
         }
 
-        let found = {
-            let source = self.source.as_str();
-            let Some(query) = source.get(selection.clone()) else {
-                return false;
-            };
-            if query.is_empty() {
-                return false;
-            }
+        // The query is the selected text, and the piece table caps a query at
+        // 4 KiB. A longer selection simply does not search rather than silently
+        // searching for a prefix of itself.
+        let query = match self.source.copy_window(selection.start, selection.len()) {
+            Ok(query) if !query.is_empty() && query.len() <= CHUNKED_SOURCE_QUERY_BYTES => query,
+            _ => return false,
+        };
 
-            if previous {
-                source[..selection.start]
-                    .rfind(query)
-                    .map(|start| start..start + query.len())
-                    .or_else(|| {
-                        source[selection.end..].rfind(query).map(|offset| {
-                            let start = selection.end + offset;
-                            start..start + query.len()
-                        })
-                    })
-            } else {
-                source[selection.end..]
-                    .find(query)
-                    .map(|offset| {
-                        let start = selection.end + offset;
-                        start..start + query.len()
-                    })
-                    .or_else(|| {
-                        source[..selection.start]
-                            .find(query)
-                            .map(|start| start..start + query.len())
-                    })
-            }
+        // The bounded search is the same three-part shape the `&str` version had:
+        // search away from the selection, and only if that finds nothing wrap to
+        // the other end. `find_*_exact(query, bound)` means "within `[..bound]`" and
+        // "within `[bound..]`", so the first branch needs no extra filtering — but
+        // the wrap branch does, or it re-finds the occurrence being searched from.
+        let found = if previous {
+            self.source
+                .find_previous_exact(&query, selection.start)
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    self.source
+                        .find_previous_exact(&query, self.source.len_bytes())
+                        .ok()
+                        .flatten()
+                        .filter(|found| found.end > selection.end)
+                })
+        } else {
+            self.source
+                .find_next_exact(&query, selection.end)
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    self.source
+                        .find_next_exact(&query, 0)
+                        .ok()
+                        .flatten()
+                        .filter(|found| found.start < selection.start)
+                })
         };
 
         let Some(found) = found else {
@@ -428,12 +421,14 @@ impl MarkdownDraft {
     /// a combining sequence or CRLF newline.
     pub fn grapheme_deletion_range_utf16(&self, backward: bool) -> Range<usize> {
         let byte_range = if self.selection.is_empty() {
-            grapheme_deletion_range(&self.source, self.selection_head_byte(), backward)
+            let head = self.selection_head_byte();
+            navigation::grapheme_deletion_range(&self.source, head, backward).unwrap_or(head..head)
         } else {
             let selection = self
                 .utf16_range_to_bytes(self.selection_utf16())
                 .expect("draft selection is a valid UTF-16 range");
-            expand_to_grapheme_boundaries(&self.source, selection)
+            navigation::expand_to_grapheme_boundaries(&self.source, selection.clone())
+                .unwrap_or(selection)
         };
         self.byte_range_to_utf16(byte_range)
             .expect("grapheme deletion range is UTF-8 aligned")
@@ -457,16 +452,17 @@ impl MarkdownDraft {
         self.replace_utf16_range(range, "")
     }
 
-    /// Borrow at most `max_bytes` from a requested native UTF-16 range.
+    /// Copy at most `max_bytes` from a requested native UTF-16 range.
     ///
-    /// Returns the actual UTF-16 range alongside the borrowed text. The caller
-    /// may copy that slice for an OS text-input API; the requested range is never
-    /// materialized as an unbounded `String` by this model.
+    /// Returns the actual UTF-16 range alongside the returned text. The piece
+    /// table cannot lend a contiguous slice across leaves, so the text is owned;
+    /// the copy is bounded by `max_bytes`, and the requested range is never
+    /// materialized in full.
     pub fn text_for_utf16_range(
         &self,
         range: Range<usize>,
         max_bytes: usize,
-    ) -> Result<(Range<usize>, &str), DraftError> {
+    ) -> Result<(Range<usize>, String), DraftError> {
         let requested = self.utf16_range_to_bytes(range)?;
         let cap = requested.start.saturating_add(max_bytes).min(requested.end);
         let mut end = cap;
@@ -475,7 +471,13 @@ impl MarkdownDraft {
         }
         let actual_bytes = requested.start..end;
         let actual_utf16 = self.byte_range_to_utf16(actual_bytes.clone())?;
-        Ok((actual_utf16, &self.source[actual_bytes]))
+        // Owned, not borrowed: a piece table cannot lend a contiguous slice across
+        // leaves. The copy is bounded by the caller's `max_bytes`.
+        let text = self
+            .source
+            .copy_window(actual_bytes.start, actual_bytes.len())
+            .map_err(|_| DraftError::RangeOutOfBounds)?;
+        Ok((actual_utf16, text))
     }
 
     /// Replace a native UTF-16 range and move the caret after the inserted text.
@@ -518,7 +520,7 @@ impl MarkdownDraft {
             let reserved_bytes = replace_bytes.len().saturating_add(replacement.len());
             let undoable = self.reserve_composition_payload(reserved_bytes);
             let removed = if undoable {
-                self.source[replace_bytes.clone()].to_owned()
+                self.window_or_empty(&replace_bytes)
             } else {
                 self.history.undo.clear();
                 String::new()
@@ -569,7 +571,9 @@ impl MarkdownDraft {
     /// Surrogate-interior endpoints expand outward to the containing character's
     /// boundaries, preventing native offsets from splitting a Rust `char`.
     pub fn utf16_range_to_bytes(&self, range: Range<usize>) -> Result<Range<usize>, DraftError> {
-        utf16_range_to_byte_range(&self.source, range)
+        self.source
+            .utf16_range_to_bytes(range)
+            .map_err(|_| DraftError::RangeOutOfBounds)
     }
 
     /// Convert a UTF-8 byte offset to a native UTF-16 code-unit offset.
@@ -601,7 +605,21 @@ impl MarkdownDraft {
     }
 
     fn byte_range_to_utf16(&self, range: Range<usize>) -> Result<Range<usize>, DraftError> {
-        byte_range_to_utf16(&self.source, range)
+        if range.start > range.end || range.end > self.source.len_bytes() {
+            return Err(DraftError::RangeOutOfBounds);
+        }
+        if !self.source.is_char_boundary(range.start) || !self.source.is_char_boundary(range.end) {
+            return Err(DraftError::NotCharBoundary);
+        }
+        let start = self
+            .source
+            .byte_offset_to_utf16(range.start)
+            .map_err(|_| DraftError::RangeOutOfBounds)?;
+        let end = self
+            .source
+            .byte_offset_to_utf16(range.end)
+            .map_err(|_| DraftError::RangeOutOfBounds)?;
+        Ok(start..end)
     }
 
     /// Replace a UTF-8-aligned byte range with borrowed Markdown source.
@@ -650,10 +668,7 @@ impl MarkdownDraft {
 
         let range = self.selection.clone();
         self.validate_replacement(&range, "")?;
-        let selected = self
-            .source
-            .get(range.clone())
-            .ok_or(DraftError::RangeOutOfBounds)?;
+        let selected = self.window_or_empty(&range);
         let replacement_len = prefix
             .len()
             .checked_add(selected.len())
@@ -661,7 +676,7 @@ impl MarkdownDraft {
             .ok_or(DraftError::ExceedsLimit)?;
         let final_len = self
             .source
-            .len()
+            .len_bytes()
             .checked_sub(range.len())
             .and_then(|length| length.checked_add(replacement_len))
             .ok_or(DraftError::ExceedsLimit)?;
@@ -671,7 +686,7 @@ impl MarkdownDraft {
 
         let mut replacement = String::with_capacity(replacement_len);
         replacement.push_str(prefix);
-        replacement.push_str(selected);
+        replacement.push_str(&selected);
         replacement.push_str(suffix);
         self.validate_replacement(&range, &replacement)?;
 
@@ -704,11 +719,11 @@ impl MarkdownDraft {
         let selection_before = self.selection_state();
         let payload_bytes = range.len().saturating_add(replacement.len());
         let (text_changed, recordable, removed, inserted) = {
-            let previous = &self.source[range.clone()];
+            let previous = self.window_or_empty(&range);
             let text_changed = previous != replacement;
             let recordable = payload_bytes <= MAX_UNDO_HISTORY_BYTES;
             let removed = if text_changed && recordable {
-                previous.to_owned()
+                previous
             } else {
                 String::new()
             };
@@ -810,15 +825,16 @@ impl MarkdownDraft {
             self.history.redo.clear();
             return;
         }
-        let Some(inserted) = self
+        let inserted = self.window_or_empty(&composition.current_range);
+        if !self
             .source
-            .get(composition.current_range.clone())
-            .map(str::to_owned)
-        else {
+            .is_char_boundary(composition.current_range.start)
+            || !self.source.is_char_boundary(composition.current_range.end)
+        {
             self.history.undo.clear();
             self.history.redo.clear();
             return;
-        };
+        }
         if inserted == composition.removed {
             return;
         }
@@ -831,12 +847,41 @@ impl MarkdownDraft {
         });
     }
 
+    /// The text in `range` as an owned string, or `""` if the range is invalid.
+    ///
+    /// Reads through bounded windows and concatenates, because `copy_window` caps
+    /// each request at 4 KiB and these ranges are as large as an undo payload.
+    /// The first version of this called `copy_window` once and fell back to `""`,
+    /// which silently dropped the `removed` text of every edit larger than 4 KiB —
+    /// the undo records became no-ops and the history budget stopped being
+    /// consumed. Caught by `undo_history_obeys_byte_and_entry_budgets…`.
+    fn window_or_empty(&self, range: &Range<usize>) -> String {
+        if range.start > range.end || range.end > self.source.len_bytes() {
+            return String::new();
+        }
+        let mut text = String::with_capacity(range.len());
+        let mut offset = range.start;
+        while offset < range.end {
+            match self
+                .source
+                .copy_window(offset, (range.end - offset).min(CHUNKED_SOURCE_QUERY_BYTES))
+            {
+                Ok(window) if !window.is_empty() => {
+                    offset += window.len();
+                    text.push_str(&window);
+                }
+                _ => return String::new(),
+            }
+        }
+        text
+    }
+
     fn validate_replacement(
         &self,
         range: &Range<usize>,
         replacement: &str,
     ) -> Result<(), DraftError> {
-        if range.start > range.end || range.end > self.source.len() {
+        if range.start > range.end || range.end > self.source.len_bytes() {
             return Err(DraftError::RangeOutOfBounds);
         }
         if !self.source.is_char_boundary(range.start) || !self.source.is_char_boundary(range.end) {
@@ -844,7 +889,7 @@ impl MarkdownDraft {
         }
         let final_bytes = self
             .source
-            .len()
+            .len_bytes()
             .checked_sub(range.len())
             .and_then(|remaining| remaining.checked_add(replacement.len()))
             .ok_or(DraftError::ExceedsLimit)?;
@@ -861,101 +906,20 @@ impl MarkdownDraft {
     ) -> Result<Range<usize>, DraftError> {
         self.validate_replacement(&range, replacement)?;
         let inserted_range = range.start..range.start + replacement.len();
-        self.source.replace_range(range, replacement);
-        self.revision = self.revision.wrapping_add(1);
+        // `validate_replacement` has already rejected an out-of-range or
+        // misaligned range and an over-cap result, so the only failure left is the
+        // piece-descriptor ceiling: an edit fragmented past what the index can
+        // track. Compaction runs before that is reached, so this is a genuine
+        // last resort rather than a routine path.
+        self.source
+            .replace_range(range, replacement)
+            .map_err(|_| DraftError::ExceedsLimit)?;
         self.selection = inserted_range.end..inserted_range.end;
         self.selection_reversed = false;
         self.marked_range = None;
-        debug_assert!(self.source.len() <= MAX_MARKDOWN_DRAFT_BYTES);
+        debug_assert!(self.source.len_bytes() <= MAX_MARKDOWN_DRAFT_BYTES);
         Ok(inserted_range)
     }
-}
-
-fn adjacent_grapheme_boundary(text: &str, byte_offset: usize, forward: bool) -> usize {
-    let boundaries = text
-        .grapheme_indices(true)
-        .map(|(offset, _)| offset)
-        .chain([text.len()]);
-    if forward {
-        boundaries
-            .filter(|boundary| *boundary > byte_offset)
-            .min()
-            .unwrap_or(text.len())
-    } else {
-        boundaries
-            .filter(|boundary| *boundary < byte_offset)
-            .max()
-            .unwrap_or(0)
-    }
-}
-
-fn grapheme_deletion_range(text: &str, byte_offset: usize, backward: bool) -> Range<usize> {
-    let mut previous = byte_offset..byte_offset;
-    for (start, grapheme) in text.grapheme_indices(true) {
-        let end = start + grapheme.len();
-        if byte_offset > start && byte_offset < end {
-            return start..end;
-        }
-        if backward {
-            if byte_offset < end {
-                return previous;
-            }
-            previous = start..end;
-        } else if byte_offset <= start {
-            return start..end;
-        }
-    }
-
-    if backward {
-        previous
-    } else {
-        text.len()..text.len()
-    }
-}
-
-fn expand_to_grapheme_boundaries(text: &str, range: Range<usize>) -> Range<usize> {
-    let mut expanded = range;
-    for (start, grapheme) in text.grapheme_indices(true) {
-        let end = start + grapheme.len();
-        if expanded.start > start && expanded.start < end {
-            expanded.start = start;
-        }
-        if expanded.end > start && expanded.end < end {
-            expanded.end = end;
-        }
-    }
-    expanded
-}
-
-fn line_bounds(text: &str, byte_offset: usize) -> (usize, usize) {
-    let bytes = text.as_bytes();
-    let mut line_start = 0;
-    let mut cursor = 0;
-
-    while cursor < bytes.len() {
-        if matches!(bytes[cursor], b'\r' | b'\n') {
-            let break_len = if bytes[cursor] == b'\r' && bytes.get(cursor + 1) == Some(&b'\n') {
-                2
-            } else {
-                1
-            };
-            let break_end = cursor + break_len;
-            if byte_offset < break_end {
-                return (line_start, cursor);
-            }
-            line_start = break_end;
-            cursor = break_end;
-        } else {
-            let character_len = text[cursor..]
-                .chars()
-                .next()
-                .expect("cursor is within a UTF-8 string")
-                .len_utf8();
-            cursor += character_len;
-        }
-    }
-
-    (line_start, text.len())
 }
 
 fn utf16_range_to_byte_range(text: &str, range: Range<usize>) -> Result<Range<usize>, DraftError> {
@@ -992,18 +956,6 @@ fn utf16_to_byte(text: &str, offset: usize, round_up: bool) -> Result<usize, Dra
     } else {
         Err(DraftError::RangeOutOfBounds)
     }
-}
-
-fn byte_range_to_utf16(text: &str, range: Range<usize>) -> Result<Range<usize>, DraftError> {
-    if range.start > range.end || range.end > text.len() {
-        return Err(DraftError::RangeOutOfBounds);
-    }
-    if !text.is_char_boundary(range.start) || !text.is_char_boundary(range.end) {
-        return Err(DraftError::NotCharBoundary);
-    }
-    let start = text[..range.start].encode_utf16().count();
-    let end = start + text[range.clone()].encode_utf16().count();
-    Ok(start..end)
 }
 
 /// Aggregate byte/window counters for the part of a stream visited so far.
@@ -1720,18 +1672,33 @@ mod tests {
 
     #[test]
     fn markdown_draft_can_delete_and_replace_without_rewriting_other_source() {
+        // The old assertion here checked that a `String` did not reallocate, which
+        // is meaningless for a piece table. What actually matters for the piece
+        // table is that the retained backing storage does not grow with the edit
+        // count, because an edit copies only the touched leaves.
         let mut draft = MarkdownDraft::from_markdown("one\n> keep this\nthree").unwrap();
-        let capacity = draft.source.capacity();
+        let backing = draft.source.retained_backing_bytes();
         draft.replace_range(0..4, "").unwrap();
         assert_eq!(draft.full_text(), "> keep this\nthree");
-        assert_eq!(draft.source.capacity(), capacity);
+        assert!(
+            draft.source.retained_backing_bytes() <= backing + 4096,
+            "one edit must not retain more than a leaf of new backing storage"
+        );
     }
 
     #[test]
-    fn default_draft_reserves_the_same_bounded_capacity() {
+    fn default_draft_is_empty_and_retains_no_document_storage() {
+        // Replaces a `String::with_capacity(10 MiB)` assertion. The piece table
+        // made the 10 MiB up-front reservation unnecessary, and asserting it is
+        // gone is the point: an empty draft should not hold a document budget.
         let draft = MarkdownDraft::default();
-        assert!(draft.source.capacity() >= MAX_MARKDOWN_DRAFT_BYTES);
         assert!(draft.is_empty());
+        assert_eq!(draft.len_bytes(), 0);
+        assert_eq!(
+            draft.source.retained_backing_bytes(),
+            0,
+            "an empty draft must not reserve the document cap"
+        );
     }
 
     #[test]

@@ -440,7 +440,6 @@ impl ChunkedSource {
         let prefix = kmp_prefix_table(pattern);
         let mut matched = 0;
         let mut last: Option<Range<usize>> = None;
-        let mut consumed = 0usize;
         'outer: for (piece_index, piece) in self.pieces.iter().enumerate() {
             let piece_start = self.byte_starts[piece_index];
             for (relative_byte, byte) in piece.text().bytes().enumerate() {
@@ -455,7 +454,7 @@ impl ChunkedSource {
                 if pattern[matched] == byte {
                     matched += 1;
                 }
-                consumed = global + 1;
+                let consumed = global + 1;
                 if matched == pattern.len() {
                     last = Some((consumed - pattern.len())..consumed);
                     // Continue: a later match may still end before the bound,

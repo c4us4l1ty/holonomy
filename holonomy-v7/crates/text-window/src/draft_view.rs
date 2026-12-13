@@ -138,7 +138,7 @@ impl DraftView for MarkdownDraft {
     }
 
     fn len_utf16(&self) -> usize {
-        self.as_markdown().encode_utf16().count()
+        self.source.len_utf16()
     }
 
     fn max_window_bytes(&self) -> usize {
@@ -149,27 +149,23 @@ impl DraftView for MarkdownDraft {
         if limit > MAX_WINDOW_BYTES {
             return Err(ViewError::WindowTooLarge);
         }
-        let source = self.as_markdown();
-        if start_byte > source.len() {
+        if start_byte > self.source.len_bytes() {
             return Err(ViewError::RangeOutOfBounds);
         }
-        if !source.is_char_boundary(start_byte) {
+        if !self.source.is_char_boundary(start_byte) {
             return Err(ViewError::NotCharBoundary);
         }
-        // Take the byte budget, then walk back to a boundary so a code point
+        // `copy_window` already snaps its end back to a boundary, so a code point
         // straddling the limit is excluded rather than split.
-        let mut end = start_byte.saturating_add(limit).min(source.len());
-        while !source.is_char_boundary(end) {
-            end -= 1;
-        }
-        Ok(source[start_byte..end].to_owned())
+        Ok(self.source.copy_window(start_byte, limit)?)
     }
 
     fn nearest_boundary(&self, offset: usize, bias: BoundaryBias) -> usize {
-        let source = self.as_markdown();
-        let mut offset = offset.min(source.len());
-        while !source.is_char_boundary(offset) {
+        let mut offset = offset.min(self.source.len_bytes());
+        while !self.source.is_char_boundary(offset) {
             match bias {
+                // The forward walk stops at the end of the document, which is
+                // always a boundary, so it cannot run past it.
                 BoundaryBias::Backward => offset -= 1,
                 BoundaryBias::Forward => offset += 1,
             }
@@ -182,10 +178,8 @@ impl DraftView for MarkdownDraft {
     }
 
     fn revision(&self) -> u64 {
-        // Derived from content and length rather than a stored counter, so it
-        // cannot go stale when the draft is mutated through a path that forgets
-        // to bump it. Cheap enough for the comparison sites it replaces: the
-        // text is already in memory for a MarkdownDraft.
+        // Read from the piece table, which is the only thing that can change the
+        // text, so there is no second counter to fall out of sync.
         self.revision_token()
     }
 }
