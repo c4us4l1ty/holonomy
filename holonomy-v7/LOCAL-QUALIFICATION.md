@@ -446,15 +446,14 @@ keystroke level (review follow-up, 2026-12-13):
   payload stays ≤4 KiB window-local text.
 
 So the smoke's refusal does **not** reproduce through dispatched
-keystrokes/TestPlatform input. Whether it reproduces on the native
-X11 path (xdotool → IME commit → `replace_and_mark_text_in_range`)
-was not determinable on this machine (no Xvfb/xdotool; CI verdict was
-still pending at review time). If the native path also accepts, the
-smoke's "value unchanged" expectation is wrong and should assert the
-window-shifted value instead; if it refuses, the restriction is
-specific to that path and remains a potential user-facing limitation
-to investigate there. No claim is made here about a real screen
-reader beyond the existing smoke.
+keystrokes/TestPlatform input. Whether the same refusal occurs on the
+native X11 drive was not determinable on this machine (no Xvfb/xdotool;
+CI verdict was still pending at review time), and no cause is
+attributed here: the discrepancy, if it persists natively, is for a
+separate native test to investigate. Either way the bound itself is
+intentional and the dispatched-keystroke behaviour is now pinned.
+No claim is made here about a real screen reader beyond the existing
+smoke.
 
 ## Open findings
 
