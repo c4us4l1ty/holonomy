@@ -708,9 +708,10 @@ struct Scanned {
 
 /// Header parameters accepted by this build.
 ///
-/// Bounds are deliberately loose (an order of magnitude around the RFC 9106
-/// profile) so a future profile change is still readable, while a hostile
-/// header cannot demand gigabytes of memory or a year of hashing.
+/// The profile identifier pins the exact derivation parameters. Accepting a
+/// range but silently deriving with constants would make the authenticated
+/// metadata misleading; future profiles must get a distinct identifier and an
+/// explicit implementation.
 fn check_kdf_profile(header: &Header) -> Result<(), FormatError> {
     if header.format_version != FORMAT_VERSION {
         return Err(unsupported_version(header.format_version));
@@ -718,10 +719,10 @@ fn check_kdf_profile(header: &Header) -> Result<(), FormatError> {
     if header.kdf_profile != KDF_PROFILE_ARGON2ID_V1 {
         return Err(FormatError::UnsupportedKdfProfile);
     }
-    let m = header.kdf_m;
-    let t = header.kdf_t;
-    let p = header.kdf_p;
-    if !(8 * 1024..=1024 * 1024).contains(&m) || !(1..=16).contains(&t) || !(1..=16).contains(&p) {
+    if header.kdf_m != crypto::ARGON2_M_KIB
+        || header.kdf_t != crypto::ARGON2_T
+        || header.kdf_p != crypto::ARGON2_P
+    {
         return Err(FormatError::UnsupportedKdfProfile);
     }
     Ok(())
@@ -2549,6 +2550,13 @@ mod tests {
         );
         // The header hash changes with the parameters, so the body would also
         // fail; the profile check fires first and avoids a 4 GiB derivation.
+        let mut weak_but_previously_in_range = bytes.clone();
+        weak_but_previously_in_range[header_offsets::KDF_M..header_offsets::KDF_M + 4]
+            .copy_from_slice(&(8 * 1024u32).to_le_bytes());
+        assert_eq!(
+            read_document(b"pw", &weak_but_previously_in_range).unwrap_err(),
+            FormatError::UnsupportedKdfProfile
+        );
         let mut tiny = bytes.clone();
         tiny[header_offsets::KDF_M..header_offsets::KDF_M + 4]
             .copy_from_slice(&64u32.to_le_bytes());
