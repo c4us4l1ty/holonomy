@@ -329,6 +329,14 @@ impl Store {
         text: &str,
     ) -> Result<(Self, Lock), StoreError> {
         let path = path.into();
+        // Preserve the create API's no-clobber result for an already-present
+        // document, even when this process also holds an editor lock on it.
+        if let Some(found) = persist::file_state(&path)? {
+            return Err(StoreError::Conflict {
+                expected: None,
+                found: Some(found),
+            });
+        }
         // Take the stable path lock before the document path can be atomically
         // replaced. The persistent sidecar keeps the lock identity unchanged.
         let lock = Lock::try_exclusive(&path)?;
