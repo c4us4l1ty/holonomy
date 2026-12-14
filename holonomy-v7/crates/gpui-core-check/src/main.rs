@@ -4123,6 +4123,9 @@ mod tests {
             shell.create_protected(path.clone(), b"pw");
             assert_eq!(shell.save_protected(), "Saved.");
         });
+        // The live shell retains the exclusive path lock; release it before
+        // simulating a crash-reopen in a second application context.
+        drop(app);
         let mut damaged = fs::read(&path).unwrap();
         damaged.extend_from_slice(b"\x00\x00\x00\x00not-a-record");
         fs::write(&path, &damaged).unwrap();
