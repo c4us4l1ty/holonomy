@@ -4122,10 +4122,10 @@ mod tests {
         with_shell(&mut app, "committed", |shell| {
             shell.create_protected(path.clone(), b"pw");
             assert_eq!(shell.save_protected(), "Saved.");
+            // Explicitly close the live document before simulating a process
+            // restart and recovery in a second application context.
+            shell.protected = None;
         });
-        // The live shell retains the exclusive path lock; release it before
-        // simulating a crash-reopen in a second application context.
-        drop(app);
         let mut damaged = fs::read(&path).unwrap();
         damaged.extend_from_slice(b"\x00\x00\x00\x00not-a-record");
         fs::write(&path, &damaged).unwrap();
