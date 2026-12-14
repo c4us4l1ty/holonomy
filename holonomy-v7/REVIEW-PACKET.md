@@ -13,9 +13,9 @@ the human review is outstanding.
 | Item | Value |
 | --- | --- |
 | Repository | `c4us4l1ty/holonomy` |
-| Commit under review | `9721a0e03b7f968dd78a42a14ec468a88b936772` (source snapshot for this packet refresh; review this immutable checkout, not a branch tip). |
-| Crates in scope | `holonomy-v7/crates/wavefunction-crypto` (`lib.rs`, 475 lines), `holonomy-v7/crates/wavefunction-format` (`lib.rs`, 3415 lines, `persist.rs`, 473 lines), `holonomy-v7/crates/wavefunction-store` (`lib.rs`, 1367 lines) |
-| Source SHA-256 | `wavefunction-crypto/src/lib.rs`: `615e378fa7b0fa5199ddde642d051e327ae9ce9a20b2c99f3fc367fa6d32ed6e`; `wavefunction-format/src/lib.rs`: `2485309eb8faad53e533361dff396a187b81daa4a39f33a92967aa565c4db60e`; `wavefunction-format/src/persist.rs`: `53565d5f9e7200677f452e66611dc7669d71b6e473fc9055e23e5e8170abd5e8`; `wavefunction-store/src/lib.rs`: `dcfc36e2b94f5e04f70c32a9aed06edb5d7a756af3d95cb906903af67cf9224f`; KAT `backend_xwing.rs`: `a70f0f6685571395b8e7ebf28aa20b8ac2d6085a9ea11af82a374951f35c3765` |
+| Commit under review | `bb75f2fe050b4451305ba018d751c60e67f5faea` (source snapshot for this packet refresh; review this immutable checkout, not a branch tip). |
+| Crates in scope | `holonomy-v7/crates/wavefunction-crypto` (`lib.rs`, 475 lines), `holonomy-v7/crates/wavefunction-format` (`lib.rs`, 3415 lines, `persist.rs`, 473 lines), `holonomy-v7/crates/wavefunction-store` (`lib.rs`, 1388 lines) |
+| Source SHA-256 | `wavefunction-crypto/src/lib.rs`: `615e378fa7b0fa5199ddde642d051e327ae9ce9a20b2c99f3fc367fa6d32ed6e`; `wavefunction-format/src/lib.rs`: `2485309eb8faad53e533361dff396a187b81daa4a39f33a92967aa565c4db60e`; `wavefunction-format/src/persist.rs`: `53565d5f9e7200677f452e66611dc7669d71b6e473fc9055e23e5e8170abd5e8`; `wavefunction-store/src/lib.rs`: `5c84a91cfb537f1a2c6baf212e9da060191eca1eab4b5309bd475bf6bc19b9a4`; KAT `backend_xwing.rs`: `a70f0f6685571395b8e7ebf28aa20b8ac2d6085a9ea11af82a374951f35c3765` |
 | Workspace root | `holonomy-v7/` (Cargo package prefix `holonomy-v7-wavefunction-*`) |
 | Design document | `holonomy-v7/PROTECTED-DOCUMENT-DESIGN.md` (cited as "design §N" below) |
 | Qualification evidence so far | `holonomy-v7/LOCAL-QUALIFICATION.md` (Tasks A–C measured 2026-12-12; read it before forming conclusions about what is and is not yet measured) |
@@ -203,8 +203,9 @@ source snapshot in §1 includes changes since that report:
   append/rekey/compaction reconcile session state if the new complete bytes are
   visible after a post-rename error. Passphrase change has corresponding
   prepare/adopt behavior.
-- Unix locking now uses a persistent sibling sidecar and survives atomic rename.
-  It remains advisory; non-Unix remains unlocked.
+- Unix locking now uses a persistent sibling sidecar created mode `0600` with
+  `O_NOFOLLOW`, survives atomic rename, and has a symlink-refusal regression
+  test. It remains advisory; non-Unix remains unlocked.
 - Open/recovery compare the authenticated byte snapshot with the path after KDF
   work. The publish conflict check remains a pre-rename `(length, mtime)`
   heuristic and is not a CAS against uncooperative writers.
@@ -213,8 +214,8 @@ source snapshot in §1 includes changes since that report:
 
 These changes have CI coverage but have not received an independent human
 cryptographic review. Re-review the current source from scratch and verify each
-remediation directly. Unresolved AI-review leads include sidecar lock-file
-permissions/symlink lifecycle, non-cooperating writer races, rollback without an
+remediation directly. Unresolved AI-review leads include sidecar lock-file lifecycle and hostile
+parent-directory behavior, non-cooperating writer races, rollback without an
 external monotonic anchor, retained `FK` on passphrase change (so old copies are
 not revoked), direct-MK wrapping vs stale design prose, commit payload semantics,
 zeroization/memory-wiping configuration, and performance/DoS behavior. See the
@@ -236,7 +237,7 @@ them is the owner's next step, not this packet's claim.
 | OSTIF (broker) | Brokers individual researchers; can suit a small prototype budget | Not quoted — request scoping quote | Not quoted |
 | Individual academic cryptographer (via OSTIF or direct) | Cheapest credible option for a 3-crate, ~4.8k-line scope; availability varies | Not quoted — request scoping quote | Not quoted |
 
-Realistic scoping input for whoever enquotes: approximately 5,730 lines across
+Realistic scoping input for whoever enquotes: approximately 5,751 lines across
 crypto, format, persistence, and store sources at the §1 snapshot, plus 275 lines
 of feature-gated X-Wing qualification backend for the specific item 11; this
 excludes tests and vendored dependencies. Use the immutable commit and hashes in
