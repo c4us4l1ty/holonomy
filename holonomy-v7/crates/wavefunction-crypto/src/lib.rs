@@ -14,13 +14,13 @@
 //! made from it. The tests use normative vectors (RFC 5869; the XChaCha20 draft's
 //! AEAD vector) and round-trip checks, not scaffolding.
 
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
 use sha2::Sha256;
 use std::fmt;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Fixed length of the 32-byte file key (FK) wrapped in the header (§3).
 pub const FILE_KEY_LEN: usize = 32;
@@ -270,12 +270,17 @@ pub fn argon2id_derive(passphrase: &[u8], salt: &[u8]) -> Result<MasterKey, Cryp
     }
     let params = Params::new(ARGON2_M_KIB, ARGON2_T, ARGON2_P, Some(MASTER_KEY_LEN))
         .map_err(|_| CryptoError::KdfFailed)?;
+    let block_count = params.block_count();
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut out = [0u8; MASTER_KEY_LEN];
+    // Own Argon2's working matrix so it is reliably wiped on success, error,
+    // or unwinding. `argon2/zeroize` also clears the crate's internal hash
+    // temporaries where implemented.
+    let mut memory = Zeroizing::new(vec![Block::default(); block_count]);
+    let mut out = Zeroizing::new([0u8; MASTER_KEY_LEN]);
     argon
-        .hash_password_into(passphrase, salt, &mut out)
+        .hash_password_into_with_memory(passphrase, salt, &mut *out, &mut *memory)
         .map_err(|_| CryptoError::KdfFailed)?;
-    Ok(MasterKey(out))
+    Ok(MasterKey(*out))
 }
 
 #[cfg(test)]
