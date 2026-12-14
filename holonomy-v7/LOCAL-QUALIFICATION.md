@@ -422,38 +422,22 @@ GPUI/AccessKit ≤4 KiB). The AT-SPI value is `accessibility_preview_value`
 = `preview_window.text(draft)` — the current ≤4 KiB preview window, with
 window-local selection offsets — never the whole document. The limit
 smoke's fixture (4,095 bytes + caret at end) fits exactly one preview
-window, so the AT-SPI value equals the whole fixture and an
-over-window keystroke is refused by the native replacement window
-checks; that is why the script reads like a "4 KiB editor limit". It
-is not the draft cap (10 MiB).
+window, so the AT-SPI value equals the whole fixture. This is a
+native-query window, not the 10 MiB draft cap.
 
-The earlier "not a defect" dismissal was stronger than the evidence:
-a refusal at the preview-window boundary *could* be a user-visible
-limitation even with a correct bound. Two focused tests now cover the
-keystroke level (review follow-up, 2026-12-13):
+Two focused TestPlatform tests exercise dispatched keystrokes: one crosses
+global byte 4096 in a longer draft and backspaces below it; another starts
+with 4,095 bytes, types `q` then `z`, and checks the shifted window. These
+alone do not establish native X11 behavior.
 
-- `typing_across_the_4k_preview_boundary_inserts_and_advances_the_caret`:
-  dispatched keystrokes at a >8 KiB draft insert across global byte
-  4096, the caret advances past it, the window contains the caret, and
-  **two** backspaces cross back below 4096 (one backspace alone only
-  reaches exactly 4096 — the first version of this test claimed more
-  than it asserted; corrected).
-- `typing_at_a_full_preview_windows_end_matches_the_smoke_scenario`:
-  the smoke's exact fixture (4,095 bytes, caret at the end, window
-  exactly full). Dispatched `q` fills the window to 4,096; dispatched
-  `z` at the full window's end is **accepted** — text grows to 4,097,
-  caret to 4097, the window shifts by one, and the accessibility
-  payload stays ≤4 KiB window-local text.
-
-So the smoke's refusal does **not** reproduce through dispatched
-keystrokes/TestPlatform input. Whether the same refusal occurs on the
-native X11 drive was not determinable on this machine (no Xvfb/xdotool;
-CI verdict was still pending at review time), and no cause is
-attributed here: the discrepancy, if it persists natively, is for a
-separate native test to investigate. Either way the bound itself is
-intentional and the dispatched-keystroke behaviour is now pinned.
-No claim is made here about a real screen reader beyond the existing
-smoke.
+A subsequent [hosted X11 limit-mode run](https://github.com/c4us4l1ty/holonomy/actions/runs/49137951435)
+observed the actual draft through a smoke-only length/caret snapshot after
+native input: `z` was inserted, giving 4,097 bytes and caret 4097. The
+AT-SPI value matched the shifted 4 KiB window. The previous hosted workflow
+ran only normal mode, not limit mode, so its green result did not prove the
+old limit smoke's unchanged-value expectation. The hosted limit smoke now
+checks insertion and the window-local AT-SPI value and caret. This is one
+X11 integration path, not a real-screen-reader or IME-timing qualification.
 
 ## Open findings
 

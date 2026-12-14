@@ -9,6 +9,7 @@ or announcement-timing qualification.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -212,6 +213,11 @@ def main() -> int:
                     10,
                     "AT-SPI value update to the 4 KiB editor limit",
                 )
+                # Observe input delivery and the draft independently of AT-SPI.
+                # End is a synchronization marker: the app logs its draft and
+                # caret *before* handling this subsequent key. Only lengths and
+                # offsets are logged, never document content.
+                before = log_path.stat().st_size
                 subprocess.run(
                     ["xdotool", "type", "--clearmodifiers", "z"],
                     check=True,
@@ -219,14 +225,48 @@ def main() -> int:
                     stderr=subprocess.PIPE,
                     text=True,
                 )
+
+                def new_log():
+                    with log_path.open("r", encoding="utf-8", errors="replace") as log:
+                        log.seek(before)
+                        return log.read()
+
+                wait_for(
+                    lambda: "HOLONOMY_BOUNDARY_KEY_DELIVERED" in new_log()
+                    or "HOLONOMY_BOUNDARY_INPUT_CALLBACK" in new_log(),
+                    10,
+                    "native input delivery after z",
+                )
+                # Give any text-input callback time to follow the key event;
+                # this is a bounded integration observation, not an IME timing proof.
                 time.sleep(0.5)
-                final_value = editor.queryText().getText(0, -1)
-                if final_value != accepted_value:
+                subprocess.run(["xdotool", "key", "--clearmodifiers", "End"], check=True)
+                snapshot = wait_for(
+                    lambda: re.search(
+                        r"HOLONOMY_BOUNDARY_SNAPSHOT bytes=(\d+) utf16=(\d+) "
+                        r"selection=(\d+)\.\.(\d+)",
+                        new_log(),
+                    ),
+                    10,
+                    "post-input draft snapshot before End navigation",
+                )
+                length, utf16, start, end = map(int, snapshot.groups())
+                if (length, utf16, start, end) != (4097, 4097, 4097, 4097):
                     raise AssertionError(
-                        "native edit beyond the 4 KiB limit changed the AT-SPI value"
+                        f"native input did not insert at the window boundary: "
+                        f"{length=} {utf16=} {start=} {end=}"
                     )
+                expected_value = (accepted_value + "z")[-4096:]
+                wait_for(
+                    lambda: editor.queryText().getText(0, -1) == expected_value
+                    and text_selection_state(editor) == (0, None, 4096),
+                    10,
+                    "AT-SPI value and window-local caret matching the draft",
+                )
                 print(
-                    "PASS: AT-SPI value reaches 4 KiB and remains unchanged after an over-limit native edit"
+                    f"::notice title=Native boundary observation::draft=inserted, "
+                    f"bytes={length}, caret={start}..{end}; "
+                    "AT-SPI value and local caret match the bounded window"
                 )
                 return 0
 

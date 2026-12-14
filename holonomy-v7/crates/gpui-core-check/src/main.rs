@@ -2368,6 +2368,9 @@ impl EntityInputHandler for OfflineShell {
         cx: &mut Context<Self>,
     ) {
         let range = native_replacement_range(&self.draft, range);
+        if std::env::var_os("HOLONOMY_NATIVE_ACCESSIBILITY_LIMIT_SMOKE").is_some() {
+            println!("HOLONOMY_BOUNDARY_INPUT_CALLBACK");
+        }
         if self.preview_byte_range(range.clone()).is_some()
             && replace_native_text(&mut self.draft, &self.preview_window, Some(range), text).is_ok()
         {
@@ -2397,6 +2400,9 @@ impl EntityInputHandler for OfflineShell {
         cx: &mut Context<Self>,
     ) {
         let range = native_replacement_range(&self.draft, range);
+        if std::env::var_os("HOLONOMY_NATIVE_ACCESSIBILITY_LIMIT_SMOKE").is_some() {
+            println!("HOLONOMY_BOUNDARY_INPUT_CALLBACK");
+        }
         if self.preview_byte_range(range.clone()).is_some()
             && replace_and_mark_native_text(
                 &mut self.draft,
@@ -3391,6 +3397,22 @@ fn workspace(
                                 let stroke = &event.keystroke;
                                 let modifiers = stroke.modifiers;
                                 let key = stroke.key.as_str();
+                                // The isolated boundary smoke uses End as a synchronization
+                                // point. Log only metadata, before navigation changes the
+                                // caret, so the driver can observe the actual draft.
+                                if std::env::var_os("HOLONOMY_NATIVE_ACCESSIBILITY_LIMIT_SMOKE")
+                                    .is_some()
+                                {
+                                    let shell = keyboard_view.read(cx);
+                                    if key == "end" {
+                                        println!(
+                                            "HOLONOMY_BOUNDARY_SNAPSHOT {}",
+                                            native_text_summary(&shell.draft)
+                                        );
+                                    } else if key == "z" {
+                                        println!("HOLONOMY_BOUNDARY_KEY_DELIVERED");
+                                    }
+                                }
                                 // A pending passphrase prompt owns the keyboard:
                                 // nothing reaches the editor (or file actions)
                                 // until it is submitted or cancelled.
