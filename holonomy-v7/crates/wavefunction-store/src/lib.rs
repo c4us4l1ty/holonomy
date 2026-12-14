@@ -424,6 +424,10 @@ impl Store {
     pub fn open(path: impl Into<PathBuf>, passphrase: &[u8]) -> Result<Self, StoreError> {
         let path = path.into();
         let bytes = read(&path)?;
+        let state = persist::file_state(&path)?.ok_or_else(|| StoreError::Io {
+            path: path.clone(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "document disappeared"),
+        })?;
         // Report a recoverable tail as a decision the caller must make, rather
         // than silently dropping it on the next save.
         match format::recover_document(passphrase, &bytes) {
@@ -438,7 +442,7 @@ impl Store {
             Err(error) => return Err(error.into()),
         }
         let session = format::Session::unlock(passphrase, &bytes)?;
-        let state = persist::file_state(&path)?;
+        verify_open_snapshot(&path, &bytes, state)?;
         Ok(Self {
             path,
             session,
@@ -457,12 +461,16 @@ impl Store {
     ) -> Result<(Self, usize), StoreError> {
         let path = path.into();
         let bytes = read(&path)?;
+        let state = persist::file_state(&path)?.ok_or_else(|| StoreError::Io {
+            path: path.clone(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "document disappeared"),
+        })?;
         let mut session = format::Session::unlock_verifying(passphrase, &bytes)?;
         // Adopt the committed prefix already on disk rather than rewriting the
         // file: rebuilding from text would silently drop history and rotate keys
         // just because a crash left a tail behind.
         let discarded = session.recover(&bytes)?;
-        let state = persist::file_state(&path)?;
+        verify_open_snapshot(&path, &bytes, state)?;
         Ok((
             Self {
                 path,
@@ -751,6 +759,24 @@ fn read(path: &Path) -> Result<Vec<u8>, StoreError> {
     })
 }
 
+/// Confirm that expensive authentication was performed over the file that is
+/// still present at `path`, rather than an inode replaced during the KDF.
+fn verify_open_snapshot(
+    path: &Path,
+    opened_bytes: &[u8],
+    expected: FileState,
+) -> Result<(), StoreError> {
+    let current_bytes = read(path)?;
+    let found = persist::file_state(path)?;
+    if current_bytes != opened_bytes || found != Some(expected) {
+        return Err(StoreError::Conflict {
+            expected: Some(expected),
+            found,
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,6 +822,23 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn open_snapshot_check_detects_replacement_during_authentication() {
+        let scratch = Scratch::new("open-snapshot");
+        let path = scratch.path("note.wavefunction");
+        let outsider = scratch.path("outsider.wavefunction");
+        Store::create(&path, b"pw", "original").unwrap();
+        Store::create(&outsider, b"pw", "external").unwrap();
+        let bytes = read(&path).unwrap();
+        let state = persist::file_state(&path).unwrap().unwrap();
+        fs::copy(&outsider, &path).unwrap();
+
+        assert!(matches!(
+            verify_open_snapshot(&path, &bytes, state),
+            Err(StoreError::Conflict { .. })
+        ));
     }
 
     #[test]
