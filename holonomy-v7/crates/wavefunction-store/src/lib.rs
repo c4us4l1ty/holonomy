@@ -13,10 +13,11 @@
 //! **What is not claimed.** `fsync` gives software-level atomicity on the
 //! filesystem CI exercises; it does **not** establish power-loss durability,
 //! which is unmeasured per filesystem and device (design §8 item 7, PRD FILE-4).
-//! There is no file locking, so two processes saving the same path still race
-//! between the stat and the rename; the conflict check narrows that window but
-//! cannot close it. No confidentiality, durability, or release claim is made.
+//! Cooperating sessions use a persistent sidecar advisory lock, but uncooperative
+//! writers can still race the stat and rename conflict check. No confidentiality,
+//! durability, or release claim is made.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use holonomy_v7_wavefunction_format as format;
