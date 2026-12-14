@@ -1622,6 +1622,27 @@ fn layout(bytes: &[u8]) -> Result<(u64, Vec<(u64, u8)>), FormatError> {
     Ok((next_seq, covered))
 }
 
+/// A completed, self-verified compaction that has not yet been adopted by a
+/// [`Session`].
+///
+/// It owns the replacement file key and bytes, so it must not be cloned or
+/// formatted with secret material. The caller publishes `bytes` before adoption.
+pub struct PreparedCompaction {
+    /// The complete, self-verified replacement file.
+    pub bytes: Vec<u8>,
+    header: Header,
+    file_key: crypto::FileKey,
+    commit_hash: [u8; COMMIT_HASH_LEN],
+}
+
+impl std::fmt::Debug for PreparedCompaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedCompaction")
+            .field("bytes_len", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A completed, self-verified passphrase change that has not yet been adopted by
 /// a [`Session`].
 ///
@@ -1822,6 +1843,14 @@ impl Session {
     /// The session keeps working under the new keys afterwards, so an editor can
     /// compact and carry on saving.
     pub fn compact(&mut self) -> Result<&[u8], FormatError> {
+        let prepared = self.prepare_compaction()?;
+        self.adopt_prepared_compaction(prepared);
+        Ok(&self.bytes)
+    }
+
+    /// Build, self-verify, and return a compacted candidate without mutating
+    /// this session. Publish `bytes` first, then call `adopt_prepared_compaction`.
+    pub fn prepare_compaction(&self) -> Result<PreparedCompaction, FormatError> {
         let previous_file_id = self.header.file_id;
         let previous_commit_hash = self.commit_hash;
 
@@ -1927,15 +1956,40 @@ impl Session {
         )?;
         out.extend_from_slice(&commit.to_bytes());
 
-        // Adopt the new keys so the session stays usable. The master key is
-        // unchanged by compaction, so it is not reassigned here.
-        self.header = header;
-        self.file_key = file_key;
+        // Verify the candidate end-to-end before it can be published. The
+        // compaction path must meet the same self-read guarantee as append and
+        // passphrase change.
+        let candidate_commit_hash = commit_hash(&commit);
+        let (_, header_len) = Header::parse(&out)?;
+        let scan = scan_with_key(&header, header_len, &file_key, &out)?;
+        if let Some(fault) = scan.fault {
+            return Err(fault);
+        }
+        if scan.discarded != 0
+            || scan.scanned.text != self.text
+            || scan.scanned.epoch != 0
+            || scan.scanned.commits != 1
+            || scan.scanned.commit_hash != candidate_commit_hash
+        {
+            return Err(FormatError::BadSequence);
+        }
+
+        Ok(PreparedCompaction {
+            bytes: out,
+            header,
+            file_key,
+            commit_hash: candidate_commit_hash,
+        })
+    }
+
+    /// Adopt a prepared compaction after its bytes have been published.
+    pub fn adopt_prepared_compaction(&mut self, prepared: PreparedCompaction) {
+        self.header = prepared.header;
+        self.file_key = prepared.file_key;
         self.epoch = 0;
         self.commits = 1;
-        self.commit_hash = commit_hash(&commit);
-        self.bytes = out;
-        Ok(&self.bytes)
+        self.commit_hash = prepared.commit_hash;
+        self.bytes = prepared.bytes;
     }
 }
 

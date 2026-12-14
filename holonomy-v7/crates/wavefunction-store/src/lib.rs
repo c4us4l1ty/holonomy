@@ -651,9 +651,16 @@ impl Store {
         if self.is_dirty() {
             return Err(StoreError::UnsavedChanges);
         }
-        let bytes = self.session.compact()?;
-        ensure_publishable(bytes)?;
-        persist::publish_atomically(&self.path, bytes, self.state)?;
+        let prepared = self.session.prepare_compaction()?;
+        ensure_publishable(&prepared.bytes)?;
+        if let Err(error) = persist::publish_atomically(&self.path, &prepared.bytes, self.state) {
+            if fs::read(&self.path).is_ok_and(|on_disk| on_disk == prepared.bytes) {
+                self.session.adopt_prepared_compaction(prepared);
+                self.state = persist::file_state(&self.path)?;
+            }
+            return Err(error.into());
+        }
+        self.session.adopt_prepared_compaction(prepared);
         self.state = persist::file_state(&self.path)?;
         self.draft = None;
         Ok(())
@@ -1254,6 +1261,22 @@ mod tests {
         ));
         assert_eq!(store.saved_text(), "saved");
         assert_eq!(store.text(), "saved");
+    }
+
+    #[test]
+    fn refused_compaction_publish_does_not_advance_the_session() {
+        let scratch = Scratch::new("compact-publish-refused");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "saved").unwrap();
+        let outsider = scratch.path("outsider.wavefunction");
+        Store::create(&outsider, b"pw", "external").unwrap();
+        fs::copy(&outsider, &path).unwrap();
+
+        assert!(matches!(
+            store.save_compacted(),
+            Err(StoreError::Conflict { .. })
+        ));
+        assert_eq!(store.saved_text(), "saved");
     }
 
     #[test]
