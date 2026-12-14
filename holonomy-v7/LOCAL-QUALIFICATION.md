@@ -463,14 +463,13 @@ the code as measured:
   edits refused honestly); documents larger than the 10 MiB editor draft are
   refused whole; native `.wavefunction` picker smoke not run (TestPlatform
   coverage only); passphrase submission runs Argon2id on the UI thread.
-- **Long documents are a larger cap, not chunked editing.** The draft holds the
-  whole document in one `String` and reserves its capacity up front, so the
-  ceiling is now 10 MiB at a permanent ~10 MiB reservation, not a piece table.
-  `chunked_source.rs` / `viewport_adapter.rs` remain unwired prototypes. The
-  preview is still a 4 KiB moving window, and every edit is O(document).
-  Measured: a 3-record document round-trips through create/open, appending past
-  a record boundary preserves text, and a text past the store's 64 MiB open
-  bound is refused before sealing. Not measured: editing latency or RSS at 10 MiB.
+- **Long-document qualification remains partial.** The 10 MiB draft now
+  uses `ChunkedSource` rather than a single up-front-reserved `String`, and
+  the shell uses bounded preview windows. The separate `ViewportAdapter` is
+  not wired into GPUI; the store's whole-document transfer remains deferred.
+  The laptop measurements above include draft-model edits and process RSS,
+  not end-to-end UI edit latency or phase-attributed memory savings. No
+  floor-device or real-screen-reader performance claim is made.
 - **Screen-reader qualification pending:** the AT-SPI smoke now runs in CI
   (`scripts/native_x11_accessibility_smoke.sh`), but it inspects the
   accessibility tree and bounded value only. It launches no screen reader and
