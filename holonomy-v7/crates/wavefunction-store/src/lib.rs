@@ -446,7 +446,7 @@ impl Store {
         Ok(Self {
             path,
             session,
-            state,
+            state: Some(state),
             draft: None,
         })
     }
@@ -475,7 +475,7 @@ impl Store {
             Self {
                 path,
                 session,
-                state,
+                state: Some(state),
                 draft: None,
             },
             discarded,
