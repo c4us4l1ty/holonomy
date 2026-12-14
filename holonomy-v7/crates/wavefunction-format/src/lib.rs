@@ -756,7 +756,7 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
 }
 
 /// State captured at a verified commit, so recovery can fall back to it.
-/// `(verified_end, text, covered, commit_hash, commit_seq, commits, compaction)`
+/// `(verified_end, text, covered, commit_hash, commit_seq, commits, compaction, epoch, next_seq)`
 type Checkpoint = (
     usize,
     String,
@@ -766,6 +766,7 @@ type Checkpoint = (
     usize,
     Option<[u8; COMMIT_HASH_LEN]>,
     u32,
+    u64,
 );
 
 /// Result of a recovering scan: the verified prefix plus what was discarded.
@@ -954,6 +955,7 @@ fn scan_with_key(
                     commits,
                     compaction_parent,
                     current_epoch,
+                    next_seq,
                 ));
             }
             // Unknown types are rejected by `Record::parse`; any known type in
@@ -965,10 +967,7 @@ fn scan_with_key(
         }
     }
 
-    if commits > 0 && ends_with_commit {
-        let verified_end = cursor;
-        // `fault` only matters when it stopped us before the end of the file.
-        let discarded = bytes.len().saturating_sub(verified_end);
+    if commits > 0 && ends_with_commit && fault.is_none() && cursor == bytes.len() {
         return Ok(Recovered {
             scanned: Scanned {
                 header: header.clone(),
@@ -982,8 +981,8 @@ fn scan_with_key(
                 epoch: current_epoch,
                 text,
             },
-            discarded,
-            fault,
+            discarded: 0,
+            fault: None,
         });
     }
 
@@ -998,6 +997,7 @@ fn scan_with_key(
         commits,
         compaction_parent,
         epoch,
+        next_seq,
     )) = checkpoint
     {
         return Ok(Recovered {
@@ -1094,6 +1094,11 @@ impl Session {
     ///
     /// Returns how many bytes of uncommitted tail were discarded.
     pub fn recover(&mut self, bytes: &[u8]) -> Result<usize, FormatError> {
+        // Recovery may consume a newer append-only version of this session's
+        // file, but must never accept a rollback or a divergent replacement.
+        if !bytes.starts_with(&self.bytes) {
+            return Err(FormatError::BadSequence);
+        }
         let (header, header_len) = Header::parse(bytes)?;
         if header != self.header {
             // A different file: not a truncated version of this one.
@@ -2775,6 +2780,39 @@ mod tests {
         assert_eq!(recovery.document.commits, 1);
         // Everything past the first file's commit is uncommitted tail.
         assert_eq!(recovery.discarded, crashed.len() - first.len());
+    }
+
+    #[test]
+    fn recovery_counts_a_parsed_fault_record_after_a_commit_as_discarded() {
+        let committed = write_document(b"pw", "saved").unwrap();
+        let mut records = records_of(&committed);
+        let manifest = records.remove(0).to_bytes();
+        let mut poisoned = committed.clone();
+        // This is a complete, authentic record from this file, but its seq 0
+        // is invalid after the committed seq 0 manifest and commit.
+        poisoned.extend_from_slice(&manifest);
+
+        assert_eq!(
+            read_document(b"pw", &poisoned).unwrap_err(),
+            FormatError::BadSequence
+        );
+        let recovered = recover_document(b"pw", &poisoned).unwrap();
+        assert_eq!(recovered.document.text, "saved");
+        assert_eq!(recovered.discarded, manifest.len());
+
+        let mut session = Session::unlock_verifying(b"pw", &poisoned).unwrap();
+        assert_eq!(session.recover(&poisoned).unwrap(), manifest.len());
+        assert_eq!(session.bytes(), committed);
+        assert!(session.append(" more").is_ok());
+    }
+
+    #[test]
+    fn session_recovery_rejects_rollback_to_an_older_file() {
+        let first = write_document(b"pw", "v1").unwrap();
+        let second = append_document(b"pw", &first, "v2").unwrap();
+        let mut session = Session::unlock_verifying(b"pw", &second).unwrap();
+        assert_eq!(session.recover(&first), Err(FormatError::BadSequence));
+        assert_eq!(session.text(), "v1v2");
     }
 
     #[test]

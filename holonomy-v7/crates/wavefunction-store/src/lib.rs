@@ -561,7 +561,13 @@ impl Store {
     }
 
     /// Advance the record-key epoch and publish (design §3).
+    ///
+    /// Refuses to rotate while an unsaved draft exists; rekeying changes the
+    /// saved file but cannot represent or safely discard draft edits.
     pub fn save_rekeyed(&mut self) -> Result<(), StoreError> {
+        if self.is_dirty() {
+            return Err(StoreError::UnsavedChanges);
+        }
         let bytes = self.session.rekey()?;
         ensure_publishable(bytes)?;
         persist::publish_atomically(&self.path, bytes, self.state)?;
@@ -1174,6 +1180,22 @@ mod tests {
         // the pre-change text, and reading it back does not need the new one.
         assert_eq!(store.saved_text(), "body");
         assert!(Store::open(&path, b"new pw").is_err());
+    }
+
+    #[test]
+    fn rekey_refuses_to_discard_an_unsaved_draft() {
+        let scratch = Scratch::new("rekey-dirty");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "saved").unwrap();
+        store.set_draft("unsaved edit".to_owned());
+
+        assert!(matches!(
+            store.save_rekeyed(),
+            Err(StoreError::UnsavedChanges)
+        ));
+        assert_eq!(store.text(), "unsaved edit");
+        assert!(store.is_dirty());
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "saved");
     }
 
     #[test]
