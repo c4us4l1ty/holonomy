@@ -1,6 +1,6 @@
 # Protected document core: `.wavefunction` format design (Block 4)
 
-Status: **implementation in progress. Key schedule (HKDF-SHA-256), record AEAD (XChaCha20-Poly1305) and Argon2id are implemented in `crates/wavefunction-crypto` with normative KATs; the X-Wing KEM is not implemented; `crates/wavefunction-format` implements the header layout, record framing, chunked writing, append-only saves, the chained witness history, compaction, the recovery scan, record-key epochs, an unlock-once `Session`, and the §8 save transaction (atomic publish with `fsync`), and `crates/wavefunction-store` exposes those as path-level open/save/recover with exclusive locking and newer-version refusal. It is not wired into the app, has no KEM slot, and its power-loss durability per filesystem is unmeasured. Design confirmations recorded (§13). Independent cryptographic review and device measurements still outstanding.**
+Status: **prototype implementation in progress.** Key schedule, AEAD, format, session and path-store operations exist, and the protected store is wired into the prototype GPUI shell. The X-Wing KEM is not implemented in the product path. Append/rekey/compaction use staged verified candidates; Unix stores use advisory persistent sidecar locks. This remains a prototype with unresolved code-review findings, no independent human cryptographic review, no production KEM, and unmeasured power-loss durability and floor-device performance. CI and selected Linux smoke tests do not establish a security or release claim.
 
 This document is the Block 4 exit prerequisite from `BUILD-PLAN.md`: "Design and independently review `.wavefunction` KEM/AEAD/PQC roles, Argon2id profile, record bounds, nonce/key epochs, and variable-length format **before implementation**." The cryptography is now *selected, not invented*: every primitive cites a normative source (RFC 9106, FIPS 203, draft-irtf-cfrg-xchacha, draft-connolly-cfrg-xwing-kem, RFC 5869). The remaining blockers are a handful of "confirm only" approvals and four measurements on real hardware — see §13. It does not claim confidentiality, durability, or release readiness. It must stay consistent with `PRD.md` sections 4.2, FILE-3, FILE-4, and 4.5; where they disagree, the PRD wins and this document is wrong.
 
@@ -56,13 +56,13 @@ Verified against current crates as of this writing; these are the real risks, no
 ```
 passphrase ──Argon2id(salt, params, §4)──► master key MK (32 B)
 random 32B file key FK
-   FK ──XChaCha20-Poly1305 keyed by HKDF(MK)──► "passphrase slot" in the header
+   FK ──XChaCha20-Poly1305 keyed directly by MK──► "passphrase slot" in the header
    FK ──X-Wing encapsulate to a recipient public key──► optional "recipient slots"
 record_key(epoch) = HKDF-SHA-256(ikm = FK, info = "wavefunction/v1/record-key" ‖ epoch)
 record_key + random 24B nonce ──XChaCha20-Poly1305──► ciphertext of one record
 ```
 
-**Decision — passphrase-first, KEM optional.** The product story (PRD §3, New defaults to a protected `.wavefunction`) is passphrase-based, so the *primary* slot is the passphrase-derived MK wrapping the random file key. This indirection means a passphrase change re-wraps only `FK` (cheap), never rewrites content records. X-Wing recipient slots exist for the KEM the PRD already mandates and enable future sharing/device keys, but **no feature requires a recipient slot in v1**; the header format is built to carry zero or more slots so adding them later needs no format break. `REVIEW:` confirm that shipping v1 with zero recipient slots is acceptable, or name the first feature that needs one.
+**Implementation note — current passphrase slot and change semantics.** The prototype wraps `FK` directly under `MK` with XChaCha20-Poly1305 and fixed wrap AAD; there is no HKDF step on this path. Because the header hash is authenticated in every record's AAD, a passphrase change currently re-seals every record under the unchanged `FK` with a new salt/master key. This is not revocation: anyone holding an old file copy and old passphrase can recover that same `FK` and decrypt the new copy. Compaction is the operation that creates a fresh `FK`. The original cheaper re-wrap-only proposal is not what the implementation does and requires a separately designed format change if desired. X-Wing recipient slots remain reserved only; no KEM recipient slot is implemented.
 
 **Decision — combiner is X-Wing, adopted verbatim.** §2's X-Wing construction replaces the earlier "invent a hybrid combiner" placeholder. There is no free-form combiner decision left; the only open item is the crate/draft pin (§2.1).
 
@@ -73,9 +73,9 @@ record_key + random 24B nonce ──XChaCha20-Poly1305──► ciphertext of on
 RFC 9106 §4 defines two uniformly-safe options. Select the **second recommended option** as the v1 default:
 
 - **Argon2id v1.3, `t = 3` iterations, `p = 4` lanes, `m = 2^16 KiB = 64 MiB`, 16-byte (128-bit) random salt, 32-byte (256-bit) tag.** This is RFC 9106's "SECOND RECOMMENDED option … for memory-constrained environments". The first recommended option (`t = 1`, `p = 4`, `m = 2^21 KiB = 2 GiB`) is rejected for v1 because a 2 GiB transient allocation is not acceptable on the lowest supported Android device or in a confined Linux process; Argon2id memory is the product's stated peak-memory budget line.
-- Parameters live in the **authenticated header** as a versioned `kdf_profile` id plus explicit `m,t,p,salt` so old files keep opening after defaults change. A profile change never rewrites content; it re-wraps `FK` only on explicit user action.
+- The header carries `kdf_profile` and explicit `m,t,p,salt`. Current code accepts only the exact `m=65536 KiB, t=3, p=4` values for profile 1; unsupported values are rejected before deriving. A future profile must use a distinct identifier and explicitly supported parameters.
 - Salt is 128-bit per RFC 9106 (sufficient for all applications).
-- Enable the library's memory-wiping option when hashing (RFC 9106 §4 step 9), since cold-boot/side-channel adversary is in scope per §2's AEAD rationale.
+- **Open implementation gap:** the current Argon2id call does not explicitly enable/document Argon2's memory-wiping option. Confirm the library's actual behavior and configure/qualify memory clearing before claiming that RFC 9106 §4 step 9 is met.
 
 `REVIEW:` (measurement, not design) Confirm 64 MiB × t=3 completes within the accepted unlock latency budget on the lowest supported Android device and the confined Linux target, and record the measured wall time and peak RSS in the release ledger. If 64 MiB is too much on the floor device, the RFC's selection method (fix p=4, take the largest affordable m, then raise t) governs the fallback — do not invent a third parameter set.
 
@@ -126,7 +126,7 @@ Rules:
 
 ## 7. Commit and witness chain
 
-- A save writes staged records, `sync`s them, then appends a **commit** record binding the ordered set of `seq`s and their content hashes plus `previous_commit_hash`, then `sync`s the commit.
+- A save writes staged records, then a **commit** record binding the ordered covered `(seq, type)` pairs plus `previous_commit_hash`. The payload does not contain plaintext content hashes; per-record AEAD authenticates each record's contents, and the commit hash is a SHA-256 link over the complete commit record.
 - Recovery scans for the last fully verified commit whose chain of `previous_commit_hash` links is intact and whose records all authenticate. Partially written tails after the last commit are discarded, never surfaced as text.
 - The witness chain detects reordering and mid-file truncation. It **cannot** detect a byte-perfect revert to an earlier valid committed prefix without an external trusted monotonic anchor (disclosed, per PRD).
 - **Witness link = SHA-256 over the full commit record's canonical bytes** (its AAD-bound ciphertext plus its cleartext `seq`), not a subset. Hashing the whole record is simplest to reason about and leaves nothing unauthenticated. Implemented as `commit_hash`; each commit record stays in the file so the next commit can link to it.
@@ -144,7 +144,7 @@ Aligns with FILE-3/FILE-4:
 6. Detect external modification before append; offer a safe conflict path.
 7. Keep software-level atomicity tests distinct from power-loss/device-cache claims (PRD FILE-4).
 
-**Implemented in `wavefunction_format::persist`.** `publish_atomically(path, bytes, expected)` runs the §8 transaction: create a uniquely named sibling temp file, write every byte, `fsync` the file, `rename` over the target, `fsync` the parent directory, and report success only after all of that. Any failure removes the temp file and leaves the previous file byte-identical, so a short write, disk-full condition, or permission error cannot publish a half-written document. Passing `expected: FileState` implements item 6 — if the file's length or mtime changed since the caller last read it, the save refuses with `Replaced` instead of silently clobbering another writer. Callers only ever hand it ciphertext; no plaintext stages to disk on this path (item 5).
+**Implemented in `wavefunction_format::persist`.** `publish_atomically(path, bytes, expected)` creates a uniquely named sibling temp file, writes every byte, `fsync`s it, renames over the target, then `fsync`s the parent directory. A failure before rename leaves the old path in place; a directory-sync failure can occur after rename and therefore may return an error with the new file already visible. Store callers prepare and verify candidate state before publication, then reconcile in-memory state if the exact candidate bytes are visible after an error. `expected: FileState` is only a pre-rename `(length, mtime)` heuristic; it does not provide compare-and-swap against uncooperative writers that race between check and rename. Callers hand it ciphertext, not plaintext.
 
 **Measured on CI, on one filesystem.** Tests exercise the real transaction: create, atomic replace, conflict refusal, temp-file cleanup, and a save→read→recovery round trip against the runner's temp directory. That qualifies the *mechanism*, not a per-filesystem durability claim — CI runs one filesystem per platform, so the item 7 obligation below still stands.
 
@@ -246,7 +246,7 @@ On top of that, the `wavefunction-store` crate joins format and `persist` at a p
 
 **Compaction is now passphrase-free too.** `Session::compact` mints a new `file_id` and file key and re-encrypts the current text, dropping history and stale epochs, using the master key the session already holds. It **retains the salt** deliberately: the file-key wrap is `Argon2id(passphrase, salt)`, so rotating the salt without the passphrase would produce a file nobody could open. `compact_document` still exists for the caller who has a passphrase and wants a new salt.
 
-**Concurrent edits are refused, not interleaved.** `wavefunction_store::Lock` takes `flock(LOCK_EX | LOCK_NB)` on the document itself, so a second cooperating process fails at `open_locked` rather than interleaving a save, and there is no sidecar lock file to go stale — the kernel drops the lock if the process dies. This is advisory: a writer that does not take the lock is still caught only by the content and conflict checks, and network filesystems may ignore `flock`. Non-Unix targets take no lock and that is stated rather than claimed.
+**Concurrent edits are guarded for cooperating Unix processes.** `wavefunction_store::Lock` uses `flock(LOCK_EX | LOCK_NB)` on a persistent sibling sidecar, not the document inode; this identity survives atomic replacement. The sidecar is intentionally not unlinked on drop (unlinking can split lock domains). The lock is advisory, its path/permissions/symlink lifecycle need platform review, and a writer ignoring it can still race the heuristic pre-rename conflict check. Network filesystems may ignore `flock`; non-Unix takes no lock.
 
 **Upgrade invariance is enforced, not just intended.** A file whose `format_version` is *newer* than this build returns `FormatError::UnsupportedVersion { newer: true }`, surfaced in the store as `StoreError::NewerVersion`. Because opening never writes, an older build cannot damage a newer file: a test bumps the version, confirms the refusal, confirms recovery refuses too, and confirms the bytes are unchanged.
 
