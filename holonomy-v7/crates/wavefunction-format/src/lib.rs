@@ -1442,17 +1442,19 @@ impl Session {
     /// On error the original session bytes remain intact. The returned slice
     /// borrows the session; callers that need ownership may explicitly copy it.
     pub fn append(&mut self, more: &str) -> Result<&[u8], FormatError> {
-        let mut out = std::mem::take(&mut self.bytes);
-        let original_len = out.len();
-        let result = self
-            .append_bytes(more, &mut out)
-            .and_then(|()| self.commit_appended(&out));
-        if result.is_err() {
-            out.truncate(original_len);
-        }
-        self.bytes = out;
-        result?;
+        let out = self.prepare_append(more)?;
+        self.reload(&out)?;
         Ok(&self.bytes)
+    }
+
+    /// Build and verify an appended version without changing this session.
+    /// The caller can publish the returned bytes, then adopt them with
+    /// [`Session::reload`].
+    pub fn prepare_append(&self, more: &str) -> Result<Vec<u8>, FormatError> {
+        let mut out = self.bytes.clone();
+        self.append_bytes(more, &mut out)?;
+        self.verify_appended(&out)?;
+        Ok(out)
     }
 
     fn append_bytes(&self, more: &str, out: &mut Vec<u8>) -> Result<(), FormatError> {
@@ -1507,34 +1509,33 @@ impl Session {
         Ok(())
     }
 
-    fn commit_appended(&mut self, out: &[u8]) -> Result<(), FormatError> {
-        // Re-verify what we just produced: a writer that cannot read back its
-        // own output has a bug, and publishing it would be worse than failing.
+    fn verify_appended(&self, out: &[u8]) -> Result<Scanned, FormatError> {
+        // Verify candidate output before publication: a writer that cannot read
+        // back its own bytes must fail before touching the session or disk.
         let (_, header_len) = Header::parse(out)?;
         let scan = scan_with_key(&self.header, header_len, &self.file_key, out)?;
         if let Some(fault) = scan.fault {
             return Err(fault);
         }
-        self.text = scan.scanned.text;
-        self.epoch = scan.scanned.epoch;
-        self.commits = scan.scanned.commits;
-        self.commit_hash = scan.scanned.commit_hash;
-        Ok(())
+        if scan.discarded != 0 {
+            return Err(FormatError::BadLength);
+        }
+        Ok(scan.scanned)
     }
 
     /// Advance the record-key epoch without re-running Argon2id (design §3).
     pub fn rekey(&mut self) -> Result<&[u8], FormatError> {
-        let mut out = std::mem::take(&mut self.bytes);
-        let original_len = out.len();
-        let result = self
-            .rekey_bytes(&mut out)
-            .and_then(|()| self.commit_appended(&out));
-        if result.is_err() {
-            out.truncate(original_len);
-        }
-        self.bytes = out;
-        result?;
+        let out = self.prepare_rekey()?;
+        self.reload(&out)?;
         Ok(&self.bytes)
+    }
+
+    /// Build and verify a rekeyed version without changing this session.
+    pub fn prepare_rekey(&self) -> Result<Vec<u8>, FormatError> {
+        let mut out = self.bytes.clone();
+        self.rekey_bytes(&mut out)?;
+        self.verify_appended(&out)?;
+        Ok(out)
     }
 
     fn rekey_bytes(&self, out: &mut Vec<u8>) -> Result<(), FormatError> {

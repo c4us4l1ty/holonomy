@@ -148,13 +148,14 @@ impl From<format::FormatError> for StoreError {
     }
 }
 
-/// An exclusive advisory lock on a document, held for as long as the value lives.
+/// An exclusive advisory lock for a document, held for as long as the value lives.
 ///
-/// On Unix this is `flock(LOCK_EX | LOCK_NB)` on the file itself: a second
-/// process cannot take it, so two editors cannot interleave a save. The lock is
-/// released when the value is dropped, or by the kernel if the process dies —
-/// there is no stale-lock file to clean up, which is why the lock lives on the
-/// document rather than on a sidecar.
+/// On Unix this is `flock(LOCK_EX | LOCK_NB)` on a persistent, empty sibling
+/// lock file. Locking the document inode itself is incorrect because atomic
+/// saves replace that inode and silently release the protection for later opens.
+/// The sidecar is intentionally not deleted on drop: unlinking a locked file can
+/// split concurrent processes across different inodes. The kernel releases the
+/// advisory lock when the descriptor closes or the process exits.
 ///
 /// **Limits.** `flock` is advisory: a process that does not take the lock can
 /// still write the file, and network filesystems may not honour it. It closes the
@@ -177,11 +178,14 @@ impl Lock {
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
+            let lock_path = lock_path_for(&path);
             let file = std::fs::OpenOptions::new()
                 .read(true)
-                .open(&path)
+                .write(true)
+                .create(true)
+                .open(&lock_path)
                 .map_err(|source| StoreError::Io {
-                    path: path.clone(),
+                    path: lock_path.clone(),
                     source,
                 })?;
             // SAFETY: `file` outlives the call, and the fd is valid for its life.
@@ -191,7 +195,10 @@ impl Lock {
                 return if source.raw_os_error() == Some(libc::EWOULDBLOCK) {
                     Err(StoreError::Locked { path })
                 } else {
-                    Err(StoreError::Io { path, source })
+                    Err(StoreError::Io {
+                        path: lock_path,
+                        source,
+                    })
                 };
             }
             Ok(Self { file, path })
@@ -206,6 +213,17 @@ impl Lock {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+#[cfg(unix)]
+fn lock_path_for(path: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    match path.file_name() {
+        Some(file_name) => name.push(file_name),
+        None => name.push("wavefunction"),
+    }
+    name.push(".holonomy.lock");
+    path.parent().unwrap_or_else(|| Path::new(".")).join(name)
 }
 
 impl Drop for Lock {
@@ -294,12 +312,10 @@ impl Store {
     /// any KDF work, the document then publishes atomically over it, and the
     /// published path is locked before returning.
     ///
-    /// Honest limit: publishing replaces the placeholder's inode, so between
-    /// the rename and the final flock a raw `open_locked` racer could still
-    /// slip in — the lock is advisory (see [`Lock`]), and the §8
-    /// expected-state conflict check on save remains the backstop, exactly as
-    /// for [`Store::open_locked`]. What is eliminated is the seconds-wide
-    /// create-versus-create window, which is the defect this method exists for.
+    /// Takes the persistent sidecar lock before claiming the path and retains
+    /// it across atomic replacement, so cooperating openers cannot slip into a
+    /// rename window. The lock is advisory; an uncooperative writer can still
+    /// ignore it, and the expected-state check on save remains necessary.
     ///
     /// Fails with [`StoreError::Conflict`] if the path already exists
     /// (including a racing creator's placeholder), and with
@@ -312,8 +328,11 @@ impl Store {
         text: &str,
     ) -> Result<(Self, Lock), StoreError> {
         let path = path.into();
-        // Claim the path exclusively first. `create_new` fails if anything —
-        // a document, or a racing creator's placeholder — is already there.
+        // Take the stable path lock before the document path can be atomically
+        // replaced. The persistent sidecar keeps the lock identity unchanged.
+        let lock = Lock::try_exclusive(&path)?;
+        // Claim the path exclusively. `create_new` fails if anything — a
+        // document or a racing creator's placeholder — is already there.
         let placeholder = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -331,25 +350,8 @@ impl Store {
                     }
                 }
             })?;
-        // Flock the placeholder before paying for Argon2id, so a second creator
-        // observes the claim (its own `create_new` fails) instead of racing
-        // the whole derivation.
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            // SAFETY: `placeholder` outlives the call and its fd is valid.
-            let rc = unsafe { libc::flock(placeholder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc != 0 {
-                let source = std::io::Error::last_os_error();
-                drop(placeholder);
-                let _ = std::fs::remove_file(&path);
-                return Err(if source.raw_os_error() == Some(libc::EWOULDBLOCK) {
-                    StoreError::Locked { path }
-                } else {
-                    StoreError::Io { path, source }
-                });
-            }
-        }
+        // The sidecar lock is already held before paying for Argon2id, so a
+        // cooperating opener or creator cannot race this transaction.
         // Publish atomically over the placeholder (the placeholder made the
         // path exist; `expected: None` is publish_atomically's
         // overwrite-unconditionally mode, safe here because the placeholder
@@ -388,7 +390,6 @@ impl Store {
             }
             return Err(error.into());
         }
-        let lock = Lock::try_exclusive(&path)?;
         let session = format::Session::unlock(passphrase, &bytes)?;
         let state = persist::file_state(&path)?;
         Ok((
@@ -541,9 +542,21 @@ impl Store {
                 limit: MAX_OPEN_BYTES,
             });
         }
-        let bytes = self.session.append(more)?;
-        ensure_publishable(bytes)?;
-        persist::publish_atomically(&self.path, bytes, self.state)?;
+        let bytes = self.session.prepare_append(more)?;
+        ensure_publishable(&bytes)?;
+        if let Err(error) = persist::publish_atomically(&self.path, &bytes, self.state) {
+            // Directory fsync can fail after rename. If the candidate is in
+            // fact now at the path, keep memory aligned with the visible file
+            // even though durability confirmation failed.
+            if fs::read(&self.path).is_ok_and(|on_disk| on_disk == bytes) {
+                self.session.reload(&bytes)?;
+                self.state = persist::file_state(&self.path)?;
+            }
+            return Err(error.into());
+        }
+        // Adopt only after publication succeeds. A refused pre-rename publish
+        // leaves the in-memory session exactly aligned with the old file.
+        self.session.reload(&bytes)?;
         self.state = persist::file_state(&self.path)?;
         // A draft that only added text is now on disk; anything else keeps the
         // store dirty, which is the honest answer for an unsupported edit.
@@ -568,9 +581,16 @@ impl Store {
         if self.is_dirty() {
             return Err(StoreError::UnsavedChanges);
         }
-        let bytes = self.session.rekey()?;
-        ensure_publishable(bytes)?;
-        persist::publish_atomically(&self.path, bytes, self.state)?;
+        let bytes = self.session.prepare_rekey()?;
+        ensure_publishable(&bytes)?;
+        if let Err(error) = persist::publish_atomically(&self.path, &bytes, self.state) {
+            if fs::read(&self.path).is_ok_and(|on_disk| on_disk == bytes) {
+                self.session.reload(&bytes)?;
+                self.state = persist::file_state(&self.path)?;
+            }
+            return Err(error.into());
+        }
+        self.session.reload(&bytes)?;
         self.state = persist::file_state(&self.path)?;
         self.draft = None;
         Ok(())
@@ -598,9 +618,14 @@ impl Store {
         let prepared = self.session.prepare_passphrase_change(new_passphrase)?;
         ensure_publishable(&prepared.bytes)?;
         if let Err(error) = persist::publish_atomically(&self.path, &prepared.bytes, self.state) {
-            // The session is untouched, so the caller can retry or reopen. The
-            // error is `Replaced` when another writer won, which the UI already
-            // maps to "this document changed outside the app".
+            // A directory-sync error may be reported after rename. If the new
+            // complete file is already visible, adopt its credentials so the
+            // live session does not remain on a passphrase that no longer opens
+            // the path. Pre-rename failures leave the old session untouched.
+            if fs::read(&self.path).is_ok_and(|on_disk| on_disk == prepared.bytes) {
+                self.session.adopt_prepared_passphrase_change(prepared);
+                self.state = persist::file_state(&self.path)?;
+            }
             return Err(error.into());
         }
         self.session.adopt_prepared_passphrase_change(prepared);
@@ -1001,6 +1026,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn lock_survives_atomic_document_replacement() {
+        let scratch = Scratch::new("lock-replace");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "before").unwrap();
+
+        let (mut store, lock) = Store::open_locked(&path, b"pw").unwrap();
+        store.save_appended(" after").unwrap();
+        assert!(matches!(
+            Lock::try_exclusive(&path),
+            Err(StoreError::Locked { .. })
+        ));
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "before after");
+
+        drop(lock);
+        assert!(Lock::try_exclusive(&path).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn taking_a_lock_does_not_modify_the_document() {
         let scratch = Scratch::new("lockclean");
         let path = scratch.path("note.wavefunction");
@@ -1010,8 +1054,12 @@ mod tests {
             let _lock = Lock::try_exclusive(&path).unwrap();
         }
         assert_eq!(file_digest(&path), before);
-        // The lock is taken on the document itself, so no sidecar file appears.
-        assert_eq!(scratch.entries(), vec!["note.wavefunction"]);
+        // The persistent sidecar is stable even though the document itself is
+        // atomically replaced by future saves.
+        assert_eq!(
+            scratch.entries(),
+            vec![".note.wavefunction.holonomy.lock", "note.wavefunction"]
+        );
     }
 
     #[test]
@@ -1180,6 +1228,39 @@ mod tests {
         // the pre-change text, and reading it back does not need the new one.
         assert_eq!(store.saved_text(), "body");
         assert!(Store::open(&path, b"new pw").is_err());
+    }
+
+    #[test]
+    fn refused_append_publish_does_not_advance_the_session() {
+        let scratch = Scratch::new("append-publish-refused");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "saved").unwrap();
+        let outsider = scratch.path("outsider.wavefunction");
+        Store::create(&outsider, b"pw", "external").unwrap();
+        fs::copy(&outsider, &path).unwrap();
+
+        assert!(matches!(
+            store.save_appended(" appended"),
+            Err(StoreError::Conflict { .. })
+        ));
+        assert_eq!(store.saved_text(), "saved");
+        assert_eq!(store.text(), "saved");
+    }
+
+    #[test]
+    fn refused_rekey_publish_does_not_advance_the_session() {
+        let scratch = Scratch::new("rekey-publish-refused");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "saved").unwrap();
+        let outsider = scratch.path("outsider.wavefunction");
+        Store::create(&outsider, b"pw", "external").unwrap();
+        fs::copy(&outsider, &path).unwrap();
+
+        assert!(matches!(
+            store.save_rekeyed(),
+            Err(StoreError::Conflict { .. })
+        ));
+        assert_eq!(store.saved_text(), "saved");
     }
 
     #[test]
