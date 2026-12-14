@@ -1189,7 +1189,10 @@ mod tests {
         let mut store = Store::create(&path, b"pw", "saved").unwrap();
         store.set_draft("unsaved edit".to_owned());
 
-        assert!(matches!(store.save_rekeyed(), Err(StoreError::UnsavedChanges)));
+        assert!(matches!(
+            store.save_rekeyed(),
+            Err(StoreError::UnsavedChanges)
+        ));
         assert_eq!(store.text(), "unsaved edit");
         assert!(store.is_dirty());
         assert_eq!(Store::open(&path, b"pw").unwrap().text(), "saved");
