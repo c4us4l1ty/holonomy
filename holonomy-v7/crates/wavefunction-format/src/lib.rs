@@ -756,7 +756,7 @@ fn scan_document(passphrase: &[u8], bytes: &[u8]) -> Result<Scanned, FormatError
 }
 
 /// State captured at a verified commit, so recovery can fall back to it.
-/// `(verified_end, text, covered, commit_hash, commit_seq, commits, compaction)`
+/// `(verified_end, text, covered, commit_hash, commit_seq, commits, compaction, epoch, next_seq)`
 type Checkpoint = (
     usize,
     String,
@@ -766,6 +766,7 @@ type Checkpoint = (
     usize,
     Option<[u8; COMMIT_HASH_LEN]>,
     u32,
+    u64,
 );
 
 /// Result of a recovering scan: the verified prefix plus what was discarded.
