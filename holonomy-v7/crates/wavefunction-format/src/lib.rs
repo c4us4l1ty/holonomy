@@ -1114,6 +1114,7 @@ impl Session {
         self.commit_hash = next.commit_hash;
         // What a save would publish must not include the discarded tail.
         self.bytes = bytes[..bytes.len() - discarded].to_vec();
+        self.discarded_tail = 0;
         Ok(discarded)
     }
 }
@@ -1298,6 +1299,9 @@ pub struct Session {
     /// Canonical bytes of the last state this session verified or wrote, used to
     /// re-check an on-disk file without re-deriving the key.
     bytes: Vec<u8>,
+    /// Uncommitted bytes after the verified commit when unlocked through the
+    /// explicit recovery path. Mutations must wait until `recover` discards them.
+    discarded_tail: usize,
 }
 
 impl std::fmt::Debug for Session {
@@ -1350,6 +1354,7 @@ impl Session {
             commits: scan.scanned.commits,
             commit_hash: scan.scanned.commit_hash,
             bytes: bytes.to_vec(),
+            discarded_tail: scan.discarded,
         })
     }
 
@@ -1376,6 +1381,7 @@ impl Session {
             commits: scan.scanned.commits,
             commit_hash: scan.scanned.commit_hash,
             bytes: bytes.to_vec(),
+            discarded_tail: 0,
         })
     }
 
@@ -1402,6 +1408,20 @@ impl Session {
     /// The file's `file_id`.
     pub fn file_id(&self) -> [u8; size::FILE_ID_LEN] {
         self.header.file_id
+    }
+
+    /// The number of tail bytes awaiting explicit recovery, if unlocked through
+    /// [`Session::unlock_verifying`].
+    pub fn discarded_tail_len(&self) -> usize {
+        self.discarded_tail
+    }
+
+    fn ensure_recovered(&self) -> Result<(), FormatError> {
+        if self.discarded_tail > 0 {
+            Err(FormatError::BadLength)
+        } else {
+            Ok(())
+        }
     }
 
     /// The most recent bytes this session produced (its saved state).
@@ -1435,6 +1455,7 @@ impl Session {
         self.commits = next.commits;
         self.commit_hash = next.commit_hash;
         self.bytes = bytes.to_vec();
+        self.discarded_tail = 0;
         Ok(())
     }
 
@@ -1452,6 +1473,7 @@ impl Session {
     /// The caller can publish the returned bytes, then adopt them with
     /// [`Session::reload`].
     pub fn prepare_append(&self, more: &str) -> Result<Vec<u8>, FormatError> {
+        self.ensure_recovered()?;
         let mut out = self.bytes.clone();
         self.append_bytes(more, &mut out)?;
         self.verify_appended(&out)?;
@@ -1533,6 +1555,7 @@ impl Session {
 
     /// Build and verify a rekeyed version without changing this session.
     pub fn prepare_rekey(&self) -> Result<Vec<u8>, FormatError> {
+        self.ensure_recovered()?;
         let mut out = self.bytes.clone();
         self.rekey_bytes(&mut out)?;
         self.verify_appended(&out)?;
@@ -1711,6 +1734,7 @@ impl Session {
         &self,
         new_passphrase: &[u8],
     ) -> Result<PreparedPassphraseChange, FormatError> {
+        self.ensure_recovered()?;
         let new_salt = random_bytes::<{ size::SALT_LEN }>()?;
         let new_master = crypto::argon2id_derive(new_passphrase, &new_salt)?;
         let mut new_header = self.header.clone();
@@ -1830,6 +1854,7 @@ impl Session {
         self.master = prepared.master;
         self.commit_hash = prepared.commit_hash;
         self.bytes = prepared.bytes;
+        self.discarded_tail = 0;
     }
 
     /// Compact the document with fresh keys, without the passphrase (design §9).
@@ -1852,6 +1877,7 @@ impl Session {
     /// Build, self-verify, and return a compacted candidate without mutating
     /// this session. Publish `bytes` first, then call `adopt_prepared_compaction`.
     pub fn prepare_compaction(&self) -> Result<PreparedCompaction, FormatError> {
+        self.ensure_recovered()?;
         let previous_file_id = self.header.file_id;
         let previous_commit_hash = self.commit_hash;
 
@@ -1991,6 +2017,7 @@ impl Session {
         self.commits = 1;
         self.commit_hash = prepared.commit_hash;
         self.bytes = prepared.bytes;
+        self.discarded_tail = 0;
     }
 }
 
@@ -2864,6 +2891,7 @@ mod tests {
         assert_eq!(recovered.discarded, manifest.len());
 
         let mut session = Session::unlock_verifying(b"pw", &poisoned).unwrap();
+        assert_eq!(session.append(" unsafe"), Err(FormatError::BadLength));
         assert_eq!(session.recover(&poisoned).unwrap(), manifest.len());
         assert_eq!(session.bytes(), committed);
         assert!(session.append(" more").is_ok());

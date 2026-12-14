@@ -431,20 +431,13 @@ impl Store {
             path: path.clone(),
             source: std::io::Error::new(std::io::ErrorKind::NotFound, "document disappeared"),
         })?;
-        // Report a recoverable tail as a decision the caller must make, rather
-        // than silently dropping it on the next save.
-        match format::recover_document(passphrase, &bytes) {
-            Ok(recovery) if recovery.discarded > 0 => {
-                return Err(StoreError::NeedsRecovery {
-                    discarded: recovery.discarded,
-                });
-            }
-            Ok(_) => {}
-            // Go through `From` so a newer-version file surfaces as
-            // `NewerVersion` rather than a generic format error.
-            Err(error) => return Err(error.into()),
+        // One KDF-and-scan pass both authenticates the file and tells us whether
+        // an uncommitted tail needs an explicit recovery decision.
+        let session = format::Session::unlock_verifying(passphrase, &bytes)?;
+        let discarded = session.discarded_tail_len();
+        if discarded > 0 {
+            return Err(StoreError::NeedsRecovery { discarded });
         }
-        let session = format::Session::unlock(passphrase, &bytes)?;
         verify_open_snapshot(&path, &bytes, state)?;
         Ok(Self {
             path,
