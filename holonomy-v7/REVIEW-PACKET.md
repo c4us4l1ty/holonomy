@@ -13,9 +13,9 @@ the human review is outstanding.
 | Item | Value |
 | --- | --- |
 | Repository | `c4us4l1ty/holonomy` |
-| Commit under review | `bb75f2fe050b4451305ba018d751c60e67f5faea` (source snapshot for this packet refresh; review this immutable checkout, not a branch tip). |
-| Crates in scope | `holonomy-v7/crates/wavefunction-crypto` (`lib.rs`, 475 lines), `holonomy-v7/crates/wavefunction-format` (`lib.rs`, 3415 lines, `persist.rs`, 473 lines), `holonomy-v7/crates/wavefunction-store` (`lib.rs`, 1388 lines) |
-| Source SHA-256 | `wavefunction-crypto/src/lib.rs`: `615e378fa7b0fa5199ddde642d051e327ae9ce9a20b2c99f3fc367fa6d32ed6e`; `wavefunction-format/src/lib.rs`: `2485309eb8faad53e533361dff396a187b81daa4a39f33a92967aa565c4db60e`; `wavefunction-format/src/persist.rs`: `53565d5f9e7200677f452e66611dc7669d71b6e473fc9055e23e5e8170abd5e8`; `wavefunction-store/src/lib.rs`: `5c84a91cfb537f1a2c6baf212e9da060191eca1eab4b5309bd475bf6bc19b9a4`; KAT `backend_xwing.rs`: `a70f0f6685571395b8e7ebf28aa20b8ac2d6085a9ea11af82a374951f35c3765` |
+| Commit under review | `e311e2473ff2eb9dc1efe0f279031612a7e2138d` (source snapshot for this packet refresh; review this immutable checkout, not a branch tip). |
+| Crates in scope | `holonomy-v7/crates/wavefunction-crypto` (`lib.rs`, 475 lines), `holonomy-v7/crates/wavefunction-format` (`lib.rs`, 3443 lines, `persist.rs`, 473 lines), `holonomy-v7/crates/wavefunction-store` (`lib.rs`, 1388 lines) |
+| Source SHA-256 | `wavefunction-crypto/src/lib.rs`: `615e378fa7b0fa5199ddde642d051e327ae9ce9a20b2c99f3fc367fa6d32ed6e`; `wavefunction-format/src/lib.rs`: `9ca0f45af0ccce7aa1eb91c88d4b153d9c6286c4c0d1a06cdde9ed1b46d64808`; `wavefunction-format/src/persist.rs`: `53565d5f9e7200677f452e66611dc7669d71b6e473fc9055e23e5e8170abd5e8`; `wavefunction-store/src/lib.rs`: `89496797d046af9281ccbdedc4168710362504ea7b8d8579f903a9ad73a47b60`; KAT `backend_xwing.rs`: `a70f0f6685571395b8e7ebf28aa20b8ac2d6085a9ea11af82a374951f35c3765` |
 | Workspace root | `holonomy-v7/` (Cargo package prefix `holonomy-v7-wavefunction-*`) |
 | Design document | `holonomy-v7/PROTECTED-DOCUMENT-DESIGN.md` (cited as "design §N" below) |
 | Qualification evidence so far | `holonomy-v7/LOCAL-QUALIFICATION.md` (Tasks A–C measured 2026-12-12; read it before forming conclusions about what is and is not yet measured) |
@@ -237,7 +237,7 @@ them is the owner's next step, not this packet's claim.
 | OSTIF (broker) | Brokers individual researchers; can suit a small prototype budget | Not quoted — request scoping quote | Not quoted |
 | Individual academic cryptographer (via OSTIF or direct) | Cheapest credible option for a 3-crate, ~4.8k-line scope; availability varies | Not quoted — request scoping quote | Not quoted |
 
-Realistic scoping input for whoever enquotes: approximately 5,751 lines across
+Realistic scoping input for whoever enquotes: approximately 5,774 lines across
 crypto, format, persistence, and store sources at the §1 snapshot, plus 275 lines
 of feature-gated X-Wing qualification backend for the specific item 11; this
 excludes tests and vendored dependencies. Use the immutable commit and hashes in
