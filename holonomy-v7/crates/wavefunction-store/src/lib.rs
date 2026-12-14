@@ -178,12 +178,15 @@ impl Lock {
         let path = path.into();
         #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt;
             use std::os::unix::io::AsRawFd;
             let lock_path = lock_path_for(&path);
             let file = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
                 .open(&lock_path)
                 .map_err(|source| StoreError::Io {
                     path: lock_path.clone(),
@@ -1081,6 +1084,24 @@ mod tests {
         drop(lock);
         let again = Lock::try_exclusive(&path).unwrap();
         drop(again);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_refuses_a_symlinked_sidecar() {
+        use std::os::unix::fs::symlink;
+
+        let scratch = Scratch::new("lock-symlink");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "body").unwrap();
+        let target = scratch.path("other-target");
+        fs::write(&target, b"do not lock through this link").unwrap();
+        symlink(&target, lock_path_for(&path)).unwrap();
+
+        assert!(matches!(
+            Lock::try_exclusive(&path),
+            Err(StoreError::Io { .. })
+        ));
     }
 
     #[cfg(unix)]
