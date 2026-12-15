@@ -69,7 +69,7 @@ pub enum StoreError {
     /// The file is larger than this build will open. Bounds memory before any
     /// read, so a very large (or hostile) file cannot exhaust the process.
     TooLarge {
-        /// The file's size on disk.
+        /// Observed size, or a lower bound when a bounded read stops at limit + 1.
         size: u64,
         /// The largest file this build accepts.
         limit: u64,
@@ -103,7 +103,7 @@ impl std::fmt::Display for StoreError {
             .and_then(|()| write!(f, ". Update the app; the file was not modified.")),
             StoreError::TooLarge { size, limit } => write!(
                 f,
-                "file is {size} bytes, larger than the {limit}-byte open limit"
+                "file is at least {size} bytes, larger than the {limit}-byte open limit"
             ),
         }
     }
