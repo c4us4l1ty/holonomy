@@ -736,23 +736,55 @@ fn ensure_publishable(bytes: &[u8]) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Read a document, refusing anything over [`MAX_OPEN_BYTES`] **before**
-/// allocating, so a huge or hostile file cannot exhaust memory.
+/// Read at most `limit + 1` bytes from the already-open file handle. The extra
+/// byte detects growth beyond the metadata length/limit without an unbounded
+/// allocation if another writer races the read.
+fn read_bounded<R: std::io::Read>(
+    reader: R,
+    path: &Path,
+    observed_size: u64,
+    limit: u64,
+) -> Result<Vec<u8>, StoreError> {
+    if observed_size > limit {
+        return Err(StoreError::TooLarge {
+            size: observed_size,
+            limit,
+        });
+    }
+    let capacity = usize::try_from(observed_size).map_err(|_| StoreError::TooLarge {
+        size: observed_size,
+        limit,
+    })?;
+    let mut bytes = Vec::with_capacity(capacity);
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| StoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if bytes.len() as u64 > limit {
+        return Err(StoreError::TooLarge {
+            size: limit.saturating_add(1),
+            limit,
+        });
+    }
+    Ok(bytes)
+}
+
+/// Read a document, refusing anything over [`MAX_OPEN_BYTES`] before
+/// allocating. Metadata and bytes come from the same open file description, and
+/// the read remains capped if the file grows after the metadata check.
 fn read(path: &Path) -> Result<Vec<u8>, StoreError> {
-    let metadata = std::fs::metadata(path).map_err(|source| StoreError::Io {
+    let file = std::fs::File::open(path).map_err(|source| StoreError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    if metadata.len() > MAX_OPEN_BYTES {
-        return Err(StoreError::TooLarge {
-            size: metadata.len(),
-            limit: MAX_OPEN_BYTES,
-        });
-    }
-    std::fs::read(path).map_err(|source| StoreError::Io {
+    let metadata = file.metadata().map_err(|source| StoreError::Io {
         path: path.to_path_buf(),
         source,
-    })
+    })?;
+    read_bounded(file, path, metadata.len(), MAX_OPEN_BYTES)
 }
 
 /// Confirm that expensive authentication was performed over the file that is
@@ -1207,6 +1239,15 @@ mod tests {
         let after = fs::read(&path).unwrap();
         assert!(after.starts_with(&good), "history must be preserved");
         assert_eq!(Store::open(&path, b"pw").unwrap().text(), "one two three");
+    }
+
+    #[test]
+    fn bounded_reader_detects_growth_after_the_metadata_snapshot() {
+        let path = Path::new("raced.wavefunction");
+        // Metadata reported three bytes, but the same opened handle yields five.
+        // The bounded read must stop at limit + 1 rather than allocate to EOF.
+        let error = read_bounded(std::io::Cursor::new(b"abcde"), path, 3, 4).unwrap_err();
+        assert!(matches!(error, StoreError::TooLarge { size: 5, limit: 4 }));
     }
 
     #[test]
