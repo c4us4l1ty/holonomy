@@ -708,9 +708,10 @@ struct Scanned {
 
 /// Header parameters accepted by this build.
 ///
-/// Bounds are deliberately loose (an order of magnitude around the RFC 9106
-/// profile) so a future profile change is still readable, while a hostile
-/// header cannot demand gigabytes of memory or a year of hashing.
+/// The profile identifier pins the exact derivation parameters. Accepting a
+/// range but silently deriving with constants would make the authenticated
+/// metadata misleading; future profiles must get a distinct identifier and an
+/// explicit implementation.
 fn check_kdf_profile(header: &Header) -> Result<(), FormatError> {
     if header.format_version != FORMAT_VERSION {
         return Err(unsupported_version(header.format_version));
@@ -718,10 +719,10 @@ fn check_kdf_profile(header: &Header) -> Result<(), FormatError> {
     if header.kdf_profile != KDF_PROFILE_ARGON2ID_V1 {
         return Err(FormatError::UnsupportedKdfProfile);
     }
-    let m = header.kdf_m;
-    let t = header.kdf_t;
-    let p = header.kdf_p;
-    if !(8 * 1024..=1024 * 1024).contains(&m) || !(1..=16).contains(&t) || !(1..=16).contains(&p) {
+    if header.kdf_m != crypto::ARGON2_M_KIB
+        || header.kdf_t != crypto::ARGON2_T
+        || header.kdf_p != crypto::ARGON2_P
+    {
         return Err(FormatError::UnsupportedKdfProfile);
     }
     Ok(())
@@ -1113,6 +1114,7 @@ impl Session {
         self.commit_hash = next.commit_hash;
         // What a save would publish must not include the discarded tail.
         self.bytes = bytes[..bytes.len() - discarded].to_vec();
+        self.discarded_tail = 0;
         Ok(discarded)
     }
 }
@@ -1297,6 +1299,9 @@ pub struct Session {
     /// Canonical bytes of the last state this session verified or wrote, used to
     /// re-check an on-disk file without re-deriving the key.
     bytes: Vec<u8>,
+    /// Uncommitted bytes after the verified commit when unlocked through the
+    /// explicit recovery path. Mutations must wait until `recover` discards them.
+    discarded_tail: usize,
 }
 
 impl std::fmt::Debug for Session {
@@ -1349,6 +1354,7 @@ impl Session {
             commits: scan.scanned.commits,
             commit_hash: scan.scanned.commit_hash,
             bytes: bytes.to_vec(),
+            discarded_tail: scan.discarded,
         })
     }
 
@@ -1375,6 +1381,7 @@ impl Session {
             commits: scan.scanned.commits,
             commit_hash: scan.scanned.commit_hash,
             bytes: bytes.to_vec(),
+            discarded_tail: 0,
         })
     }
 
@@ -1401,6 +1408,20 @@ impl Session {
     /// The file's `file_id`.
     pub fn file_id(&self) -> [u8; size::FILE_ID_LEN] {
         self.header.file_id
+    }
+
+    /// The number of tail bytes awaiting explicit recovery, if unlocked through
+    /// [`Session::unlock_verifying`].
+    pub fn discarded_tail_len(&self) -> usize {
+        self.discarded_tail
+    }
+
+    fn ensure_recovered(&self) -> Result<(), FormatError> {
+        if self.discarded_tail > 0 {
+            Err(FormatError::BadLength)
+        } else {
+            Ok(())
+        }
     }
 
     /// The most recent bytes this session produced (its saved state).
@@ -1434,6 +1455,7 @@ impl Session {
         self.commits = next.commits;
         self.commit_hash = next.commit_hash;
         self.bytes = bytes.to_vec();
+        self.discarded_tail = 0;
         Ok(())
     }
 
@@ -1442,17 +1464,20 @@ impl Session {
     /// On error the original session bytes remain intact. The returned slice
     /// borrows the session; callers that need ownership may explicitly copy it.
     pub fn append(&mut self, more: &str) -> Result<&[u8], FormatError> {
-        let mut out = std::mem::take(&mut self.bytes);
-        let original_len = out.len();
-        let result = self
-            .append_bytes(more, &mut out)
-            .and_then(|()| self.commit_appended(&out));
-        if result.is_err() {
-            out.truncate(original_len);
-        }
-        self.bytes = out;
-        result?;
+        let out = self.prepare_append(more)?;
+        self.reload(&out)?;
         Ok(&self.bytes)
+    }
+
+    /// Build and verify an appended version without changing this session.
+    /// The caller can publish the returned bytes, then adopt them with
+    /// [`Session::reload`].
+    pub fn prepare_append(&self, more: &str) -> Result<Vec<u8>, FormatError> {
+        self.ensure_recovered()?;
+        let mut out = self.bytes.clone();
+        self.append_bytes(more, &mut out)?;
+        self.verify_appended(&out)?;
+        Ok(out)
     }
 
     fn append_bytes(&self, more: &str, out: &mut Vec<u8>) -> Result<(), FormatError> {
@@ -1507,34 +1532,34 @@ impl Session {
         Ok(())
     }
 
-    fn commit_appended(&mut self, out: &[u8]) -> Result<(), FormatError> {
-        // Re-verify what we just produced: a writer that cannot read back its
-        // own output has a bug, and publishing it would be worse than failing.
+    fn verify_appended(&self, out: &[u8]) -> Result<Scanned, FormatError> {
+        // Verify candidate output before publication: a writer that cannot read
+        // back its own bytes must fail before touching the session or disk.
         let (_, header_len) = Header::parse(out)?;
         let scan = scan_with_key(&self.header, header_len, &self.file_key, out)?;
         if let Some(fault) = scan.fault {
             return Err(fault);
         }
-        self.text = scan.scanned.text;
-        self.epoch = scan.scanned.epoch;
-        self.commits = scan.scanned.commits;
-        self.commit_hash = scan.scanned.commit_hash;
-        Ok(())
+        if scan.discarded != 0 {
+            return Err(FormatError::BadLength);
+        }
+        Ok(scan.scanned)
     }
 
     /// Advance the record-key epoch without re-running Argon2id (design §3).
     pub fn rekey(&mut self) -> Result<&[u8], FormatError> {
-        let mut out = std::mem::take(&mut self.bytes);
-        let original_len = out.len();
-        let result = self
-            .rekey_bytes(&mut out)
-            .and_then(|()| self.commit_appended(&out));
-        if result.is_err() {
-            out.truncate(original_len);
-        }
-        self.bytes = out;
-        result?;
+        let out = self.prepare_rekey()?;
+        self.reload(&out)?;
         Ok(&self.bytes)
+    }
+
+    /// Build and verify a rekeyed version without changing this session.
+    pub fn prepare_rekey(&self) -> Result<Vec<u8>, FormatError> {
+        self.ensure_recovered()?;
+        let mut out = self.bytes.clone();
+        self.rekey_bytes(&mut out)?;
+        self.verify_appended(&out)?;
+        Ok(out)
     }
 
     fn rekey_bytes(&self, out: &mut Vec<u8>) -> Result<(), FormatError> {
@@ -1621,6 +1646,27 @@ fn layout(bytes: &[u8]) -> Result<(u64, Vec<(u64, u8)>), FormatError> {
     Ok((next_seq, covered))
 }
 
+/// A completed, self-verified compaction that has not yet been adopted by a
+/// [`Session`].
+///
+/// It owns the replacement file key and bytes, so it must not be cloned or
+/// formatted with secret material. The caller publishes `bytes` before adoption.
+pub struct PreparedCompaction {
+    /// The complete, self-verified replacement file.
+    pub bytes: Vec<u8>,
+    header: Header,
+    file_key: crypto::FileKey,
+    commit_hash: [u8; COMMIT_HASH_LEN],
+}
+
+impl std::fmt::Debug for PreparedCompaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedCompaction")
+            .field("bytes_len", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A completed, self-verified passphrase change that has not yet been adopted by
 /// a [`Session`].
 ///
@@ -1688,6 +1734,7 @@ impl Session {
         &self,
         new_passphrase: &[u8],
     ) -> Result<PreparedPassphraseChange, FormatError> {
+        self.ensure_recovered()?;
         let new_salt = random_bytes::<{ size::SALT_LEN }>()?;
         let new_master = crypto::argon2id_derive(new_passphrase, &new_salt)?;
         let mut new_header = self.header.clone();
@@ -1807,6 +1854,7 @@ impl Session {
         self.master = prepared.master;
         self.commit_hash = prepared.commit_hash;
         self.bytes = prepared.bytes;
+        self.discarded_tail = 0;
     }
 
     /// Compact the document with fresh keys, without the passphrase (design §9).
@@ -1821,6 +1869,15 @@ impl Session {
     /// The session keeps working under the new keys afterwards, so an editor can
     /// compact and carry on saving.
     pub fn compact(&mut self) -> Result<&[u8], FormatError> {
+        let prepared = self.prepare_compaction()?;
+        self.adopt_prepared_compaction(prepared);
+        Ok(&self.bytes)
+    }
+
+    /// Build, self-verify, and return a compacted candidate without mutating
+    /// this session. Publish `bytes` first, then call `adopt_prepared_compaction`.
+    pub fn prepare_compaction(&self) -> Result<PreparedCompaction, FormatError> {
+        self.ensure_recovered()?;
         let previous_file_id = self.header.file_id;
         let previous_commit_hash = self.commit_hash;
 
@@ -1926,15 +1983,41 @@ impl Session {
         )?;
         out.extend_from_slice(&commit.to_bytes());
 
-        // Adopt the new keys so the session stays usable. The master key is
-        // unchanged by compaction, so it is not reassigned here.
-        self.header = header;
-        self.file_key = file_key;
+        // Verify the candidate end-to-end before it can be published. The
+        // compaction path must meet the same self-read guarantee as append and
+        // passphrase change.
+        let candidate_commit_hash = commit_hash(&commit);
+        let (_, header_len) = Header::parse(&out)?;
+        let scan = scan_with_key(&header, header_len, &file_key, &out)?;
+        if let Some(fault) = scan.fault {
+            return Err(fault);
+        }
+        if scan.discarded != 0
+            || scan.scanned.text != self.text
+            || scan.scanned.epoch != 0
+            || scan.scanned.commits != 1
+            || scan.scanned.commit_hash != candidate_commit_hash
+        {
+            return Err(FormatError::BadSequence);
+        }
+
+        Ok(PreparedCompaction {
+            bytes: out,
+            header,
+            file_key,
+            commit_hash: candidate_commit_hash,
+        })
+    }
+
+    /// Adopt a prepared compaction after its bytes have been published.
+    pub fn adopt_prepared_compaction(&mut self, prepared: PreparedCompaction) {
+        self.header = prepared.header;
+        self.file_key = prepared.file_key;
         self.epoch = 0;
         self.commits = 1;
-        self.commit_hash = commit_hash(&commit);
-        self.bytes = out;
-        Ok(&self.bytes)
+        self.commit_hash = prepared.commit_hash;
+        self.bytes = prepared.bytes;
+        self.discarded_tail = 0;
     }
 }
 
@@ -2494,6 +2577,13 @@ mod tests {
         );
         // The header hash changes with the parameters, so the body would also
         // fail; the profile check fires first and avoids a 4 GiB derivation.
+        let mut weak_but_previously_in_range = bytes.clone();
+        weak_but_previously_in_range[header_offsets::KDF_M..header_offsets::KDF_M + 4]
+            .copy_from_slice(&(8 * 1024u32).to_le_bytes());
+        assert_eq!(
+            read_document(b"pw", &weak_but_previously_in_range).unwrap_err(),
+            FormatError::UnsupportedKdfProfile
+        );
         let mut tiny = bytes.clone();
         tiny[header_offsets::KDF_M..header_offsets::KDF_M + 4]
             .copy_from_slice(&64u32.to_le_bytes());
@@ -2801,6 +2891,7 @@ mod tests {
         assert_eq!(recovered.discarded, manifest.len());
 
         let mut session = Session::unlock_verifying(b"pw", &poisoned).unwrap();
+        assert_eq!(session.append(" unsafe"), Err(FormatError::BadLength));
         assert_eq!(session.recover(&poisoned).unwrap(), manifest.len());
         assert_eq!(session.bytes(), committed);
         assert!(session.append(" more").is_ok());
@@ -3348,5 +3439,54 @@ mod tests {
         let a = build_aad(&file_id, FORMAT_VERSION, 0, 0x02, 0, 1, &[0x00; 32]);
         let b = build_aad(&file_id, FORMAT_VERSION, 0, 0x02, 0, 1, &[0x01; 32]);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn record_authentication_rejects_each_aad_field_and_nonce_tampering() {
+        let key = test_record_key();
+        let file_id = [0x11; size::FILE_ID_LEN];
+        let header_hash = [0x22; 32];
+        let base = build_aad(
+            &file_id,
+            FORMAT_VERSION,
+            7,
+            record_type::TEXT_SEGMENT,
+            3,
+            4,
+            &header_hash,
+        );
+        let record = seal_record(&key, 7, 3, record_type::TEXT_SEGMENT, &base, b"test").unwrap();
+        assert_eq!(open_record(&key, &record, &base).unwrap(), b"test");
+
+        let changed_aad = [
+            build_aad(
+                &[0x12; size::FILE_ID_LEN],
+                FORMAT_VERSION,
+                7,
+                2,
+                3,
+                4,
+                &header_hash,
+            ),
+            build_aad(&file_id, FORMAT_VERSION + 1, 7, 2, 3, 4, &header_hash),
+            build_aad(&file_id, FORMAT_VERSION, 8, 2, 3, 4, &header_hash),
+            build_aad(&file_id, FORMAT_VERSION, 7, 3, 3, 4, &header_hash),
+            build_aad(&file_id, FORMAT_VERSION, 7, 2, 4, 4, &header_hash),
+            build_aad(&file_id, FORMAT_VERSION, 7, 2, 3, 5, &header_hash),
+            build_aad(&file_id, FORMAT_VERSION, 7, 2, 3, 4, &[0x23; 32]),
+        ];
+        for tampered in changed_aad {
+            assert_eq!(
+                open_record(&key, &record, &tampered),
+                Err(FormatError::RecordAuthFailed)
+            );
+        }
+
+        let mut changed_nonce = record;
+        changed_nonce.nonce[0] ^= 1;
+        assert_eq!(
+            open_record(&key, &changed_nonce, &base),
+            Err(FormatError::RecordAuthFailed)
+        );
     }
 }
