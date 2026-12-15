@@ -3455,15 +3455,7 @@ mod tests {
             4,
             &header_hash,
         );
-        let record = seal_record(
-            &key,
-            7,
-            3,
-            record_type::TEXT_SEGMENT,
-            &base,
-            b"test",
-        )
-        .unwrap();
+        let record = seal_record(&key, 7, 3, record_type::TEXT_SEGMENT, &base, b"test").unwrap();
         assert_eq!(open_record(&key, &record, &base).unwrap(), b"test");
 
         let changed_aad = [
