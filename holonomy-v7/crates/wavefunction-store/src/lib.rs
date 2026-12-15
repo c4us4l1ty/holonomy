@@ -745,6 +745,8 @@ fn read_bounded<R: std::io::Read>(
     observed_size: u64,
     limit: u64,
 ) -> Result<Vec<u8>, StoreError> {
+    use std::io::Read;
+
     if observed_size > limit {
         return Err(StoreError::TooLarge {
             size: observed_size,
