@@ -3440,4 +3440,61 @@ mod tests {
         let b = build_aad(&file_id, FORMAT_VERSION, 0, 0x02, 0, 1, &[0x01; 32]);
         assert_ne!(a, b);
     }
+
+    #[test]
+    fn record_authentication_rejects_each_aad_field_and_nonce_tampering() {
+        let key = test_record_key();
+        let file_id = [0x11; size::FILE_ID_LEN];
+        let header_hash = [0x22; 32];
+        let base = build_aad(
+            &file_id,
+            FORMAT_VERSION,
+            7,
+            record_type::TEXT_SEGMENT,
+            3,
+            4,
+            &header_hash,
+        );
+        let record = seal_record(
+            &key,
+            7,
+            3,
+            record_type::TEXT_SEGMENT,
+            &base,
+            b"test",
+        )
+        .unwrap();
+        assert_eq!(open_record(&key, &record, &base).unwrap(), b"test");
+
+        let changed_aad = [
+            build_aad(
+                &[0x12; size::FILE_ID_LEN],
+                FORMAT_VERSION,
+                7,
+                2,
+                3,
+                4,
+                &header_hash,
+            ),
+            build_aad(&file_id, FORMAT_VERSION + 1, 7, 2, 3, 4, &header_hash),
+            build_aad(&file_id, FORMAT_VERSION, 8, 2, 3, 4, &header_hash),
+            build_aad(&file_id, FORMAT_VERSION, 7, 3, 3, 4, &header_hash),
+            build_aad(&file_id, FORMAT_VERSION, 7, 2, 4, 4, &header_hash),
+            build_aad(&file_id, FORMAT_VERSION, 7, 2, 3, 5, &header_hash),
+            build_aad(&file_id, FORMAT_VERSION, 7, 2, 3, 4, &[0x23; 32]),
+        ];
+        for tampered in changed_aad {
+            assert_eq!(
+                open_record(&key, &record, &tampered),
+                Err(FormatError::RecordAuthFailed)
+            );
+        }
+
+        let mut changed_nonce = record;
+        changed_nonce.nonce[0] ^= 1;
+        assert_eq!(
+            open_record(&key, &changed_nonce, &base),
+            Err(FormatError::RecordAuthFailed)
+        );
+    }
 }
