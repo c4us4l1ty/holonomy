@@ -2,10 +2,11 @@
 
 **Status:** preliminary maintainer-side reproduction/triage, not independent review. This records source tracing and existing/new test evidence; it does not certify the format or cryptography. Rust cannot be executed in this workspace (`cargo`/`rustfmt` are not installed); hosted CI is the required execution environment.
 
-- Reviewed commit: `b1300afea94fab880f4da26d380c79ef66e6f5c2`
+- Initial leads 1–6 snapshot: `b1300afea94fab880f4da26d380c79ef66e6f5c2`.
+- Extended leads 7–12 and bounded-read fix snapshot: `04564d70a3ad022f7eb42d54f773ae74d0fdf25d`.
 - Scope: current format and crypto source, focused on review-packet leads 1–6.
 - New regression test: `record_authentication_rejects_each_aad_field_and_nonce_tampering` in `crates/wavefunction-format/src/lib.rs`. It changes each variable AAD component and the nonce of an authenticated record and expects authentication failure. Hosted CI push run 49474766860 and PR run 49474773657 both passed, including formatting and workspace compile/tests.
-- Source SHA-256 at reviewed commit:
+- Source SHA-256 at initial leads 1–6 snapshot:
   - `wavefunction-crypto/src/lib.rs`: `7b3fc31627f4ce188df64d503ada8c1a15cd0288ecffdabf94752b16bd5b08f2`
   - `wavefunction-format/src/lib.rs`: `612ef22d0fa943068682b9e53cd5fa3cbb97d8e74d831f2b3cce8636e5ac02c1`
   - `wavefunction-format/src/persist.rs`: `53565d5f9e7200677f452e66611dc7669d71b6e473fc9055e23e5e8170abd5e8`
@@ -32,4 +33,19 @@ commit_bytes = covered_entries * 9 + commit_count * 91
 
 ## Conclusion
 
-This pass found no confirmed cryptographic bypass in leads 1–5 from source inspection; that is not proof those paths are sound. Lead 6's quadratic retained-commit growth is confirmed by the format's cumulative-list encoding and merits explicit product limits, compaction UX, and performance qualification. The new AAD/nonce mutation test still needs its hosted CI result. Human cryptographic review remains a separate gate.
+This pass found no confirmed cryptographic bypass in leads 1–5 from source inspection; that is not proof those paths are sound. Lead 6's quadratic retained-commit growth is confirmed by the format's cumulative-list encoding and merits explicit product limits, compaction UX, and performance qualification. The AAD/nonce mutation test passed hosted CI on commit `b1300afea94fab880f4da26d380c79ef66e6f5c2`. Human cryptographic review remains a separate gate.
+
+## Additional source triage: leads 7–12
+
+This extension follows the review packet checklist against the code at branch commits `dcb68bc`–`04564d7`; all Rust execution remains delegated to hosted CI.
+
+| Lead | Source-triage result | Evidence / remaining work |
+| --- | --- | --- |
+| 7. Epoch transitions | No stale-epoch or skipped-epoch acceptance reproduced by inspection. A `REKEY` record is authenticated under the current key, its plaintext must be the next epoch, and the following commit is sealed under the new epoch. | Existing `records_from_a_stale_epoch_are_rejected`, `rekey_is_covered_by_recovery`, and `repeated_rekeys_advance_monotonically` tests cover key cases. `wrapping_add(1)` in the scanner is worth replacing with checked arithmetic for clarity; the on-disk record-count bound makes reaching wraparound infeasible in a valid file, and the writer itself uses checked increment. |
+| 8. Compaction lineage | No forgery bypass reproduced, but the lineage is an authenticated **claim**, not a verifiable ancestry proof. The compaction record carries old file ID and old commit hash under the new file key; the scanner exposes only the old commit hash and has no external anchor or old file to compare. | Tests check that compaction records the expected parent hash. Do not describe this as proof that the new file descends from a specific old file; a trusted external head or retained predecessor is needed for that. |
+| 9. Length/allocation bounds | **Found and fixed a read TOCTOU risk.** Previously `read` checked `metadata(path)` then separately called `fs::read(path)`, so a non-cooperating writer could replace/grow the path between those operations and bypass the 64 MiB pre-allocation check. | `read` now opens once, reads metadata from that handle, and uses `read_bounded` to consume at most limit+1 bytes. `bounded_reader_detects_growth_after_the_metadata_snapshot` simulates a stream larger than its observed metadata and expects `TooLarge`. Hosted CI for fix commit `04564d70a3ad022f7eb42d54f773ae74d0fdf25d` passed formatting and workspace compile/tests. The preceding attempt failed compilation because `std::io::Read` was not imported; the follow-up added the trait import. |
+| 10. KDF metadata | No excessive/weak profile accepted by inspection. `check_kdf_profile` requires exact supported values before Argon2 derivation. | Existing hostile-parameter test checks huge, weaker, and tiny `m` values; it does not benchmark deliberate repeated unlock attempts or all platform resource limits. |
+| 11. X-Wing backend | The feature-gated test backend implements the draft-11 derivation/combiner flow and checks three Appendix C vectors. No mismatch was found in this source pass. | Three KATs are narrow evidence, not broad conformance. Invalid input paths use assertions/`expect` and are acceptable only while this remains qualification-only; it is not a production KEM API. The FIPS 203 implementation claim and exact dependency revision still require human/spec review. |
+| 12. Secret handling / side channels | No direct secret-printing path found in inspected key wrappers: master/file/record keys zeroize on drop and redact `Debug`; `Session` does not implement `Debug`. Argon2 working memory and output are now guarded. | This does not prove erasure of every transient, allocator copy, AEAD internal, or compiler-generated value. Timing of KDF, locks, and filesystem operations remains observable; no side-channel measurement was performed. |
+
+Extended triage code snapshot: `ef7d563155e2e3d839a8e1be781e15a420824342`. Source hashes: format `612ef22d0fa943068682b9e53cd5fa3cbb97d8e74d831f2b3cce8636e5ac02c1`; store `0af9c6eef8e92b351031b83aa1210df528e595ddc59942dc8e23c620c261150a`. This follow-up also clarifies that an error detected after consuming limit+1 bytes reports a lower-bound size. Hosted push and PR checks for this follow-up passed formatting and workspace compile/tests.
