@@ -1,18 +1,21 @@
 # Independent cryptographic review packet
 
-Prepared under `LOCAL-QUALIFICATION-RUNBOOK.md` Task D (§5). This packet is the
-complete starting point for an external reviewer; it contains no results, only
-scope, facts, and the questions we most want attacked. **No independent review
-has been performed.** Design §14 states the review is outstanding, and nothing
-in this repository claims otherwise.
+Prepared under `LOCAL-QUALIFICATION-RUNBOOK.md` Task D (§5), then refreshed
+against the source snapshot in §1 after an AI adversarial pre-review. This packet
+is a starting point for an independent human reviewer. **No independent human
+cryptographic review has been performed.** An AI pre-review report supplied by
+the owner is not an audit and does not satisfy that gate; its reproduced claims
+and remediation status are summarized in §7. Design §14 must continue to state
+the human review is outstanding.
 
 ## 1. Scope
 
 | Item | Value |
 | --- | --- |
 | Repository | `c4us4l1ty/holonomy` |
-| Commit under review | `d7da580` (origin/main tip at packet preparation). The library sources of the three crates below are byte-identical between `d7da580` and branch `local-qualification` HEAD `55e80fc` (verified by diff); the intervening commits added only the Task A–C qualification code/docs/KAT backend, which is listed separately in §7. |
-| Crates in scope | `holonomy-v7/crates/wavefunction-crypto` (`lib.rs`, 431 lines), `holonomy-v7/crates/wavefunction-format` (`lib.rs` 3029 lines, `persist.rs` 473 lines), `holonomy-v7/crates/wavefunction-store` (`lib.rs`, 870 lines) |
+| Commit under review | `e311e2473ff2eb9dc1efe0f279031612a7e2138d` (source snapshot for this packet refresh; review this immutable checkout, not a branch tip). |
+| Crates in scope | `holonomy-v7/crates/wavefunction-crypto` (`lib.rs`, 475 lines), `holonomy-v7/crates/wavefunction-format` (`lib.rs`, 3443 lines, `persist.rs`, 473 lines), `holonomy-v7/crates/wavefunction-store` (`lib.rs`, 1388 lines) |
+| Source SHA-256 | `wavefunction-crypto/src/lib.rs`: `615e378fa7b0fa5199ddde642d051e327ae9ce9a20b2c99f3fc367fa6d32ed6e`; `wavefunction-format/src/lib.rs`: `9ca0f45af0ccce7aa1eb91c88d4b153d9c6286c4c0d1a06cdde9ed1b46d64808`; `wavefunction-format/src/persist.rs`: `53565d5f9e7200677f452e66611dc7669d71b6e473fc9055e23e5e8170abd5e8`; `wavefunction-store/src/lib.rs`: `89496797d046af9281ccbdedc4168710362504ea7b8d8579f903a9ad73a47b60`; KAT `backend_xwing.rs`: `a70f0f6685571395b8e7ebf28aa20b8ac2d6085a9ea11af82a374951f35c3765` |
 | Workspace root | `holonomy-v7/` (Cargo package prefix `holonomy-v7-wavefunction-*`) |
 | Design document | `holonomy-v7/PROTECTED-DOCUMENT-DESIGN.md` (cited as "design §N" below) |
 | Qualification evidence so far | `holonomy-v7/LOCAL-QUALIFICATION.md` (Tasks A–C measured 2026-12-12; read it before forming conclusions about what is and is not yet measured) |
@@ -40,10 +43,12 @@ for `flock`/`fsync` directory handling in `persist.rs`.
 
 Full text: design §§3–9. Headlines only; cite the design, do not re-derive here.
 
-- **Key hierarchy (design §3):** `MK = Argon2id(passphrase, salt)` (profile §4);
-  a random 32-byte file key `FK` is wrapped under `HKDF(MK)` with
-  XChaCha20-Poly1305 in the header passphrase slot; optional X-Wing recipient
-  slots (none in v1) would wrap `FK` to recipients. Record keys are
+- **Key hierarchy (implementation, current source):** `MK = Argon2id(passphrase, salt)`;
+  the random 32-byte file key `FK` is wrapped directly under `MK` with
+  XChaCha20-Poly1305 using the fixed `wavefunction/v1/file-key-wrap` AAD
+  (`wrap_file_key` in `wavefunction-format`). There is no additional HKDF on
+  the passphrase-wrap path. Optional X-Wing recipient slots are reserved but
+  not implemented in the product path. Record keys are
   epoch-separated: `record_key(epoch) = HKDF-SHA-256(FK, "wavefunction/v1/record-key" ‖ epoch)`.
 - **AAD layout (design §5; `build_aad`, `crates/wavefunction-format/src/lib.rs:306-339`):**
   fixed 84-byte struct, little-endian, no separators:
@@ -60,22 +65,30 @@ Full text: design §§3–9. Headlines only; cite the design, do not re-derive h
 - **Epochs (design §3/§9):** a new record-key epoch begins only on explicit
   rekey (`REKEY` marker sealed under the outgoing epoch, commit sealed under the
   new epoch) or compaction; never periodically.
-- **File-key wrap / passphrase change (design §3):** re-wraps `FK` only; content
-  records are not rewritten. `Session::unlock` pays Argon2id once, then appends
-  and rekeys without re-running the KDF.
+- **File-key wrap / passphrase change (current implementation):** the initial
+  wrap uses `MK` directly (not `HKDF(MK)`). `prepare_passphrase_change` keeps the
+  same `FK`, generates a fresh salt/master key, and re-seals every record because
+  the header hash is AAD-bound; it does **not** revoke a party holding an old
+  copy plus the old passphrase, since that party can recover the unchanged `FK`.
+  Compaction is the operation that generates a new `FK`. `Session::unlock` pays
+  Argon2id once for normal appends/rekeys.
 - **Compaction (design §9):** writes a fresh file (new `file_id`, new `FK`, new
   salt on the passphrase-confirmed path; retained salt on the session path)
   containing only the active text, with a `COMPACTION` lineage record naming the
   predecessor; the old file is replaced atomically only after the new file
   verifies.
-- **Save transaction (design §8):** temp sibling → write → `fsync` file →
-  `rename` → `fsync` parent directory (`persist::publish_atomically`,
-  `crates/wavefunction-format/src/persist.rs`), with an expected-`FileState`
-  conflict check before publish. Success is reported only after all steps return.
-- **Store layer:** `Store::create` refuses to clobber (`Conflict{expected: None}`);
-  `Store::open` never writes and reports an uncommitted tail as `NeedsRecovery`;
-  `open_recovering` adopts the committed prefix and reports discarded bytes;
-  `Lock` is advisory `flock(LOCK_EX|LOCK_NB)` on the document itself (Unix only).
+- **Save transaction:** temp sibling → write → `fsync` file → `rename` →
+  `fsync` parent directory (`persist::publish_atomically`). The expected-state
+  comparison is a `(len, modified_nanos)` heuristic performed before rename,
+  not a race-free compare-and-swap against non-cooperating writers. A directory
+  sync error can be returned after rename, so callers must reconcile visible
+  disk state with the session. Store append/rekey/compaction candidates are now
+  prepared before publication and adopted only after success or confirmation
+  that those exact bytes became visible.
+- **Store layer:** `Store::create` refuses to clobber; open/recovery perform a
+  post-authentication snapshot check. `Lock` uses an advisory persistent sibling
+  sidecar on Unix (not the replaceable document inode); it is not a security
+  boundary against writers that ignore the lock. Non-Unix remains unlocked.
 
 ## 4. Known weaknesses and non-claims (stated by us, not for the reviewer to discover)
 
@@ -85,9 +98,11 @@ Full text: design §§3–9. Headlines only; cite the design, do not re-derive h
 2. **No external monotonic anchor.** A byte-perfect revert to an earlier valid
    committed prefix is undetectable from the file alone (design §7). Detection
    requires comparing `commit_hash` against a head persisted elsewhere.
-3. **Advisory locking only.** `flock` stops cooperating processes; a writer that
-   ignores the lock is caught (sometimes) only by content/conflict checks.
-   Network filesystems may ignore `flock`. Off Unix, no lock is taken at all.
+3. **Advisory locking only.** Current code locks a persistent sibling sidecar on
+   Unix, avoiding lock loss when the document inode is atomically replaced.
+   Writers that ignore it can still race the pre-rename `(len, mtime)` conflict
+   heuristic; network filesystems may ignore `flock`. Off Unix, no lock is taken.
+   The sidecar's permissions, symlink behavior, and lifecycle need platform review.
 4. **Power-loss durability unmeasured** on every filesystem/device (design §8
    item 7). Process-kill (SIGKILL) fault injection has run on tmpfs and btrfs
    (100 iterations each, 0 unreadable/mixed — `LOCAL-QUALIFICATION.md` §B);
@@ -119,16 +134,17 @@ Full text: design §§3–9. Headlines only; cite the design, do not re-derive h
    `header_hash` binds it into every record — check for circularity or gaps,
    e.g. fields in the header *not* covered by `header_hash`).
 2. **Commit-chain coverage rule:** does the commit payload cover exactly the
-   records it must (ordered seq set, types, content hashes,
-   `previous_commit_hash`), and can a record be added/reordered/retyped/dropped
-   while still passing a full read or recovery?
+   records it must (ordered `(seq, type)` pairs and `previous_commit_hash`), with
+   content integrity supplied by per-record AEAD, and can a record be
+   added/reordered/retyped/dropped while still passing a full read or recovery?
 3. **Nonce handling per epoch:** random 24-byte nonces per record under
    per-epoch keys — birthday honesty for very large/long-lived files, and
    whether any path (append after recovery, rekey, compaction, session reuse)
    can ever reuse a `(record_key, nonce)` pair.
-4. **Passphrase-slot wrap:** `HKDF(MK)` as the wrapping key — domain separation,
-   wrong-passphrase indistinguishability/timing, and what a corrupted or
-   transplanted slot buys an attacker.
+4. **Passphrase-slot wrap:** code wraps `FK` directly under `MK` with fixed
+   AAD (not HKDF-derived) — assess domain separation, wrong-passphrase behavior,
+   header/slot transplant resistance, and whether retaining the same `FK` across
+   passphrase changes meets the intended revocation semantics.
 5. **Recovery scan's stop-at-first-fault rule:** `recover_document` discards
    everything after the first record that fails to parse/authenticate/fit the
    sequence. Can an attacker use a crafted fault to make recovery accept a
@@ -171,13 +187,40 @@ Full text: design §§3–9. Headlines only; cite the design, do not re-derive h
 - Performance benchmarking beyond the measurements already recorded in
   `LOCAL-QUALIFICATION.md` (Argon2id laptop timing; SIGKILL save latencies).
 
-## 7. Qualification-phase code added after the scope commit
+## 7. Prior AI pre-review and remediation status (not independent audit)
 
-For completeness, commits `91f34ca` (Task A), `b241bac` (Task B), `55e80fc`
-(Task C) on branch `local-qualification` add, outside the §1 scope: the
-Argon2id timing example, the durability integration test, the draft-11 KAT
-fixtures + feature-gated backend, and documentation. The three in-scope
-crates' library sources are unchanged by those commits.
+An owner-provided local AI review of an earlier source snapshot reported
+candidate findings in recovery accounting, session/publish transactionality,
+locking across atomic replacement, KDF metadata handling, passphrase-change
+semantics, and documentation drift. Its report included reproduction claims;
+those are leads, not independently verified audit conclusions. The current
+source snapshot in §1 includes changes since that report:
+
+- Recovery now counts parsed fault records after the last verified commit as
+  discarded and restores the checkpoint sequence; `Session::recover` rejects
+  rollback/divergent input. Regression tests were added.
+- Store append, rekey, and compaction prepare/self-verify before publication;
+  append/rekey/compaction reconcile session state if the new complete bytes are
+  visible after a post-rename error. Passphrase change has corresponding
+  prepare/adopt behavior.
+- Unix locking now uses a persistent sibling sidecar created mode `0600` with
+  `O_NOFOLLOW`, survives atomic rename, and has a symlink-refusal regression
+  test. It remains advisory; non-Unix remains unlocked.
+- Open/recovery compare the authenticated byte snapshot with the path after KDF
+  work. The publish conflict check remains a pre-rename `(length, mtime)`
+  heuristic and is not a CAS against uncooperative writers.
+- KDF profile ID now requires exact supported `m/t/p` values, rather than
+  accepting a broad range while deriving with constants.
+
+These changes have CI coverage but have not received an independent human
+cryptographic review. Re-review the current source from scratch and verify each
+remediation directly. Unresolved AI-review leads include sidecar lock-file lifecycle and hostile
+parent-directory behavior, non-cooperating writer races, rollback without an
+external monotonic anchor, retained `FK` on passphrase change (so old copies are
+not revoked), direct-MK wrapping vs stale design prose, commit payload semantics,
+zeroization/memory-wiping configuration, and performance/DoS behavior. See the
+owner's original AI report for its test IDs and line references; do not rely on
+those old line numbers or assume its severity ratings are authoritative.
 
 ## 8. Candidate reviewers (no one has been contacted)
 
@@ -194,9 +237,11 @@ them is the owner's next step, not this packet's claim.
 | OSTIF (broker) | Brokers individual researchers; can suit a small prototype budget | Not quoted — request scoping quote | Not quoted |
 | Individual academic cryptographer (via OSTIF or direct) | Cheapest credible option for a 3-crate, ~4.8k-line scope; availability varies | Not quoted — request scoping quote | Not quoted |
 
-Realistic scoping input for whoever enquotes: ~4,800 lines of in-scope Rust
-(431 + 3029 + 473 + 870, including tests), a 2-section design document
-(§§3–9 above), and the attack list in §5 as the requested focus.
+Realistic scoping input for whoever enquotes: approximately 5,774 lines across
+crypto, format, persistence, and store sources at the §1 snapshot, plus 275 lines
+of feature-gated X-Wing qualification backend for the specific item 11; this
+excludes tests and vendored dependencies. Use the immutable commit and hashes in
+§1 when requesting a quote, then re-pin if the source changes before kickoff.
 
 ## 9. How to report back
 

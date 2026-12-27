@@ -13,10 +13,11 @@
 //! **What is not claimed.** `fsync` gives software-level atomicity on the
 //! filesystem CI exercises; it does **not** establish power-loss durability,
 //! which is unmeasured per filesystem and device (design §8 item 7, PRD FILE-4).
-//! There is no file locking, so two processes saving the same path still race
-//! between the stat and the rename; the conflict check narrows that window but
-//! cannot close it. No confidentiality, durability, or release claim is made.
+//! Cooperating sessions use a persistent sidecar advisory lock, but uncooperative
+//! writers can still race the stat and rename conflict check. No confidentiality,
+//! durability, or release claim is made.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use holonomy_v7_wavefunction_format as format;
@@ -68,7 +69,7 @@ pub enum StoreError {
     /// The file is larger than this build will open. Bounds memory before any
     /// read, so a very large (or hostile) file cannot exhaust the process.
     TooLarge {
-        /// The file's size on disk.
+        /// Observed size, or a lower bound when a bounded read stops at limit + 1.
         size: u64,
         /// The largest file this build accepts.
         limit: u64,
@@ -102,7 +103,7 @@ impl std::fmt::Display for StoreError {
             .and_then(|()| write!(f, ". Update the app; the file was not modified.")),
             StoreError::TooLarge { size, limit } => write!(
                 f,
-                "file is {size} bytes, larger than the {limit}-byte open limit"
+                "file is at least {size} bytes, larger than the {limit}-byte open limit"
             ),
         }
     }
@@ -148,13 +149,14 @@ impl From<format::FormatError> for StoreError {
     }
 }
 
-/// An exclusive advisory lock on a document, held for as long as the value lives.
+/// An exclusive advisory lock for a document, held for as long as the value lives.
 ///
-/// On Unix this is `flock(LOCK_EX | LOCK_NB)` on the file itself: a second
-/// process cannot take it, so two editors cannot interleave a save. The lock is
-/// released when the value is dropped, or by the kernel if the process dies —
-/// there is no stale-lock file to clean up, which is why the lock lives on the
-/// document rather than on a sidecar.
+/// On Unix this is `flock(LOCK_EX | LOCK_NB)` on a persistent, empty sibling
+/// lock file. Locking the document inode itself is incorrect because atomic
+/// saves replace that inode and silently release the protection for later opens.
+/// The sidecar is intentionally not deleted on drop: unlinking a locked file can
+/// split concurrent processes across different inodes. The kernel releases the
+/// advisory lock when the descriptor closes or the process exits.
 ///
 /// **Limits.** `flock` is advisory: a process that does not take the lock can
 /// still write the file, and network filesystems may not honour it. It closes the
@@ -176,12 +178,18 @@ impl Lock {
         let path = path.into();
         #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt;
             use std::os::unix::io::AsRawFd;
+            let lock_path = lock_path_for(&path);
             let file = std::fs::OpenOptions::new()
                 .read(true)
-                .open(&path)
+                .write(true)
+                .create(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&lock_path)
                 .map_err(|source| StoreError::Io {
-                    path: path.clone(),
+                    path: lock_path.clone(),
                     source,
                 })?;
             // SAFETY: `file` outlives the call, and the fd is valid for its life.
@@ -191,7 +199,10 @@ impl Lock {
                 return if source.raw_os_error() == Some(libc::EWOULDBLOCK) {
                     Err(StoreError::Locked { path })
                 } else {
-                    Err(StoreError::Io { path, source })
+                    Err(StoreError::Io {
+                        path: lock_path,
+                        source,
+                    })
                 };
             }
             Ok(Self { file, path })
@@ -206,6 +217,17 @@ impl Lock {
     pub fn path(&self) -> &Path {
         &self.path
     }
+}
+
+#[cfg(unix)]
+fn lock_path_for(path: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    match path.file_name() {
+        Some(file_name) => name.push(file_name),
+        None => name.push("wavefunction"),
+    }
+    name.push(".holonomy.lock");
+    path.parent().unwrap_or_else(|| Path::new(".")).join(name)
 }
 
 impl Drop for Lock {
@@ -294,12 +316,10 @@ impl Store {
     /// any KDF work, the document then publishes atomically over it, and the
     /// published path is locked before returning.
     ///
-    /// Honest limit: publishing replaces the placeholder's inode, so between
-    /// the rename and the final flock a raw `open_locked` racer could still
-    /// slip in — the lock is advisory (see [`Lock`]), and the §8
-    /// expected-state conflict check on save remains the backstop, exactly as
-    /// for [`Store::open_locked`]. What is eliminated is the seconds-wide
-    /// create-versus-create window, which is the defect this method exists for.
+    /// Takes the persistent sidecar lock before claiming the path and retains
+    /// it across atomic replacement, so cooperating openers cannot slip into a
+    /// rename window. The lock is advisory; an uncooperative writer can still
+    /// ignore it, and the expected-state check on save remains necessary.
     ///
     /// Fails with [`StoreError::Conflict`] if the path already exists
     /// (including a racing creator's placeholder), and with
@@ -312,8 +332,19 @@ impl Store {
         text: &str,
     ) -> Result<(Self, Lock), StoreError> {
         let path = path.into();
-        // Claim the path exclusively first. `create_new` fails if anything —
-        // a document, or a racing creator's placeholder — is already there.
+        // Preserve the create API's no-clobber result for an already-present
+        // document, even when this process also holds an editor lock on it.
+        if let Some(found) = persist::file_state(&path)? {
+            return Err(StoreError::Conflict {
+                expected: None,
+                found: Some(found),
+            });
+        }
+        // Take the stable path lock before the document path can be atomically
+        // replaced. The persistent sidecar keeps the lock identity unchanged.
+        let lock = Lock::try_exclusive(&path)?;
+        // Claim the path exclusively. `create_new` fails if anything — a
+        // document or a racing creator's placeholder — is already there.
         let placeholder = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -331,25 +362,8 @@ impl Store {
                     }
                 }
             })?;
-        // Flock the placeholder before paying for Argon2id, so a second creator
-        // observes the claim (its own `create_new` fails) instead of racing
-        // the whole derivation.
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            // SAFETY: `placeholder` outlives the call and its fd is valid.
-            let rc = unsafe { libc::flock(placeholder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc != 0 {
-                let source = std::io::Error::last_os_error();
-                drop(placeholder);
-                let _ = std::fs::remove_file(&path);
-                return Err(if source.raw_os_error() == Some(libc::EWOULDBLOCK) {
-                    StoreError::Locked { path }
-                } else {
-                    StoreError::Io { path, source }
-                });
-            }
-        }
+        // The sidecar lock is already held before paying for Argon2id, so a
+        // cooperating opener or creator cannot race this transaction.
         // Publish atomically over the placeholder (the placeholder made the
         // path exist; `expected: None` is publish_atomically's
         // overwrite-unconditionally mode, safe here because the placeholder
@@ -388,7 +402,6 @@ impl Store {
             }
             return Err(error.into());
         }
-        let lock = Lock::try_exclusive(&path)?;
         let session = format::Session::unlock(passphrase, &bytes)?;
         let state = persist::file_state(&path)?;
         Ok((
@@ -414,25 +427,22 @@ impl Store {
     pub fn open(path: impl Into<PathBuf>, passphrase: &[u8]) -> Result<Self, StoreError> {
         let path = path.into();
         let bytes = read(&path)?;
-        // Report a recoverable tail as a decision the caller must make, rather
-        // than silently dropping it on the next save.
-        match format::recover_document(passphrase, &bytes) {
-            Ok(recovery) if recovery.discarded > 0 => {
-                return Err(StoreError::NeedsRecovery {
-                    discarded: recovery.discarded,
-                });
-            }
-            Ok(_) => {}
-            // Go through `From` so a newer-version file surfaces as
-            // `NewerVersion` rather than a generic format error.
-            Err(error) => return Err(error.into()),
+        let state = persist::file_state(&path)?.ok_or_else(|| StoreError::Io {
+            path: path.clone(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "document disappeared"),
+        })?;
+        // One KDF-and-scan pass both authenticates the file and tells us whether
+        // an uncommitted tail needs an explicit recovery decision.
+        let session = format::Session::unlock_verifying(passphrase, &bytes)?;
+        let discarded = session.discarded_tail_len();
+        if discarded > 0 {
+            return Err(StoreError::NeedsRecovery { discarded });
         }
-        let session = format::Session::unlock(passphrase, &bytes)?;
-        let state = persist::file_state(&path)?;
+        verify_open_snapshot(&path, &bytes, state)?;
         Ok(Self {
             path,
             session,
-            state,
+            state: Some(state),
             draft: None,
         })
     }
@@ -447,17 +457,21 @@ impl Store {
     ) -> Result<(Self, usize), StoreError> {
         let path = path.into();
         let bytes = read(&path)?;
+        let state = persist::file_state(&path)?.ok_or_else(|| StoreError::Io {
+            path: path.clone(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "document disappeared"),
+        })?;
         let mut session = format::Session::unlock_verifying(passphrase, &bytes)?;
         // Adopt the committed prefix already on disk rather than rewriting the
         // file: rebuilding from text would silently drop history and rotate keys
         // just because a crash left a tail behind.
         let discarded = session.recover(&bytes)?;
-        let state = persist::file_state(&path)?;
+        verify_open_snapshot(&path, &bytes, state)?;
         Ok((
             Self {
                 path,
                 session,
-                state,
+                state: Some(state),
                 draft: None,
             },
             discarded,
@@ -541,9 +555,21 @@ impl Store {
                 limit: MAX_OPEN_BYTES,
             });
         }
-        let bytes = self.session.append(more)?;
-        ensure_publishable(bytes)?;
-        persist::publish_atomically(&self.path, bytes, self.state)?;
+        let bytes = self.session.prepare_append(more)?;
+        ensure_publishable(&bytes)?;
+        if let Err(error) = persist::publish_atomically(&self.path, &bytes, self.state) {
+            // Directory fsync can fail after rename. If the candidate is in
+            // fact now at the path, keep memory aligned with the visible file
+            // even though durability confirmation failed.
+            if fs::read(&self.path).is_ok_and(|on_disk| on_disk == bytes) {
+                self.session.reload(&bytes)?;
+                self.state = persist::file_state(&self.path)?;
+            }
+            return Err(error.into());
+        }
+        // Adopt only after publication succeeds. A refused pre-rename publish
+        // leaves the in-memory session exactly aligned with the old file.
+        self.session.reload(&bytes)?;
         self.state = persist::file_state(&self.path)?;
         // A draft that only added text is now on disk; anything else keeps the
         // store dirty, which is the honest answer for an unsupported edit.
@@ -568,9 +594,16 @@ impl Store {
         if self.is_dirty() {
             return Err(StoreError::UnsavedChanges);
         }
-        let bytes = self.session.rekey()?;
-        ensure_publishable(bytes)?;
-        persist::publish_atomically(&self.path, bytes, self.state)?;
+        let bytes = self.session.prepare_rekey()?;
+        ensure_publishable(&bytes)?;
+        if let Err(error) = persist::publish_atomically(&self.path, &bytes, self.state) {
+            if fs::read(&self.path).is_ok_and(|on_disk| on_disk == bytes) {
+                self.session.reload(&bytes)?;
+                self.state = persist::file_state(&self.path)?;
+            }
+            return Err(error.into());
+        }
+        self.session.reload(&bytes)?;
         self.state = persist::file_state(&self.path)?;
         self.draft = None;
         Ok(())
@@ -598,9 +631,14 @@ impl Store {
         let prepared = self.session.prepare_passphrase_change(new_passphrase)?;
         ensure_publishable(&prepared.bytes)?;
         if let Err(error) = persist::publish_atomically(&self.path, &prepared.bytes, self.state) {
-            // The session is untouched, so the caller can retry or reopen. The
-            // error is `Replaced` when another writer won, which the UI already
-            // maps to "this document changed outside the app".
+            // A directory-sync error may be reported after rename. If the new
+            // complete file is already visible, adopt its credentials so the
+            // live session does not remain on a passphrase that no longer opens
+            // the path. Pre-rename failures leave the old session untouched.
+            if fs::read(&self.path).is_ok_and(|on_disk| on_disk == prepared.bytes) {
+                self.session.adopt_prepared_passphrase_change(prepared);
+                self.state = persist::file_state(&self.path)?;
+            }
             return Err(error.into());
         }
         self.session.adopt_prepared_passphrase_change(prepared);
@@ -617,9 +655,16 @@ impl Store {
         if self.is_dirty() {
             return Err(StoreError::UnsavedChanges);
         }
-        let bytes = self.session.compact()?;
-        ensure_publishable(bytes)?;
-        persist::publish_atomically(&self.path, bytes, self.state)?;
+        let prepared = self.session.prepare_compaction()?;
+        ensure_publishable(&prepared.bytes)?;
+        if let Err(error) = persist::publish_atomically(&self.path, &prepared.bytes, self.state) {
+            if fs::read(&self.path).is_ok_and(|on_disk| on_disk == prepared.bytes) {
+                self.session.adopt_prepared_compaction(prepared);
+                self.state = persist::file_state(&self.path)?;
+            }
+            return Err(error.into());
+        }
+        self.session.adopt_prepared_compaction(prepared);
         self.state = persist::file_state(&self.path)?;
         self.draft = None;
         Ok(())
@@ -691,23 +736,75 @@ fn ensure_publishable(bytes: &[u8]) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Read a document, refusing anything over [`MAX_OPEN_BYTES`] **before**
-/// allocating, so a huge or hostile file cannot exhaust memory.
+/// Read at most `limit + 1` bytes from the already-open file handle. The extra
+/// byte detects growth beyond the metadata length/limit without an unbounded
+/// allocation if another writer races the read.
+fn read_bounded<R: std::io::Read>(
+    reader: R,
+    path: &Path,
+    observed_size: u64,
+    limit: u64,
+) -> Result<Vec<u8>, StoreError> {
+    use std::io::Read;
+
+    if observed_size > limit {
+        return Err(StoreError::TooLarge {
+            size: observed_size,
+            limit,
+        });
+    }
+    let capacity = usize::try_from(observed_size).map_err(|_| StoreError::TooLarge {
+        size: observed_size,
+        limit,
+    })?;
+    let mut bytes = Vec::with_capacity(capacity);
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| StoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if bytes.len() as u64 > limit {
+        return Err(StoreError::TooLarge {
+            size: limit.saturating_add(1),
+            limit,
+        });
+    }
+    Ok(bytes)
+}
+
+/// Read a document, refusing anything over [`MAX_OPEN_BYTES`] before
+/// allocating. Metadata and bytes come from the same open file description, and
+/// the read remains capped if the file grows after the metadata check.
 fn read(path: &Path) -> Result<Vec<u8>, StoreError> {
-    let metadata = std::fs::metadata(path).map_err(|source| StoreError::Io {
+    let file = std::fs::File::open(path).map_err(|source| StoreError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    if metadata.len() > MAX_OPEN_BYTES {
-        return Err(StoreError::TooLarge {
-            size: metadata.len(),
-            limit: MAX_OPEN_BYTES,
-        });
-    }
-    std::fs::read(path).map_err(|source| StoreError::Io {
+    let metadata = file.metadata().map_err(|source| StoreError::Io {
         path: path.to_path_buf(),
         source,
-    })
+    })?;
+    read_bounded(file, path, metadata.len(), MAX_OPEN_BYTES)
+}
+
+/// Confirm that expensive authentication was performed over the file that is
+/// still present at `path`, rather than an inode replaced during the KDF.
+fn verify_open_snapshot(
+    path: &Path,
+    opened_bytes: &[u8],
+    expected: FileState,
+) -> Result<(), StoreError> {
+    let current_bytes = read(path)?;
+    let found = persist::file_state(path)?;
+    if current_bytes != opened_bytes || found != Some(expected) {
+        return Err(StoreError::Conflict {
+            expected: Some(expected),
+            found,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -755,6 +852,23 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn open_snapshot_check_detects_replacement_during_authentication() {
+        let scratch = Scratch::new("open-snapshot");
+        let path = scratch.path("note.wavefunction");
+        let outsider = scratch.path("outsider.wavefunction");
+        Store::create(&path, b"pw", "original").unwrap();
+        Store::create(&outsider, b"pw", "external").unwrap();
+        let bytes = read(&path).unwrap();
+        let state = persist::file_state(&path).unwrap().unwrap();
+        fs::copy(&outsider, &path).unwrap();
+
+        assert!(matches!(
+            verify_open_snapshot(&path, &bytes, state),
+            Err(StoreError::Conflict { .. })
+        ));
     }
 
     #[test]
@@ -1001,6 +1115,43 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn lock_refuses_a_symlinked_sidecar() {
+        use std::os::unix::fs::symlink;
+
+        let scratch = Scratch::new("lock-symlink");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "body").unwrap();
+        let target = scratch.path("other-target");
+        fs::write(&target, b"do not lock through this link").unwrap();
+        symlink(&target, lock_path_for(&path)).unwrap();
+
+        assert!(matches!(
+            Lock::try_exclusive(&path),
+            Err(StoreError::Io { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_survives_atomic_document_replacement() {
+        let scratch = Scratch::new("lock-replace");
+        let path = scratch.path("note.wavefunction");
+        Store::create(&path, b"pw", "before").unwrap();
+
+        let (mut store, lock) = Store::open_locked(&path, b"pw").unwrap();
+        store.save_appended(" after").unwrap();
+        assert!(matches!(
+            Lock::try_exclusive(&path),
+            Err(StoreError::Locked { .. })
+        ));
+        assert_eq!(Store::open(&path, b"pw").unwrap().text(), "before after");
+
+        drop(lock);
+        assert!(Lock::try_exclusive(&path).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn taking_a_lock_does_not_modify_the_document() {
         let scratch = Scratch::new("lockclean");
         let path = scratch.path("note.wavefunction");
@@ -1010,8 +1161,12 @@ mod tests {
             let _lock = Lock::try_exclusive(&path).unwrap();
         }
         assert_eq!(file_digest(&path), before);
-        // The lock is taken on the document itself, so no sidecar file appears.
-        assert_eq!(scratch.entries(), vec!["note.wavefunction"]);
+        // The persistent sidecar is stable even though the document itself is
+        // atomically replaced by future saves.
+        assert_eq!(
+            scratch.entries(),
+            vec![".note.wavefunction.holonomy.lock", "note.wavefunction"]
+        );
     }
 
     #[test]
@@ -1086,6 +1241,15 @@ mod tests {
         let after = fs::read(&path).unwrap();
         assert!(after.starts_with(&good), "history must be preserved");
         assert_eq!(Store::open(&path, b"pw").unwrap().text(), "one two three");
+    }
+
+    #[test]
+    fn bounded_reader_detects_growth_after_the_metadata_snapshot() {
+        let path = Path::new("raced.wavefunction");
+        // Metadata reported three bytes, but the same opened handle yields five.
+        // The bounded read must stop at limit + 1 rather than allocate to EOF.
+        let error = read_bounded(std::io::Cursor::new(b"abcde"), path, 3, 4).unwrap_err();
+        assert!(matches!(error, StoreError::TooLarge { size: 5, limit: 4 }));
     }
 
     #[test]
@@ -1180,6 +1344,55 @@ mod tests {
         // the pre-change text, and reading it back does not need the new one.
         assert_eq!(store.saved_text(), "body");
         assert!(Store::open(&path, b"new pw").is_err());
+    }
+
+    #[test]
+    fn refused_append_publish_does_not_advance_the_session() {
+        let scratch = Scratch::new("append-publish-refused");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "saved").unwrap();
+        let outsider = scratch.path("outsider.wavefunction");
+        Store::create(&outsider, b"pw", "external").unwrap();
+        fs::copy(&outsider, &path).unwrap();
+
+        assert!(matches!(
+            store.save_appended(" appended"),
+            Err(StoreError::Conflict { .. })
+        ));
+        assert_eq!(store.saved_text(), "saved");
+        assert_eq!(store.text(), "saved");
+    }
+
+    #[test]
+    fn refused_compaction_publish_does_not_advance_the_session() {
+        let scratch = Scratch::new("compact-publish-refused");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "saved").unwrap();
+        let outsider = scratch.path("outsider.wavefunction");
+        Store::create(&outsider, b"pw", "external").unwrap();
+        fs::copy(&outsider, &path).unwrap();
+
+        assert!(matches!(
+            store.save_compacted(),
+            Err(StoreError::Conflict { .. })
+        ));
+        assert_eq!(store.saved_text(), "saved");
+    }
+
+    #[test]
+    fn refused_rekey_publish_does_not_advance_the_session() {
+        let scratch = Scratch::new("rekey-publish-refused");
+        let path = scratch.path("note.wavefunction");
+        let mut store = Store::create(&path, b"pw", "saved").unwrap();
+        let outsider = scratch.path("outsider.wavefunction");
+        Store::create(&outsider, b"pw", "external").unwrap();
+        fs::copy(&outsider, &path).unwrap();
+
+        assert!(matches!(
+            store.save_rekeyed(),
+            Err(StoreError::Conflict { .. })
+        ));
+        assert_eq!(store.saved_text(), "saved");
     }
 
     #[test]
